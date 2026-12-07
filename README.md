@@ -25,7 +25,17 @@ Built for Australian teachers, psychologists, and support staff who handle sensi
 
 ---
 
-## What's New in v1.9.6
+## What's New in v1.9.7
+
+Three fixes. Each one stops something being missed or miscounted.
+
+- **Rotated scans are cleaned properly.** On a scanned page that was rotated sideways, the tails of letters below a blacked-out name could be left in the picture. The wiped area now follows the line of text, so they are removed too.
+- **A word you add by hand is always removed.** Some names are also everyday words, such as Grace or Young, so the app only removes them when they start with a capital letter. If you add one by hand in lowercase ("grace"), the app now takes that to mean the lowercase word is the name, and removes it wherever it appears.
+- **The scanned-page count is right.** The summary at the end now counts the actual items on scanned pages, so three items no longer show as one.
+
+Nothing changes in how you use the app.
+
+## What Was New in v1.9.6
 
 **This covers v1.9.5 and v1.9.6.** v1.9.5 brought the security updates for the parts the app is built on. v1.9.6 is the result of a full security review of the app itself, and every change below makes the files you share safer.
 
@@ -356,7 +366,7 @@ Every detected item is scored from **0.0** (uncertain) to **1.0** (certain). You
 The desktop app includes UX features designed for non-technical users:
 
 - **First-run setup screen** — automatically checks for LibreOffice on launch. If missing, a guided install prompt appears with a direct download link and a "Check Again" button. Auto-advances when LibreOffice is detected. Skip it if you only work with PDFs.
-- **Auto-update notifications** — the app silently checks for updates in the background. When a new version is ready, a banner appears with download progress and a one-click "Restart Now" to install.
+- **Auto-update notifications** — the app silently checks for updates in the background. When a new version is ready, a banner appears with download progress and a one-click "Restart & install" button.
 - **First-run walkthrough** — 4-step guided introduction that appears on first launch. Dismissible, with a "Quick Guide" button in the sidebar to re-open it any time.
 - **Contextual help tooltips** — `?` icons next to every input field explaining what it does and why, in plain English.
 - **Before/after preview** — Split-view comparison of original vs redacted pages on the completion screen. Images are fetched on-demand and never persisted to disk.
