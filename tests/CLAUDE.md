@@ -7,7 +7,7 @@ cite ("rule #55"); the repo-level CLAUDE.md has an index of which file holds eac
 ## Test Structure
 
 ```
-tests/                                # 986 tests total
+tests/
 ├── test_pii_detector.py              # phone, email, address, Medicare, CRN, Student ID, DOB, NDIS, ABN, cross-line
 ├── test_pii_detector_names.py        # name variations, contextual detection, possessives, family, nicknames
 ├── test_pii_orchestrator.py          # orchestrator merge, dedup, NER-primary coordination, line-number resolution vs the old formula

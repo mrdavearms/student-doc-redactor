@@ -65,7 +65,7 @@ if st.button("Continue"):
 
 ### 2. `PIIMatch.confidence` is a float (0.0–1.0), not a string
 
-Changed in commit `a699268`. It was previously `'high'`/`'medium'`/`'low'`. There is a `confidence_label` property on `PIIMatch` that maps to those strings for display. Tests were updated to reflect this. Don't revert to string confidence values.
+It was previously `'high'`/`'medium'`/`'low'`. There is a `confidence_label` property on `PIIMatch` that maps to those strings for display. Don't revert to string confidence values.
 
 ```python
 match.confidence        # float: 0.95, 0.65, etc.
@@ -74,7 +74,7 @@ match.confidence_label  # property: 'high' | 'medium' | 'low'
 
 ### 3. `PIIMatch` has a `source` field
 
-Added in `a699268`. Values in practice: `'regex'`, `'presidio'`, and `'manual'` (user-added during document review — see rule #31). The docstring on the dataclass still lists `'gliner'` from before that engine was removed (see Known Gaps) — no code path emits it anymore. Used by the orchestrator for deduplication logic. Don't remove it.
+Values in practice: `'regex'`, `'presidio'`, and `'manual'` (user-added during document review — see rule #31). The docstring on the dataclass still lists `'gliner'` from before that engine was removed (see Known Gaps) — no code path emits it anymore. Used by the orchestrator for deduplication logic. Don't remove it.
 
 ### 4. Medicare detection requires 'medicare' in the same line
 
@@ -97,8 +97,6 @@ Added in `a699268`. Values in practice: `'regex'`, `'presidio'`, and `'manual'` 
 `_strip_metadata()` is called inside `redact_pdf()` before `doc.save()`. It nulls the whole `/Info` dictionary (`set_metadata({})`, so custom keys like `/StudentName` go too), the document XMP, and embedded files, then `_strip_hidden_carriers()` nulls every page's `/Thumb`, `/Metadata` and `/PieceInfo`, every image's `/Metadata`, and the catalog's `/PieceInfo`. Note that `doc.save()` (MuPDF 1.27.2) then writes no trailer `/Info` at all, but puts a non-standard `/Info << /Producer (MuPDF 1.27.2) >>` inside the catalog; PDF readers ignore it, but `verify_no_hidden_residue` checks it with the same rules as a trailer `/Info`. It always runs — not optional. Page-level file-attachment, sound, movie, rich-media, 3D and screen annotations (`_EMBEDDING_ANNOT_TYPES`) are deleted outright in `_delete_pii_annotations`, on every page.
 
 ### 11. OCR pages ARE automatically redacted via `_redact_ocr_page()`
-
-**This rule was rewritten in March 2026. The previous version said OCR pages "cannot be automatically redacted" — that is no longer true.**
 
 Image-only pages (detected by `_is_image_only_page()`: no text words, but images present) are redacted using a completely different code path from text-layer pages:
 
