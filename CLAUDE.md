@@ -39,6 +39,23 @@ They are **not** separate pipelines. Conversion, detection, the review screen, m
 
 De-identification reads the extracted text already in `_detection_cache` rather than re-extracting, so the text it replaces into is exactly the text detection ran against — and scanned pages work for free, since that cached text is already OCR'd.
 
+## Stop and ask Dave first
+
+These are hard to undo, or reach every user's machine. Describe the change and wait for Dave's yes:
+
+- Pushing a `v*` tag. It publishes a release that every installed copy is offered.
+- Changing `appId`, `productName`, `mac.identity`, `build.publish`, the entitlements file or `.github/workflows/release.yml`. Existing installs and auto-update depend on them.
+- Changing the auto-update code (the six files listed in `desktop/electron/CLAUDE.md`).
+- Changing the Python, spaCy or Tesseract pins in `scripts/bundle-python-*` (rule 81).
+- Changing what the audit log, the de-identify key file or the output folder contain, or where they are written (rules 42, 43, 46, 50, 66).
+- Loosening any verifier, or editing `TestNoQuarantineEitherPathway` or `TestNoIdentityLeaksIntoLabels` to make a change pass.
+- Anything that sends data off the machine at runtime. The app's promise is that nothing leaves it.
+- Opening, copying or committing anything in `sample/`. It holds real student documents; use synthetic fixtures (`tests/security_fixtures.py`).
+
+## Checking a change end to end
+
+Use the `verify` skill (`.claude/skills/verify/SKILL.md`) before calling a pipeline or screen change done. It runs the real backend on synthetic documents and drives the real app screens.
+
 ## Where the rest of the rules live
 
 The rules below are the ones that apply to almost any change. The others moved word for word, with their
