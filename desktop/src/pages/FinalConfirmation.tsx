@@ -274,7 +274,7 @@ export default function FinalConfirmation() {
 
       setRedactionResults(results);
       goToCompletionIfStillHere();
-    } catch (e: any) {
+    } catch (e) {
       if (cancelRequestedRef.current) {
         // Cancel was requested but the request itself failed — fall back to
         // listing whatever redaction outputs exist on disk.
@@ -286,7 +286,7 @@ export default function FinalConfirmation() {
         }
         setCancelled(true);
       } else {
-        if (/no cached detection data/i.test(e?.message ?? '')) {
+        if (/no cached detection data/i.test(e instanceof Error ? e.message : '')) {
           // Server-side cache is gone — force a fresh detection run next time
           // (see Task 6; without this the wizard can loop forever).
           useStore.getState().setDetectionParamsKey('');
@@ -349,7 +349,7 @@ export default function FinalConfirmation() {
                 await api.cleanup(lastOutputPath, partialFiles!);
                 setPartialFiles([]);
                 setCleanupDone(true);
-              } catch (e: any) {
+              } catch (e) {
                 setError(friendlyError(e));
               } finally {
                 setCleaningUp(false);

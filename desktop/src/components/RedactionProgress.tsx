@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ShieldCheck } from 'lucide-react';
 
@@ -112,7 +112,6 @@ interface RedactionProgressProps {
 export default function RedactionProgress({ totalDocuments, isDeidentify = false }: RedactionProgressProps) {
   const [commentIndex, setCommentIndex] = useState(0);
   const [progress, setProgress] = useState(0);
-  const startTime = useRef(Date.now());
 
   // Shuffle comments once on mount so repeat runs feel different
   const shuffledComments = useMemo(() => shuffle(WITTY_COMMENTS), []);
@@ -128,8 +127,9 @@ export default function RedactionProgress({ totalDocuments, isDeidentify = false
   // Fake progress that moves quickly to ~30%, then slows to ~85% over time
   // This gives the feeling of real progress without actual backend feedback
   useEffect(() => {
+    const startTime = Date.now();
     const interval = setInterval(() => {
-      const elapsed = (Date.now() - startTime.current) / 1000;
+      const elapsed = (Date.now() - startTime) / 1000;
       // Logarithmic curve: fast start, slow approach to 90%
       // Each document takes ~3-8 seconds on average
       const estimatedSeconds = totalDocuments * 5;

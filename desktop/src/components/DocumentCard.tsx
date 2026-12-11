@@ -26,11 +26,11 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
   // verification or errored outright.
   const hasFails = verificationFailed || !result.success;
 
-  const StatusIcon = hasFails
-    ? () => <XCircle size={16} className="text-rose-500" />
+  const statusIcon = hasFails
+    ? <XCircle size={16} className="text-rose-500" />
     : hasWarnings
-    ? () => <AlertTriangle size={16} className="text-amber-500" />
-    : () => <CheckCircle size={16} className="text-emerald-500" />;
+    ? <AlertTriangle size={16} className="text-amber-500" />
+    : <CheckCircle size={16} className="text-emerald-500" />;
 
   const categoryEntries = Object.entries(categoryCounts).sort(([, a], [, b]) => b - a);
 
@@ -40,7 +40,7 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
         onClick={() => setExpanded((v) => !v)}
         className="w-full px-5 py-3.5 flex items-center gap-3 text-left hover:bg-slate-50/50 transition-colors"
       >
-        <StatusIcon />
+        {statusIcon}
 
         <div className="flex-1 min-w-0">
           {/* Filename */}

@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowRight, ArrowLeft, X, FolderOpen, Eye, ShieldCheck, Lightbulb, Sparkles } from 'lucide-react';
-
-const STORAGE_KEY = 'walkthrough_dismissed';
+import { WALKTHROUGH_STORAGE_KEY as STORAGE_KEY } from '../lib/walkthrough';
 
 interface WalkthroughProps {
   forceOpen?: boolean;
@@ -10,19 +9,13 @@ interface WalkthroughProps {
 }
 
 export default function Walkthrough({ forceOpen, onClose }: WalkthroughProps) {
-  const [visible, setVisible] = useState(false);
+  // Sidebar mounts this component fresh each time it opens, so the opening
+  // state is decided once, at mount, instead of in an effect.
+  const [visible, setVisible] = useState(
+    () => Boolean(forceOpen) || !localStorage.getItem(STORAGE_KEY),
+  );
   const [step, setStep] = useState(0);
   const [dontShow, setDontShow] = useState(false);
-
-  useEffect(() => {
-    if (forceOpen) {
-      setVisible(true);
-      setStep(0);
-      return;
-    }
-    const dismissed = localStorage.getItem(STORAGE_KEY);
-    if (!dismissed) setVisible(true);
-  }, [forceOpen]);
 
   const close = useCallback(() => {
     if (dontShow) localStorage.setItem(STORAGE_KEY, 'true');
@@ -270,8 +263,4 @@ export default function Walkthrough({ forceOpen, onClose }: WalkthroughProps) {
       )}
     </AnimatePresence>
   );
-}
-
-export function resetWalkthrough() {
-  localStorage.removeItem(STORAGE_KEY);
 }

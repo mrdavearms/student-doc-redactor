@@ -51,15 +51,13 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
   // two produce very different files — so keep it visible and changeable.
   const showModeBadge = currentScreen !== 'mode_selection' && currentScreen !== 'setup';
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+  // First-run check: show walkthrough on initial mount only (Sidebar never remounts)
+  const [walkthroughOpen, setWalkthroughOpen] = useState(
+    () => !localStorage.getItem(WALKTHROUGH_STORAGE_KEY),
+  );
   const [appVersion, setAppVersion] = useState('');
 
-  // First-run check: show walkthrough on initial mount only (Sidebar never remounts)
   useEffect(() => {
-    const dismissed = localStorage.getItem(WALKTHROUGH_STORAGE_KEY);
-    if (!dismissed) {
-      setWalkthroughOpen(true);
-    }
     window.electronAPI?.getAppVersion().then(setAppVersion).catch(() => {});
   }, []);
 

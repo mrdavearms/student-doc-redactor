@@ -200,7 +200,7 @@ Single store in `desktop/src/store.ts`. `setDetectionResults` auto-initialises a
 
 ### ESLint baseline
 
-**ESLint baseline:** `cd desktop && npm run lint` reports **7 errors + 1 warning** — errors across `DocumentCard.tsx`, `RedactionProgress.tsx`, `Sidebar.tsx`, `Walkthrough.tsx`, and `FinalConfirmation.tsx`; the warning in `DocumentReview.tsx` (`react-hooks/exhaustive-deps`). New code must not increase the count, but these aren't yours to fix unless you're already touching those files.
+**ESLint baseline:** `cd desktop && npm run lint` reports **0 errors + 1 warning** (since 12 December 2026, when the 7 old errors were fixed). The warning is in `DocumentReview.tsx` (`react-hooks/exhaustive-deps`, `nextDocWithPII`); adding the function to the dependency list would re-run the auto-skip effect on every render, so it is left alone. Lint must stay at 0 errors: a new error is yours to fix.
 `eslint.config.js`'s `globalIgnores` includes `release` alongside `dist` — without it, a local Mac/Windows build (`npm run dist:mac`/`dist:win`) leaves `desktop/release/` on disk (gitignored, but not eslint-ignored) and `eslint .` sweeps up a bundled third-party file inside it, adding a spurious extra warning. Don't drop `release` from `globalIgnores`, or the baseline count above stops being deterministic.
 
 ---

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, ExternalLink, ShieldCheck, FolderOpen, Eye, Lightbulb, Zap, RefreshCw } from 'lucide-react';
-import { resetWalkthrough } from './Walkthrough';
+import { resetWalkthrough } from '../lib/walkthrough';
 import { RELEASES_URL, type UpdateState } from '../hooks/useUpdater';
 
 interface AboutModalProps {
