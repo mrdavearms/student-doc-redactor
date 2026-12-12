@@ -50,6 +50,10 @@
     "vitest": "^5.0.5",
     "wait-on": "^9.0.4"
   },
+  "overrides": {
+    "tar": "^8.0.2",
+    "cross-spawn": "^7.1.0"
+  },
   "build": {
     "appId": "au.com.antigravity.redaction-tool",
     "productName": "Redaction Tool",
