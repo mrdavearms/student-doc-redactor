@@ -98,19 +98,6 @@ Whichever of the two outputs above you want, you can start it from any of these:
 
 Paste is not a separate mode — it's a third way to hand the app something to work on. The pasted text appears in the review screen as a document called "Pasted text", and everything from there (review, Who's who, confirm) works exactly as it does for a real file. The only difference is at the end: instead of writing to an output folder, you get the cleaned result on screen to copy or optionally save.
 
-### Two Ways to Run
-
-| | Desktop App | Streamlit (browser) |
-|--|-------------|-------------------|
-| **What** | Native app for Mac and Windows (Electron) | Opens in your web browser |
-| **Best for** | Everyday use | Developers / advanced users |
-| **Run** | Double-click the installed app, or `cd desktop && npm run dev:electron` | `source venv/bin/activate && streamlit run app.py` |
-| **Status** | Primary — actively developed | Legacy — still works, not the focus |
-
-Both use the same detection and redaction engines underneath.
-
----
-
 ## Screenshots
 
 <table>
@@ -518,10 +505,10 @@ This creates a private workspace for the tool's Python code (so it doesn't inter
 ```bash
 python3.13 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints-desktop.txt
 ```
 
-This step downloads the AI models and may take **5-10 minutes**. You'll see a progress bar. That's normal.
+`requirements.txt` installs everything needed to run the engine and its tests. `constraints-desktop.txt` holds the exact versions the released app is built with.
 
 ---
 
@@ -529,6 +516,20 @@ This step downloads the AI models and may take **5-10 minutes**. You'll see a pr
 
 ```bash
 python -m spacy download en_core_web_lg
+```
+
+This downloads the AI language model and may take **5-10 minutes**. You'll see a progress bar. That's normal.
+
+---
+
+### Step 9 — Install Node.js
+
+The app's window is built with Node.js.
+
+```bash
+brew install node@22
+brew link --overwrite node@22
+cd desktop && npm install && cd ..
 ```
 
 ---
@@ -541,30 +542,17 @@ You're ready to run the tool. You won't need to repeat these steps — just star
 
 ## Running the App
 
-### Streamlit version (browser-based)
-
 1. Open Terminal
 2. Navigate to the tool's folder:
    ```bash
    cd ~/student-doc-redactor
    ```
-3. Run the app:
+3. Start the app:
    ```bash
-   ./run.sh
+   cd desktop && npm run dev:electron
    ```
-4. Your browser will open automatically to `http://localhost:8501`
 
-To stop: press **Control + C** in Terminal.
-
-### Desktop App (Developer)
-
-To run the desktop app in development mode:
-
-```bash
-cd desktop && npm install && npm run dev:electron
-```
-
-This starts Vite (hot reload), auto-spawns the FastAPI backend, and opens the Electron window.
+This starts Vite (hot reload), opens the Electron window and starts the Python engine from `venv/`. To stop: press **Control + C** in Terminal.
 
 To build installers locally:
 
@@ -749,16 +737,12 @@ Your virtual environment may not be active. Run:
 
 ```bash
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints-desktop.txt
 ```
 
 ### "Port already in use"
 
-Streamlit will automatically try the next available port (8502, 8503, etc.). Check the Terminal output for the correct URL. For the desktop app, the backend runs on port 8765 — if that's in use, check for another instance running.
-
-### Browser doesn't open (Streamlit)
-
-Manually navigate to: **http://localhost:8501**
+The app's engine uses port 8765. If that's in use, check for another copy of the app running.
 
 ### Word documents not converting
 
@@ -846,100 +830,21 @@ Branches: `main` (stable) · `test` (development)
 
 ```
 student-doc-redactor/
-├── app.py                          # Streamlit entry point (legacy)
-├── run.sh                          # Streamlit launch script
-├── requirements.txt                # Python dependencies
-├── CLAUDE.md                       # AI development context
-│
+├── requirements.txt          # Development: engine + test packages
+├── requirements-desktop.txt  # Packages bundled into the released app
+├── constraints-desktop.txt   # Exact versions the released app is built with
+├── CLAUDE.md                 # AI development context
+├── backend/                  # FastAPI layer between the window and the engine
 ├── src/
-│   ├── core/
-│   │   ├── pii_orchestrator.py     # 2-engine orchestrator (main detection entry point)
-│   │   ├── pii_detector.py         # Regex detection engine + PIIMatch dataclass
-│   │   ├── presidio_recognizers.py # 6 custom Australian Presidio recognizers
-│   │   ├── nickname_map.py         # ~100-entry Australian nickname dictionary
-│   │   ├── redactor.py             # Multi-path redaction + metadata strip + signature detection
-│   │   ├── text_extractor.py       # Text + OCR extraction from PDFs
-│   │   ├── document_converter.py   # LibreOffice Word to PDF conversion
-│   │   ├── binary_resolver.py      # Cross-platform binary path resolution
-│   │   ├── logger.py               # Audit log generation and save
-│   │   └── session_state.py        # Streamlit session management
-│   ├── services/
-│   │   ├── conversion_service.py   # Document conversion business logic
-│   │   ├── detection_service.py    # PII detection business logic
-│   │   └── redaction_service.py    # Redaction orchestration + custom output paths
-│   └── ui/
-│       └── screens.py              # All 5 Streamlit screens
-│
-├── backend/
-│   ├── main.py                     # FastAPI API layer + detection cache
-│   └── schemas.py                  # Pydantic request/response models
-│
+│   ├── core/                 # Detection, redaction, verification, conversion, audit log
+│   └── services/             # Conversion, detection, redaction and de-identify workflows
 ├── desktop/
-│   ├── electron/
-│   │   ├── main.cjs                # Electron main process (spawns backend)
-│   │   └── preload.cjs             # Electron preload (IPC bridge)
-│   ├── src/
-│   │   ├── App.tsx                 # React entry point, screen router
-│   │   ├── main.tsx                # Vite entry point
-│   │   ├── store.ts                # Zustand single store
-│   │   ├── api.ts                  # HTTP client for backend
-│   │   ├── types.ts                # TypeScript type definitions
-│   │   ├── index.css               # Tailwind v4 theme + utility classes
-│   │   ├── electron.d.ts           # Electron IPC type declarations
-│   │   ├── hooks/
-│   │   │   └── useUpdater.ts           # Auto-update state machine
-│   │   ├── lib/
-│   │   │   └── errorMessage.ts         # User-friendly error message formatter
-│   │   ├── pages/
-│   │   │   ├── FolderSelection.tsx     # Step 1: folder + student details
-│   │   │   ├── ConversionStatus.tsx    # Step 2: Word to PDF conversion
-│   │   │   ├── DocumentReview.tsx      # Step 3: review detected PII
-│   │   │   ├── NoPiiFound.tsx          # Terminal: nothing to redact
-│   │   │   ├── FinalConfirmation.tsx   # Step 4: confirm + output options
-│   │   │   ├── Completion.tsx          # Step 5: results + preview
-│   │   │   └── Setup.tsx               # First-run: LibreOffice check
-│   │   └── components/
-│   │       ├── Layout.tsx              # Main layout, animated transitions
-│   │       ├── Sidebar.tsx             # Step indicator, logo, walkthrough
-│   │       ├── Walkthrough.tsx         # 4-step first-run onboarding
-│   │       ├── ErrorBoundary.tsx       # React error boundary wrapper
-│   │       ├── ErrorFallback.tsx       # Error boundary fallback UI
-│   │       ├── HelpTip.tsx             # Contextual ? tooltip popover
-│   │       ├── AboutModal.tsx          # 3-tab About dialog
-│   │       ├── PreviewSection.tsx      # Before/after PDF preview
-│   │       ├── DocumentCard.tsx        # Per-document summary card
-│   │       ├── RedactionProgress.tsx   # Progress bar + witty comments
-│   │       └── UpdateBanner.tsx        # Auto-update notification bar
-│   ├── tests/
-│   │   ├── errorMessage.test.ts        # friendlyError unit tests
-│   │   └── routing.test.ts             # Post-detection routing tests
-│   ├── package.json
-│   ├── vite.config.ts
-│   └── vitest.config.ts
-│
-├── docs/
-│   ├── plans/                      # Implementation plans (reference only)
-│   └── legacy/                     # Outdated docs moved from root
-│
-└── tests/
-    ├── test_pii_detector.py         # 52 tests
-    ├── test_pii_detector_names.py   # 65 tests
-    ├── test_pii_orchestrator.py     # 25 tests
-    ├── test_presidio_recognizers.py # 18 tests
-    ├── test_redactor.py             # 11 tests
-    ├── test_signature_detection.py  # 16 tests
-    ├── test_ocr_redaction.py        # 28 tests
-    ├── test_ocr_verification.py     # 7 tests
-    ├── test_metadata_stripping.py   # 8 tests
-    ├── test_widget_redaction.py     # 6 tests
-    ├── test_filename_redaction.py   # 13 tests
-    ├── test_zone_redaction.py       # 5 tests
-    ├── test_session_state.py        # 2 tests
-    ├── test_binary_resolver.py      # 6 tests
-    ├── test_integration.py          # 10 tests
-    ├── test_adversarial.py          # 7 tests
-    ├── test_false_positives.py      # 4 tests
-    └── test_cleanup_api.py          # 13 tests
+│   ├── electron/             # Window, engine start-up, updates
+│   ├── src/                  # React screens, state and API client
+│   └── tests/                # Desktop tests
+├── scripts/                  # Bundling and end-to-end check scripts
+├── tests/                    # Engine tests (synthetic documents only)
+└── docs/
 ```
 
 ### Running Tests
@@ -965,7 +870,6 @@ All 183 desktop tests should pass in a few seconds.
 | Desktop UI | Electron + React + Vite + Tailwind v4 + Framer Motion |
 | Desktop state | Zustand |
 | API layer | FastAPI + Pydantic |
-| Legacy UI | Streamlit |
 | PDF processing | PyMuPDF (fitz) |
 | Image redaction | Pillow (PIL) ImageDraw |
 | AI / NER | Microsoft Presidio + spaCy `en_core_web_lg` |
