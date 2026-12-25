@@ -1,0 +1,56 @@
+name: Windows test build
+
+# Builds the Windows installer for hand-testing, the same way release.yml does,
+# but publishes nothing: no tag, no release, nothing for installed copies to be
+# offered. The .exe is attached to the workflow run for 7 days.
+# Run it from the Actions tab (GitHub only offers the button once this file is
+# on the default branch). The build steps mirror build-windows in release.yml,
+# so change both together.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  build-windows:
+    name: Build Windows installer (not published)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Tesseract (required by bundle script)
+        run: choco install tesseract -y --no-progress
+
+      - name: Bundle Python + Tesseract (Windows)
+        shell: pwsh
+        run: pwsh -File scripts/bundle-python-win.ps1
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build (never publish)
+        working-directory: desktop
+        run: |
+          npm run build
+          npx electron-builder --win --publish never
+
+      - name: Upload installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-test-build
+          path: desktop/release/*.exe
+          if-no-files-found: error
+          retention-days: 7
