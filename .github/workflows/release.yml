@@ -316,7 +316,7 @@ jobs:
 
           ### ⚠️ First time opening it? Getting past the security warning
 
-          This app is free and open-source, and isn't yet registered with Apple or Microsoft (the paid certificates that remove these prompts are on our roadmap). So the **first** time you open it, your computer shows a one-time "unrecognised app" warning. **This is expected — the app is safe, runs entirely on your own computer, and none of your documents ever leave it.** Here is exactly what to click:
+          This app is free and open-source, and isn't yet registered with Apple or Microsoft (removing these prompts needs paid certificates). So the **first** time you open it, your computer shows a one-time "unrecognised app" warning. **This is expected — the app is safe, runs entirely on your own computer, and none of your documents ever leave it.** Here is exactly what to click:
 
           **🍎 On a Mac**
           1. Open the downloaded `.dmg` and drag **Redaction Tool** into your **Applications** folder.
