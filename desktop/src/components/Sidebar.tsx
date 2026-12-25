@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { Check, FolderOpen, RefreshCw, Search, ShieldCheck, FileCheck2, ExternalLink, Info, BookOpen, Bot, UserRound } from 'lucide-react';
+import { ArrowLeft, Check, FolderOpen, RefreshCw, Search, ShieldCheck, FileCheck2, ExternalLink, Info, BookOpen, Bot, UserRound } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useStore } from '../store';
 import { screensFor, type Screen } from '../types';
@@ -102,9 +102,31 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
         </div>
       )}
 
-      {/* Steps. The only part of the sidebar that scrolls: on a short window
+      {/* Putting names back is not part of a run, so the steps mean nothing. */}
+      {currentScreen === 'restore_names' ? (
+        <nav aria-label="Where you are" className="min-h-0 flex-1 overflow-y-auto px-4 pb-1 pt-2">
+          <ul>
+            <li
+              aria-current="page"
+              className="flex items-center gap-3 rounded-control bg-white/12 px-3 py-2 text-sm font-semibold text-white"
+            >
+              <span aria-hidden="true">{ICONS.restore_names}</span>
+              Put names back
+            </li>
+          </ul>
+          <button
+            type="button"
+            onClick={() => navigateTo('mode_selection')}
+            className={`${FOOTER_LINK} mt-2 px-3`}
+          >
+            <ArrowLeft size={12} aria-hidden="true" />
+            Back to start
+          </button>
+        </nav>
+      ) : (
+      /* Steps. The only part of the sidebar that scrolls: on a short window
           (minHeight is 600, and a 1366x768 laptop at 125% gives ~614) the
-          footer must stay reachable, so the ladder gives way instead. */}
+          footer must stay reachable, so the ladder gives way instead. */
       <nav aria-label="Progress" className="min-h-0 flex-1 overflow-y-auto px-4 pb-1 pt-2">
         <ol className="space-y-0.5">
           {steps.map((screen, idx) => {
@@ -164,6 +186,7 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
           })}
         </ol>
       </nav>
+      )}
 
       {/* Footer */}
       <div className="shrink-0 space-y-0.5 border-t border-white/15 px-6 py-2">
