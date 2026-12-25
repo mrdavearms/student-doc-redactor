@@ -14,6 +14,7 @@ has_inline_fields(), and an object that cannot be read at all raises.
 
 import html
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, Iterator, List, Set, Tuple
 
@@ -29,6 +30,9 @@ _ACTION_KEYS = ("A", "AA")
 
 # /F bits: invisible, hidden, not shown on screen.
 _NOT_SHOWN = 1 | 2 | 32
+
+# A word: letters and digits, with any apostrophe inside it.
+_WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 _REF = re.compile(r"(\d+) \d+ R")
 # A string in PDF syntax: (literal, brackets balanced one level) or <hex>.
@@ -236,6 +240,14 @@ def _read_appearance(doc: fitz.Document, xref: int, fonts: str) -> Tuple[List[st
             unreadable = unreadable or _is_unreadable(text, drawn)
             found += [text, *drawn]
     return found, unreadable
+
+
+def word_counts(text: str) -> Counter:
+    """
+    The whole words of a text and how often each is there, in any case and
+    without a possessive. Give it straight apostrophes.
+    """
+    return Counter(w.casefold().removesuffix("'s") for w in _WORD_RE.findall(text))
 
 
 @dataclass

@@ -116,6 +116,218 @@ class TestOneRunAtATime:
         assert _run(route, tmp_path, doc).status_code == 200
 
 
+class TestNothingDisturbsARun:
+    """Each of these drops or replaces something the run is still reading."""
+
+    @pytest.fixture
+    def busy(self, tmp_path):
+        """A prepared document, with a run holding the lock."""
+        doc = _pdf(tmp_path / "report.pdf")
+        client.post("/api/folder/process", json={"folder_path": str(tmp_path)})
+        _seed(doc)
+        with main._run_state.run(1):
+            yield doc
+
+    def _calls(self, doc):
+        names = {"student_name": "Joe Bloggs"}
+        return {
+            "/api/folder/process": {"folder_path": str(doc.parent)},
+            "/api/file/process": {"file_path": str(doc)},
+            "/api/pii/detect": {"pdf_paths": [str(doc)], **names},
+            "/api/text/detect": {"text": TEXT, **names},
+            "/api/pii/manual": {"doc_path": str(doc), "text": "Joe", "page_num": 1},
+        }
+
+    @pytest.mark.parametrize("route", [
+        "/api/folder/process", "/api/file/process", "/api/pii/detect", "/api/text/detect",
+        "/api/pii/manual"])
+    def test_it_is_refused_while_a_run_is_going(self, busy, monkeypatch, route):
+        converted = []
+        monkeypatch.setattr(main, "clear_conversions", lambda: converted.append(1))
+        for name in ("process_folder", "process_file"):
+            monkeypatch.setattr(main.ConversionService, name,
+                                lambda self, p: converted.append(1))
+        cached = main._detection_cache[str(busy)]
+        prepared, generation = main._conversion_unprocessed, main._detection_generation
+        r = client.post(route, json=self._calls(busy)[route])
+        assert r.status_code == 409
+        assert r.json() == {"detail": "run_in_progress"}
+        assert converted == []
+        assert main._detection_cache == {str(busy): cached} and len(cached["matches"]) == 1
+        assert main._conversion_unprocessed is prepared
+        assert main._detection_generation == generation
+
+    @pytest.mark.parametrize("method, route, body", [
+        ("GET", "/api/run/progress", None),
+        ("GET", "/api/health", None),
+        ("POST", "/api/redact/cancel", None),
+        ("POST", "/api/cleanup/list", {"output_path": "."}),
+        ("POST", "/api/text/discard", None),
+    ])
+    def test_what_does_not_touch_the_run_still_answers(self, busy, method, route, body):
+        cached = dict(main._detection_cache)
+        assert client.request(method, route, json=body).status_code == 200
+        assert main._detection_cache == cached
+
+    def test_cleaning_pasted_text_still_answers(self, busy):
+        """It reads the pasted text's own entry and changes nothing."""
+        main._detection_cache[main.PASTE_KEY] = {
+            "matches": [], "text_data": {"pages": {1: {"text": TEXT}}, "ocr_pages": []}}
+        cached = dict(main._detection_cache)
+        r = client.post("/api/text/clean", json={
+            "mode": "blackout", "student_name": "Joe Bloggs", "selected_keys": []})
+        assert r.status_code == 200
+        assert main._detection_cache == cached
+
+    def test_a_preview_still_answers(self, busy):
+        main._allow_preview(busy)
+        assert client.post("/api/preview", json={
+            "pdf_path": str(busy), "page_num": 0}).status_code == 200
+
+    def test_a_scan_that_ends_during_a_run_leaves_the_cache_alone(self, tmp_path, monkeypatch):
+        """Started before the run, so it was not refused at the door."""
+        doc = _pdf(tmp_path / "report.pdf")
+        _seed(doc)
+        cached = main._detection_cache[str(doc)]
+        from src.services.detection_service import DetectionResults, DetectionService
+        run = main._run_state.run(1)
+
+        def slow(self, paths):
+            run.__enter__()
+            return DetectionResults()
+        monkeypatch.setattr(DetectionService, "detect_all", slow)
+        try:
+            r = client.post("/api/pii/detect", json={
+                "pdf_paths": [str(doc)], "student_name": "Joe Bloggs"})
+        finally:
+            run.__exit__(None, None, None)
+        assert r.status_code == 409 and r.json() == {"detail": "run_in_progress"}
+        assert main._detection_cache == {str(doc): cached}
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_a_run_does_not_start_while_files_are_being_converted(
+            self, tmp_path, monkeypatch, route):
+        """The conversion has already dropped the copies the run would read."""
+        doc = _pdf(tmp_path / "report.pdf")
+        _seed(doc)
+        answers = []
+        real = main.ConversionService.process_folder
+
+        def slow(self, folder):
+            answers.append(_run(route, tmp_path, doc))
+            return real(self, folder)
+        monkeypatch.setattr(main.ConversionService, "process_folder", slow)
+        r = client.post("/api/folder/process", json={"folder_path": str(tmp_path)})
+        assert r.status_code == 200
+        assert answers[0].status_code == 409
+        assert answers[0].json() == {"detail": "run_in_progress"}
+        assert _progress() == IDLE
+        assert _run(route, tmp_path, doc).status_code == 200
+
+
+class TestStartingOverDuringARun:
+    """
+    The run still reads the text and the converted copies, so they cannot go
+    at once. They must go when it ends, whether or not the app asks again.
+    """
+
+    @pytest.fixture
+    def folder(self, tmp_path, monkeypatch):
+        """A prepared folder, with a stand-in for a converted Word file."""
+        monkeypatch.setattr(main, "_processable", set())
+        doc = _pdf(tmp_path / "report.pdf")
+        client.post("/api/folder/process", json={"folder_path": str(tmp_path)})
+        _seed(doc)
+        main._allow_preview(doc)
+        main._detection_unprocessed = [(doc, "x")]
+        return doc
+
+    @pytest.fixture
+    def conversions(self, monkeypatch):
+        """Whether a run was still going at each purge."""
+        purged = []
+        monkeypatch.setattr(main, "clear_conversions",
+                            lambda: purged.append(main._run_state.running))
+        return purged
+
+    def _discard_during(self, monkeypatch, route, then=lambda: None):
+        real, answers = SERVICE[route].execute, []
+
+        def execute(self, request, **kw):
+            answers.append(client.post("/api/detection/discard"))
+            # Still there: the run is reading it.
+            assert main._detection_cache and main._processable
+            then()
+            return real(self, request, **kw)
+        monkeypatch.setattr(SERVICE[route], "execute", execute)
+        return answers
+
+    def _assert_purged(self, conversions):
+        assert main._detection_cache == {}
+        assert main._previewable == set() and main._processable == set()
+        assert main._conversion_unprocessed is None and main._detection_unprocessed == []
+        assert conversions == [True]    # once, before anything new could start
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_everything_goes_when_the_run_ends(self, folder, conversions, monkeypatch, route):
+        answers = self._discard_during(monkeypatch, route)
+        r = _run(route, folder.parent, folder)
+        assert r.status_code == 200 and r.json()["document_results"][0]["success"]
+        assert answers[0].status_code == 200
+        assert answers[0].json() == {"discarded": 0, "pending": True}
+        self._assert_purged(conversions)
+        assert not main._run_state.wrote(r.json()["document_results"][0]["output_path"])
+        assert _progress() == IDLE
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_a_run_that_crashes_purges_too(self, folder, conversions, monkeypatch, route):
+        def crash():
+            raise RuntimeError("boom")
+        self._discard_during(monkeypatch, route, then=crash)
+        assert _run(route, folder.parent, folder).status_code == 500
+        self._assert_purged(conversions)
+        assert _progress() == IDLE
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_a_cancelled_run_purges_too(self, folder, conversions, monkeypatch, route):
+        self._discard_during(
+            monkeypatch, route, then=lambda: client.post("/api/redact/cancel"))
+        assert _run(route, folder.parent, folder).json()["cancelled"] is True
+        self._assert_purged(conversions)
+
+    def test_a_purge_that_fails_does_not_hold_the_lock(self, folder, monkeypatch):
+        def broken():
+            raise OSError("in use")
+        monkeypatch.setattr(main, "clear_conversions", broken)
+        self._discard_during(monkeypatch, "/api/redact")
+        assert _run("/api/redact", folder.parent, folder).status_code == 200
+        assert main._detection_cache == {}
+        assert _progress() == IDLE
+
+    def test_the_next_session_is_left_alone(self, folder, conversions, monkeypatch):
+        self._discard_during(monkeypatch, "/api/redact")
+        _run("/api/redact", folder.parent, folder)
+        monkeypatch.undo()
+        assert client.post("/api/folder/process", json={
+            "folder_path": str(folder.parent)}).status_code == 200
+        prepared = main._conversion_unprocessed
+        _seed(folder)
+        r = _run("/api/redact", folder.parent, folder)
+        assert r.status_code == 200
+        # The old request was used up by the first run.
+        assert str(folder) in main._detection_cache
+        assert main._conversion_unprocessed is prepared is not None
+
+    def test_a_scan_already_going_cannot_bring_the_old_text_back(
+            self, folder, conversions, monkeypatch):
+        """Scan, then a run, then start over; the scan ends last."""
+        generation = main._begin_detection()
+        self._discard_during(monkeypatch, "/api/redact")
+        _run("/api/redact", folder.parent, folder)
+        assert main._publish_detection(generation, {str(folder): {"matches": []}}) is False
+        assert main._detection_cache == {}
+
+
 class TestProgress:
 
     def _record(self, monkeypatch):
@@ -185,6 +397,18 @@ class TestUnreadPagesReachTheScreen:
         r = body["document_results"][0]
         assert r["not_fully_checked"] is False and r["unread_pages"] == []
         assert body[count] == 1
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_an_earlier_copy_reaches_the_screen(tmp_path, route):
+    doc = _pdf(tmp_path / "report.pdf")
+    _seed(doc)
+    first = _run(route, tmp_path, doc).json()["document_results"][0]
+    assert first["earlier_output_exists"] is False and first["earlier_output_name"] is None
+    second = _run(route, tmp_path, doc).json()["document_results"][0]
+    assert second["success"] and second["earlier_output_exists"] is True
+    assert second["earlier_output_name"] == Path(first["output_path"]).name
+    assert second["earlier_output_names"] == [second["earlier_output_name"]]
 
 
 class TestFilesLeftOut:

@@ -63,6 +63,8 @@ export interface DependencyStatus {
   libreoffice_ok: boolean;
   libreoffice_message: string;
   tesseract_ok: boolean;
+  /** Why not, when `tesseract_ok` is false. */
+  tesseract_message?: string;
   can_convert_word: boolean;
   ner_ok?: boolean;
   ner_message?: string;
@@ -140,9 +142,14 @@ export interface DocumentResult {
   not_fully_checked?: boolean;
   unread_pages?: number[];
   /** This document failed, and an older file not made by this run is still
-   *  there under the chosen name. */
+   *  there under a name its copy could have had. The warning names it. */
   stale_output_exists?: boolean;
   stale_output_warning?: string | null;
+  /** This document succeeded, and older copies of it, not made by this run,
+   *  are in the same folder. `earlier_output_name` is the first of the names. */
+  earlier_output_exists?: boolean;
+  earlier_output_name?: string | null;
+  earlier_output_names?: string[];
 }
 
 /** How far the current run has got. `page` is null when it is not known. */
@@ -191,6 +198,12 @@ export interface DeidentifyDocumentResult {
   /** As on DocumentResult: can be true while `success` is true. */
   not_fully_checked?: boolean;
   unread_pages?: number[];
+  /** As on DocumentResult. */
+  stale_output_exists?: boolean;
+  stale_output_warning?: string | null;
+  earlier_output_exists?: boolean;
+  earlier_output_name?: string | null;
+  earlier_output_names?: string[];
 }
 
 export interface PersonInfo {

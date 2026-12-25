@@ -183,3 +183,36 @@ def test_cancel_flag_is_reset_on_entry():
         })
         assert res.status_code == 200, res.text
         assert res.json()["cancelled"] is False
+
+
+def test_an_older_file_left_in_place_reaches_the_screen(tmp_path, monkeypatch):
+    import src.services.deidentification_service as ds
+    import backend.main as main
+    from src.core.pii_detector import PIIMatch
+
+    doc = tmp_path / "report.pdf"
+    pdf = fitz.open()
+    pdf.new_page().insert_text((72, 100), "Joe Bloggs attended.")
+    pdf.save(str(doc))
+    pdf.close()
+    (tmp_path / "Final.txt").write_text("older")
+    main._detection_cache.clear()
+    main._detection_cache[str(doc)] = {
+        "matches": [PIIMatch(text="Joe Bloggs", category="Student name", confidence=0.95,
+                             page_num=1, line_num=1, context="")],
+        "text_data": {"pages": {1: {"text": "Joe Bloggs attended."}}, "ocr_pages": []}}
+
+    def run():
+        r = client.post("/api/deidentify", json={
+            "folder_path": str(tmp_path), "student_name": "Joe Bloggs",
+            "documents": [str(doc)], "selected_keys": [f"{doc}_0"],
+            "custom_output_path": str(tmp_path), "custom_output_filename": "Final.txt"})
+        assert r.status_code == 200, r.text
+        return r.json()["document_results"][0]
+
+    with monkeypatch.context() as m:
+        m.setattr(ds, "verify_deidentified", lambda *a: ["Joe"])
+        r = run()
+    assert r["stale_output_exists"] is True and "Final.txt" in r["stale_output_warning"]
+    r = run()
+    assert r["stale_output_exists"] is False and r["stale_output_warning"] is None

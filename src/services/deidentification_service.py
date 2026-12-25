@@ -44,6 +44,11 @@ from src.core.text_deidentifier import (
     strip_labels,
     verify_deidentified,
 )
+from src.services.earlier_outputs import (
+    EarlierOutputs,
+    OLDER_FILE_LOG_REASON,
+    stale_warning,
+)
 from src.services.unchecked import (
     UNPROCESSED_UNKNOWN_NAME,
     UNPROCESSED_UNKNOWN_REASON,
@@ -132,6 +137,21 @@ class DeidentifyDocumentResult:
     # checked file was written"; fully_successful is a clean result.
     unread_pages: List[int] = field(default_factory=list)
     not_fully_checked: bool = False
+    # As on the redact service's DocumentResult: this document failed, and an
+    # older file this run did not write is still there under a trusted name.
+    stale_output_exists: bool = False
+    stale_output_warning: Optional[str] = None
+
+    # As on DocumentResult: older copies beside this run's good one.
+    earlier_output_names: List[str] = field(default_factory=list)
+
+    @property
+    def earlier_output_exists(self) -> bool:
+        return bool(self.earlier_output_names)
+
+    @property
+    def earlier_output_name(self) -> Optional[str]:
+        return self.earlier_output_names[0] if self.earlier_output_names else None
 
     @property
     def fully_successful(self) -> bool:
@@ -335,6 +355,7 @@ class DeidentificationService:
         # documents, one file, no warning. A fresh set per run keeps a RE-run
         # overwriting its own quarantine rather than accumulating copies.
         claimed_names: Set[str] = set()
+        earlier = EarlierOutputs(output_folder, request.documents)
 
         for number, doc in enumerate(request.documents, start=1):
             if should_cancel is not None and should_cancel():
@@ -379,6 +400,10 @@ class DeidentificationService:
                 logger.add_flagged_file(
                     safe_name, f"De-identification failed ({type(e).__name__})"
                 )
+            stem = self._safe_stem(doc, request)
+            self._note_earlier_outputs(
+                earlier.of(self._output_stem(stem), "_deidentified.txt", filename_override),
+                f"{stem}.pdf", logger, doc_result)
             results.document_results.append(doc_result)
 
         self._log_unprocessed(request, logger)
@@ -407,6 +432,22 @@ class DeidentificationService:
 
         return results
 
+    @staticmethod
+    def _note_earlier_outputs(earlier: List[Path], safe_name: str, logger: RedactionLogger,
+                              result: DeidentifyDocumentResult) -> None:
+        """
+        Say which older copies of this document are in the output folder. The
+        screen names them; the shareable log does not.
+        """
+        if result.success:
+            result.earlier_output_names = [
+                p.name for p in earlier if not is_same_file(p, result.output_path)]
+        elif earlier:
+            result.stale_output_exists = True
+            result.stale_output_warning = stale_warning(
+                [p.name for p in earlier], "de-identified")
+            logger.add_flagged_file(safe_name, OLDER_FILE_LOG_REASON)
+
     # ── Setup helpers ────────────────────────────────────────────────────
 
     @staticmethod
@@ -422,6 +463,15 @@ class DeidentificationService:
             file.stem, request.student_name, request.parent_names,
             request.family_names, request.organisation_names,
         )
+
+    @staticmethod
+    def _output_stem(safe_stem: str) -> str:
+        """
+        Files named purely after the student ("Billy Bob.pdf") strip to the
+        generic 'document'. Say whose document it is instead — the label
+        vocabulary already made "Student" safe to write.
+        """
+        return 'Student document' if safe_stem == 'document' else safe_stem
 
     @staticmethod
     def _log_unprocessed(request: DeidentifyRequest, logger: RedactionLogger) -> None:
@@ -717,11 +767,7 @@ class DeidentificationService:
         if output_filename_override:
             output_filename = output_filename_override
         else:
-            # Files named purely after the student ("Billy Bob.pdf") strip to
-            # the generic 'document'. Say whose document it is instead — the
-            # label vocabulary already made "Student" safe to write.
-            if safe_stem == 'document':
-                safe_stem = 'Student document'
+            safe_stem = self._output_stem(safe_stem)
             output_filename = f"{safe_stem}_deidentified.txt"
             claimed = claimed_names if claimed_names is not None else set()
             counter = 2

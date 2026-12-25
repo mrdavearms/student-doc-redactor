@@ -114,6 +114,17 @@ def visible_names(text: str) -> list:
     return found
 
 
+def check_flags(step: str, results: list) -> list:
+    """
+    These documents are readable and every run gets a new folder, so nothing may
+    be marked unread or left over. A missing field is a failure too.
+    """
+    return [f"{step} {r['document_name']}: {field} is {r.get(field)!r}, not False"
+            for r in results
+            for field in ("not_fully_checked", "stale_output_exists", "earlier_output_exists")
+            if r.get(field) is not False]
+
+
 def ocr_pdf(path: Path) -> str:
     import pytesseract
     from PIL import Image
@@ -193,6 +204,8 @@ def main() -> int:
             cats = sorted({m["category"] for m in d["matches"]})
             log(f"Detected in {d['filename']}: {len(d['matches'])} items ({', '.join(cats)})"
                 + (f", OCR pages {d['ocr_pages']}" if d["ocr_pages"] else ""))
+            if d["unread_pages"] or d["not_fully_checked"]:
+                failures.append(f"{d['filename']} has pages reported unread: {d['unread_pages']}")
             if not d["matches"]:
                 failures.append(f"nothing detected in {d['filename']}")
             keys += [f"{d['path']}_{i}" for i, m in enumerate(d["matches"])
@@ -206,6 +219,7 @@ def main() -> int:
             "selected_keys": keys, "folder_action": "new", **names,
         }).raise_for_status().json()
         log(f"Redact: {red['successfully_redacted']} of {red['total_documents']} succeeded")
+        failures += check_flags("redact", red["document_results"])
         for r in red["document_results"]:
             if not r["success"]:
                 failures.append(f"redact {r['document_name']}: {r['error_message'] or r['verification_failures']}")
@@ -232,6 +246,7 @@ def main() -> int:
             "folder_action": "new", **names,
         }).raise_for_status().json()
         log(f"De-identify: {de['successfully_deidentified']} of {de['total_documents']} succeeded")
+        failures += check_flags("de-identify", de["document_results"])
         out_folder = Path(de["output_folder"])
         for r in de["document_results"]:
             if not r["success"]:
@@ -249,6 +264,10 @@ def main() -> int:
             failures.append("no de-identify key file was written")
         elif key.parent.resolve() == out_folder.resolve() or out_folder.resolve() in key.resolve().parents:
             failures.append("key file is inside the output folder (rule 43)")
+        elif not key.name.startswith("DO-NOT-UPLOAD-name-key ") or key.name != de["key_file_name"]:
+            failures.append(f"key file has an unexpected name: {key.name}")
+        elif STUDENT not in key.read_text(encoding="utf-8"):
+            failures.append("key file does not say who the labels stand for")
         for f in out_folder.rglob("*"):
             if f.is_file() and visible_names(f.name):
                 failures.append(f"output filename shows a name: {f.name}")
