@@ -103,6 +103,11 @@ def normalise(text: str) -> str:
     return normalise_mapped(text)[0]
 
 
+def is_unseen(char: str) -> bool:
+    """Whether this character takes no room: a soft hyphen or one of the above."""
+    return char == '\u00ad' or bool(_INVISIBLE.match(char))
+
+
 def without_unseen(text: str) -> str:
     """The text without soft hyphens or anything else that takes no room."""
     return _INVISIBLE.sub('', _SOFT_HYPHEN.sub('', text))

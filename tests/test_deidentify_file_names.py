@@ -195,3 +195,60 @@ def test_no_key_is_left_when_there_is_nothing_to_put_in_it(tmp_path):
     results = run(tmp_path, {doc: []}, student="")
     assert results.key_file_path is None
     assert not list(tmp_path.glob("*DO-NOT-UPLOAD*"))
+
+
+# ── A name the app cannot vouch for (security review) ───────────────────
+
+UNREAD = {
+    "no pages": {"pages": {}, "ocr_pages": []},
+    "blank pages": {"pages": {1: {"text": " \n"}, 2: {"text": ""}}, "ocr_pages": []},
+    "one unread page": {"pages": {1: {"text": "Zorro Quill came."}, 2: {"text": ""}},
+                        "ocr_pages": [], "unread_pages": [2]},
+}
+
+
+@pytest.mark.parametrize("text_data", UNREAD.values(), ids=UNREAD.keys())
+@pytest.mark.parametrize("sets_aside", [False, True])
+def test_a_document_not_fully_read_gets_a_neutral_name(tmp_path, monkeypatch, text_data, sets_aside):
+    if sets_aside:
+        monkeypatch.setattr(ds, "verify_deidentified", lambda *a: ["Zorro"])
+    docs = [pdf(tmp_path / f"{name} incident.pdf", ["x"]) for name in ("Orla Vance", "Hugh Marlow")]
+    results = run(tmp_path, {d: [person("Zorro Quill")] for d in docs}, text_data=text_data)
+    for text in (results.log_content, *_names(results.output_folder)):
+        assert not any(n in text for n in ("Orla", "Vance", "Hugh", "Marlow", "incident"))
+    # A document with nothing in it and nothing wrong has no line in the log.
+    if sets_aside or "unread_pages" in text_data or not text_data["pages"]:
+        assert "File 1 of 2, a PDF" in results.log_content
+    produced = [r.output_path or r.quarantine_path for r in results.document_results]
+    if text_data["pages"]:
+        assert all(p.name.startswith("Student document") for p in produced)
+        assert len(set(produced)) == 2
+    section = results.key_file_path.read_text().partition("WHICH FILE CAME FROM WHICH")[2]
+    for number, doc in enumerate(docs, start=1):
+        assert any(doc.name in line and f"File {number} of 2" in line
+                   for line in section.splitlines())
+
+
+def test_an_older_copy_beside_a_document_not_fully_read(tmp_path):
+    doc = pdf(tmp_path / "Orla Vance incident.pdf", ["x"])
+    for _ in range(2):
+        results = run(tmp_path, {doc: [person("Zorro Quill")]}, text_data=UNREAD["one unread page"])
+    assert results.document_results[0].output_path.name == "Student document_2_deidentified.txt"
+
+
+@pytest.mark.parametrize("typed, name", [
+    ("Hannah Whitlock", "Hannah Whitlock incident.pdf"), ("Hannah", "Hannah incident.pdf"),
+    ("Hannah Whitlock", "Whitlock incident.pdf"), ("hannah whitlock", "HannahWhitlock_incident.pdf")])
+@pytest.mark.parametrize("category", ["Manual", "Something typed"])
+def test_a_name_added_by_hand_is_taken_out_of_the_file_name(tmp_path, typed, name, category):
+    doc = pdf(tmp_path / name, [f"{typed} was there."])
+    results = run(tmp_path, {doc: [person(typed, category, source="manual")]})
+    assert results.document_results[0].output_path.name == "incident_deidentified.txt"
+    assert "hannah" not in results.log_content.lower() and "whitlock" not in results.log_content.lower()
+
+
+def test_single_words_of_a_long_phrase_added_by_hand_stay(tmp_path):
+    phrase = "lives with the support worker near the school"
+    doc = pdf(tmp_path / "School support plan.pdf", [phrase])
+    results = run(tmp_path, {doc: [person(phrase, "Manual", source="manual")]})
+    assert results.document_results[0].output_path.name == "School support plan_deidentified.txt"

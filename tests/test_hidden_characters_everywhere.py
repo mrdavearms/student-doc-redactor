@@ -119,3 +119,56 @@ def test_long_runs_of_hidden_characters_do_not_hang(run_of):
             f"normalise(text); name_text(text); verify_deidentified(text, ['Quill'])")
     root = os.path.join(os.path.dirname(__file__), '..')
     subprocess.run([sys.executable, "-c", code], cwd=root, timeout=20, check=True)
+
+
+# ── File names ──────────────────────────────────────────────────────────
+
+ONE_LINE = [h for h in HIDDEN + BREAKS if "\n" not in h] + ["\u200b\u00ad"]
+
+
+def _strip(stem, **names):
+    from src.core.filename_pii import strip_names_from_filename
+    return strip_names_from_filename(stem, names.pop("student", ""), **names)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_place_in_a_file_name(name):
+    left = []
+    for hidden in ONE_LINE:
+        if " " in hidden:
+            continue
+        for at in range(len(name) + 1):
+            for stem in (f"report {name[:at]}{hidden}{name[at:]} plan",
+                         f"{name[:at]}{hidden}{name[at:]}_report plan"):
+                if _strip(stem, student=name) != "report plan":
+                    left.append(ascii((stem, _strip(stem, student=name))))
+    assert left == []
+
+
+@pytest.mark.parametrize("hidden", HIDDEN)
+def test_a_hidden_character_that_stands_for_a_space(hidden):
+    assert _strip(f"quill{hidden}report", student="Zorro Quill") == "report"
+    assert _strip(f"Li{hidden}Report", student="Mei Li") == "Report"
+    assert _strip(f"report{hidden}zorro{hidden}quill{hidden}plan", student="Zorro Quill") == "reportplan"
+
+
+def test_a_real_space_after_a_soft_hyphen_stays():
+    assert _strip("report\u00ad quill", student="Zorro Quill") == "report"
+    assert _strip("term\u00ad report", student="Zorro Quill") == "term report"
+
+
+@pytest.mark.parametrize("hidden", HIDDEN)
+def test_the_character_in_an_entered_name(hidden):
+    for at in range(len("Quill") + 1):
+        name = f"{'Quill'[:at]}{hidden}{'Quill'[at:]}"
+        assert _strip("report quill", student=f"Zorro {name}") == "report"
+        assert _strip("report quill", parent_names=[name]) == "report"
+        assert _strip("report quill", organisation_names=[f"{name} Centre"]) == "report"
+        assert _strip("report quill", exact=[name]) == "report"
+    assert _strip("report zorro quill", student=f"Zorro{hidden}Quill") == "report"
+    from src.core.filename_pii import strip_pii_from_filename
+    assert strip_pii_from_filename("report quill", [f"Qui{hidden}ll"]) == "report"
+
+
+def test_taking_one_name_out_does_not_make_another():
+    assert "quill" not in _strip("quZorroill report", student="Quill", exact=["Zorro"]).lower()

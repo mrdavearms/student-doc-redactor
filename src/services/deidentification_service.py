@@ -34,6 +34,7 @@ from src.core.pseudonym_map import (
     ROLE_LABELS,
     is_person_category,
 )
+from src.core.common_words import COMMON_WORDS
 from src.core.role_labels import is_job_title
 from src.core.role_suggester import suggest_role
 from src.core.pii_orchestrator import find_person_entities
@@ -399,7 +400,18 @@ class DeidentificationService:
             if is_person_category(getattr(m, 'category', ''))
             and pmap.should_replace(m.text, m.category) and not is_job_title(m.text)
         ] + [p.full_name for p in pmap.people()]
-        stems = {doc: self._safe_stem(doc, request, found_names) for doc in request.documents}
+        # Added by hand, so nothing says whether it is a name: all of it goes.
+        by_hand = [m.text for matches in selected_by_doc.values() for m in matches
+                   if getattr(m, 'source', '') == 'manual' or m.category == 'Manual']
+        found_names += [text for text in by_hand if self._may_be_a_name(text)]
+        unverified = {doc for doc in request.documents if not self._was_read(
+            request.detected_pii.get(doc, {}).get('text_data', {}))}
+        stems = {
+            # Nobody knows who is in a document that was not fully read, so its
+            # name may hold anybody's.
+            doc: "document" if doc in unverified
+            else self._safe_stem(doc, request, found_names, by_hand)
+            for doc in request.documents}
 
         # What the log calls a file whose name might say who it is about. Only
         # the key file says which file each number is.
@@ -445,9 +457,7 @@ class DeidentificationService:
                 (m.text or '').strip().lower()
                 for m in all_matches if id(m) not in selected_ids
             } - {(m.text or '').strip().lower() for m in selected_by_doc[doc]}
-            # With no text nobody was found, so its name may hold anybody's.
-            unread_name = not request.detected_pii.get(doc, {}).get('text_data', {}).get('pages')
-            log_name = reference(number) if unread_name else f"{stems[doc]}.pdf"
+            log_name = reference(number) if doc in unverified else f"{stems[doc]}.pdf"
             try:
                 doc_result = self._process_document(
                     doc=doc,
@@ -463,7 +473,8 @@ class DeidentificationService:
                     drop_header_footer=request.redact_header_footer,
                     output_filename_override=filename_override,
                     replace_chosen=replace_chosen,
-                    output_log_name=reference(number) if filename_override else None,
+                    output_log_name=(reference(number) if filename_override or doc in unverified
+                                     else None),
                     claimed_names=claimed_names,
                     on_phase=(lambda phase, page=None, page_count=None, n=number:
                               on_progress(phase, n, page, page_count))
@@ -553,11 +564,27 @@ class DeidentificationService:
                 if user_selections.get(f"{doc}_{idx}", False)]
 
     @staticmethod
-    def _safe_stem(file: Path, request: DeidentifyRequest, found_names: List[str]) -> str:
+    def _was_read(text_data: Dict) -> bool:
+        """Whether every page was read and there was something on them."""
+        return not unread_pages(text_data) and any(
+            (page.get('text') or '').strip()
+            for page in (text_data.get('pages') or {}).values())
+
+    @staticmethod
+    def _may_be_a_name(text: str) -> bool:
+        """Up to three words, not all everyday ones in lowercase. A longer
+        phrase is looked for whole, so "support" alone stays in a file name."""
+        words = (text or '').split()
+        return 0 < len(words) <= 3 and not all(
+            w.islower() and w in COMMON_WORDS for w in words)
+
+    @staticmethod
+    def _safe_stem(file: Path, request: DeidentifyRequest, found_names: List[str],
+                   exact: List[str]) -> str:
         """The file name with every name entered, or found in the run, taken out."""
         return strip_names_from_filename(
             file.stem, request.student_name, request.parent_names,
-            request.family_names, request.organisation_names, found_names,
+            request.family_names, request.organisation_names, found_names, exact,
         )
 
     @staticmethod
