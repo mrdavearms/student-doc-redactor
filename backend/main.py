@@ -6,6 +6,7 @@ Run with: uvicorn backend.main:app --port 8765 --reload
 import base64
 import hashlib
 import hmac
+import ntpath
 import os
 import platform
 import re
@@ -13,8 +14,9 @@ import secrets
 import subprocess
 import sys
 import threading
-from pathlib import Path
-from typing import Dict, List
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Dict, List, Optional, Tuple
 
 # Core modules use bare imports (e.g., "from pii_detector import ...").
 # Add src/core to sys.path so they resolve correctly.
@@ -32,7 +34,9 @@ from src.services.redaction_service import RedactionService, RedactionRequest
 from src.services.deidentification_service import (
     DeidentificationService,
     DeidentifyRequest,
+    KeyFolderNotWritableError,
 )
+from src.services.unchecked import unread_pages
 from src.core.pseudonym_map import ASSIGNABLE_ROLES, ROLE_LABELS
 from src.core.pii_detector import PIIMatch
 # The bare name, not src.core.case_rules: that would be a second copy of the
@@ -43,6 +47,8 @@ from src.core.text_deidentifier import strip_labels
 from src.core.pii_orchestrator import find_person_entities
 from src.core.text_pdf import render as render_text_pdf
 
+from backend import API_VERSION
+from backend.run_state import RunInProgress, RunState, path_key
 from backend.schemas import (
     ConversionResultsResponse,
     DependencyStatusResponse,
@@ -75,6 +81,8 @@ from backend.schemas import (
     ProcessFolderRequest,
     RedactRequest,
     RedactionResultsResponse,
+    RunProgressResponse,
+    SkippedFile,
     CleanupListRequest,
     CleanupListResponse,
     CleanupRequest,
@@ -84,7 +92,7 @@ from backend.schemas import (
     AddManualPIIResponse,
 )
 
-app = FastAPI(title="Redaction Tool API", version="2.0.0")
+app = FastAPI(title="Redaction Tool API", version=API_VERSION)
 
 # ── API token auth ────────────────────────────────────────────────────────
 # The Electron shell generates a random per-session token, passes it to this
@@ -187,6 +195,45 @@ def _register_processable(results) -> None:
             _processable.add(r)
 
 
+# Folders /api/folder/open may show: those the app was given to work on, and
+# those a run wrote to. Kept for the life of the process.
+_openable: set = set()
+
+
+def _allow_open(folder) -> None:
+    key = path_key(folder)
+    if key:
+        _openable.add(key)
+
+
+# Files that never reached a run, for the audit logs. Kept here and not taken
+# from the renderer, so the log cannot depend on what a screen remembered.
+# Replaced on each process / detect call and cleared on discard.
+#
+# (folder, [(path, reason)]) from the latest process call, or None if there has
+# not been one, which the log must say rather than list nothing.
+_conversion_unprocessed: Optional[Tuple[str, list]] = None
+_detection_unprocessed: list = []
+
+_PASSWORD_REASON = "Password-protected, so it could not be opened"
+
+
+def _remember_unprocessed(folder: Path, results) -> None:
+    global _conversion_unprocessed
+    _conversion_unprocessed = (path_key(folder), [
+        *results.failed_conversions,
+        *((p, _PASSWORD_REASON) for p in results.password_protected),
+    ])
+
+
+def _unprocessed_for(folder: Path) -> Tuple[list, bool]:
+    """(files left out of a run over this folder, whether that is known)."""
+    remembered = _conversion_unprocessed
+    if remembered is None or remembered[0] != path_key(folder):
+        return list(_detection_unprocessed), False
+    return [*remembered[1], *_detection_unprocessed], True
+
+
 def _allow_preview(path) -> None:
     try:
         _previewable.add(str(Path(path).resolve()))
@@ -203,19 +250,21 @@ def _begin_detection() -> int:
         return _detection_generation
 
 
-def _publish_detection(generation: int, entries: Dict[str, Dict]) -> bool:
+def _publish_detection(generation: int, entries: Dict[str, Dict],
+                       failed: Optional[list] = None) -> bool:
     """
     Commit `entries` to the shared cache if `generation` is still the newest
     one to have started detection. Returns False (and leaves the cache
     untouched) if a newer detection has started since — the caller's results
     are stale and must not be published.
     """
-    global _detection_generation
+    global _detection_generation, _detection_unprocessed
     with _detection_lock:
         if generation != _detection_generation:
             return False
         _detection_cache.clear()
         _detection_cache.update(entries)
+        _detection_unprocessed = list(failed or [])
         _previewable.clear()
         for key in entries:
             _allow_preview(key)
@@ -240,14 +289,29 @@ PASTE_KEY = "<pasted-text>"
 # sized, and the document pathway handles it better.
 PASTE_MAX_CHARS = 50_000
 
-# Cooperative cancel flag for the in-flight redaction run. This is a single
-# process-global, which is correct only under the app's single-user,
-# one-redaction-at-a-time model (the desktop UI awaits /api/redact before it can
-# start another). redact_documents() resets it on entry so a stale flag can't
-# phantom-cancel the next run. If concurrent redaction runs ever become
-# possible, this must become per-run (e.g. keyed by a run id) or a second run
-# would share — and wrongly trip — the first run's cancel flag.
+# Cooperative cancel flag for the in-flight run. One flag for the process is
+# enough because _run_state allows one run at a time. Each run resets it once
+# it holds the lock, so a stale flag can't phantom-cancel it and a refused
+# second run can't clear a cancel meant for the first.
 _redaction_control = {"cancel_requested": False}
+
+_run_state = RunState()
+
+
+@contextmanager
+def _exclusive_run(document_count: int):
+    try:
+        with _run_state.run(document_count) as state:
+            _redaction_control["cancel_requested"] = False
+            yield state
+    except RunInProgress:
+        raise HTTPException(status_code=409, detail="run_in_progress") from None
+
+
+def _record_output(path) -> None:
+    """on_output for both services."""
+    _run_state.add_output(path)
+    _allow_open(Path(path).parent)
 
 # The shape backendIdentity.newNonce() produces (32 random bytes, hex).
 _HEALTH_NONCE_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -284,7 +348,7 @@ def health_check(request: Request):
         proof = hmac.new(
             token.encode("utf-8"), nonce.encode("ascii"), hashlib.sha256
         ).hexdigest()
-    return HealthResponse(status="ok", version="2.0.0", proof=proof)
+    return HealthResponse(status="ok", version=API_VERSION, proof=proof)
 
 
 # ── Dependencies ──────────────────────────────────────────────────────────
@@ -318,6 +382,21 @@ def check_dependencies():
 
 # ── Folder Processing ────────────────────────────────────────────────────
 
+def _conversion_response(results) -> ConversionResultsResponse:
+    return ConversionResultsResponse(
+        pdf_files=[str(p) for p in results.pdf_files],
+        converted_files=[str(p) for p in results.converted_files],
+        failed_conversions=[
+            {"path": str(p), "reason": r} for p, r in results.failed_conversions
+        ],
+        password_protected=[str(p) for p in results.password_protected],
+        skipped_files=[SkippedFile(**f) for f in results.skipped_files],
+        total_files=results.total_files,
+        processable_count=results.processable_count,
+        flagged_count=results.flagged_count,
+    )
+
+
 @app.post("/api/folder/process", response_model=ConversionResultsResponse)
 def process_folder(req: ProcessFolderRequest):
     folder = Path(req.folder_path)
@@ -330,22 +409,14 @@ def process_folder(req: ProcessFolderRequest):
         service = ConversionService()
         results = service.process_folder(folder)
         _register_processable(results)
+        _remember_unprocessed(folder, results)
+        _allow_open(folder)
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Folder processing failed: {e}") from e
 
-    return ConversionResultsResponse(
-        pdf_files=[str(p) for p in results.pdf_files],
-        converted_files=[str(p) for p in results.converted_files],
-        failed_conversions=[
-            {"path": str(p), "reason": r} for p, r in results.failed_conversions
-        ],
-        password_protected=[str(p) for p in results.password_protected],
-        total_files=results.total_files,
-        processable_count=results.processable_count,
-        flagged_count=results.flagged_count,
-    )
+    return _conversion_response(results)
 
 
 @app.post("/api/file/process", response_model=ConversionResultsResponse)
@@ -359,22 +430,14 @@ def process_file(req: ProcessFileRequest):
         service = ConversionService()
         results = service.process_file(file_path)
         _register_processable(results)
+        _remember_unprocessed(file_path.parent, results)
+        _allow_open(file_path.parent)
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"File processing failed: {e}") from e
 
-    return ConversionResultsResponse(
-        pdf_files=[str(p) for p in results.pdf_files],
-        converted_files=[str(p) for p in results.converted_files],
-        failed_conversions=[
-            {"path": str(p), "reason": r} for p, r in results.failed_conversions
-        ],
-        password_protected=[str(p) for p in results.password_protected],
-        total_files=results.total_files,
-        processable_count=results.processable_count,
-        flagged_count=results.flagged_count,
-    )
+    return _conversion_response(results)
 
 
 # ── PII Detection ────────────────────────────────────────────────────────
@@ -418,9 +481,9 @@ def detect_pii(req: DetectPIIRequest):
     for doc_path, doc_pii in results.pii_by_document.items():
         doc_key = str(doc_path)
         ocr_pages = doc_pii.text_data.get("ocr_pages", [])
+        unread = unread_pages(doc_pii.text_data)
 
         match_responses = []
-        match_dicts = []
 
         for match in doc_pii.matches:
             match_responses.append(PIIMatchResponse(
@@ -435,17 +498,6 @@ def detect_pii(req: DetectPIIRequest):
                 bbox=list(match.bbox) if match.bbox else None,
                 common_word=is_common_word_name(match.text),
             ))
-            # Store the raw match data for the redaction step
-            match_dicts.append({
-                "text": match.text,
-                "category": match.category,
-                "confidence": match.confidence,
-                "page_num": match.page_num,
-                "line_num": match.line_num,
-                "context": match.context,
-                "source": match.source,
-                "bbox": list(match.bbox) if match.bbox else None,
-            })
 
         cache_entries[doc_key] = {
             "matches": doc_pii.matches,  # Keep original PIIMatch objects
@@ -457,9 +509,11 @@ def detect_pii(req: DetectPIIRequest):
             filename=doc_path.name,
             matches=match_responses,
             ocr_pages=ocr_pages,
+            unread_pages=unread,
+            not_fully_checked=bool(unread),
         ))
 
-    if not _publish_detection(generation, cache_entries):
+    if not _publish_detection(generation, cache_entries, results.failed_documents):
         # A newer detection has already started (and likely finished) since
         # this one began — e.g. the user pressed Back and re-scanned while
         # this request was still running. This request's results are NOT in
@@ -683,8 +737,12 @@ def discard_detection():
     scan the renderer abandoned is still running, and would otherwise publish
     itself back into the cache after the clear.
     """
+    global _conversion_unprocessed, _detection_unprocessed
     _begin_detection()
     discarded = len(_detection_cache)
+    _conversion_unprocessed = None
+    _detection_unprocessed = []
+    _run_state.forget_outputs()
     _detection_cache.clear()
     _previewable.clear()
     _processable.clear()
@@ -701,6 +759,15 @@ def cancel_redaction():
     """Ask an in-flight /api/redact run to stop after the current document."""
     _redaction_control["cancel_requested"] = True
     return {"status": "cancel_requested"}
+
+
+@app.get("/api/run/progress", response_model=RunProgressResponse)
+def run_progress():
+    """
+    How far the current run has got, from the run itself. Never an estimate:
+    a number that is not known is null.
+    """
+    return RunProgressResponse(**_run_state.progress())
 
 
 def _resolve_cached_selections(documents: List[str], selected_keys: List[str]):
@@ -762,14 +829,19 @@ def _typed_lowercase_words(detected_pii: Dict[Path, dict], user_selections: Dict
 def redact_documents(req: RedactRequest):
     if PASTE_KEY in req.documents:
         raise HTTPException(status_code=400, detail="Invalid document path.")
+    with _exclusive_run(len(req.documents)):
+        return _redact(req)
 
-    _redaction_control["cancel_requested"] = False
+
+def _redact(req: RedactRequest) -> RedactionResultsResponse:
     folder_path = Path(req.folder_path)
     documents = [Path(p) for p in req.documents]
 
     detected_pii, user_selections = _resolve_cached_selections(
         req.documents, req.selected_keys
     )
+
+    unprocessed, unprocessed_known = _unprocessed_for(folder_path)
 
     try:
         service = RedactionService()
@@ -786,14 +858,19 @@ def redact_documents(req: RedactRequest):
             family_names=req.family_names,
             organisation_names=req.organisation_names,
             redact_header_footer=req.redact_header_footer,
+            unprocessed_files=unprocessed,
+            unprocessed_files_known=unprocessed_known,
         )
 
         with any_case_for(_typed_lowercase_words(detected_pii, user_selections)):
             results = service.execute(
                 request,
                 should_cancel=lambda: _redaction_control["cancel_requested"],
+                on_progress=_run_state.report,
+                on_output=_record_output,
             )
 
+        _allow_open(results.redacted_folder)
         for r in results.document_results:
             if r.output_path:
                 _allow_preview(r.output_path)
@@ -813,6 +890,8 @@ def redact_documents(req: RedactRequest):
                     ocr_warnings=r.ocr_warnings,
                     error_message=r.error_message,
                     quarantine_path=str(r.quarantine_path) if r.quarantine_path else None,
+                    not_fully_checked=r.not_fully_checked,
+                    unread_pages=r.unread_pages,
                 )
                 for r in results.document_results
             ],
@@ -1014,6 +1093,25 @@ def discard_text():
     return {"discarded": _detection_cache.pop(PASTE_KEY, None) is not None}
 
 
+def _save_path_problem(path: str, kind: str, windows: bool) -> Optional[str]:
+    """
+    Why the save route will not write to this path, or None.
+
+    The file type must be the one the caller says it is saving, so the route
+    can never write a script, a shortcut or over some other kind of file.
+    """
+    pure = PureWindowsPath(path) if windows else PurePosixPath(path)
+    if "\x00" in path or not pure.is_absolute() or ".." in pure.parts:
+        return "Folder not found."
+    # Windows drops a trailing dot or space, and "a.exe:b.txt" writes a hidden
+    # stream of a.exe, so the suffix below would not be the real one.
+    if windows and ntpath.isreserved(path):
+        return "Unsupported file type."
+    if pure.suffix.lower() != f".{kind}":
+        return "Unsupported file type."
+    return None
+
+
 @app.post("/api/text/save", response_model=SaveTextResponse)
 def save_text(req: SaveTextRequest):
     """The only thing in the paste pathway that touches disk, and only on a
@@ -1021,10 +1119,20 @@ def save_text(req: SaveTextRequest):
     if req.kind not in ("pdf", "txt"):
         raise HTTPException(status_code=400, detail="Unsupported file type.")
 
+    problem = _save_path_problem(req.path, req.kind, os.name == "nt")
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+
     out = Path(req.path)
+    # A Save dialog only offers folders that exist, so none is made here.
+    if not out.parent.is_dir():
+        raise HTTPException(status_code=400, detail="Folder not found.")
+    # A link named .txt may point at any file at all.
+    if out.is_symlink():
+        raise HTTPException(status_code=400, detail="Unsupported file type.")
+
     unsupported: list = []
     try:
-        out.parent.mkdir(parents=True, exist_ok=True)
         if req.kind == "txt":
             out.write_text(req.text, encoding="utf-8")
         else:
@@ -1056,9 +1164,15 @@ def deidentify_documents(req: DeidentifyRequestBody):
     """
     if PASTE_KEY in req.documents:
         raise HTTPException(status_code=400, detail="Invalid document path.")
+    with _exclusive_run(len(req.documents)):
+        return _deidentify(req)
 
-    _redaction_control["cancel_requested"] = False
+
+def _deidentify(req: DeidentifyRequestBody) -> DeidentifyResultsResponse:
     request = _deidentify_request_from(req)
+    unprocessed, request.unprocessed_files_known = _unprocessed_for(request.folder_path)
+    # Paths only: the reasons can quote a path, and this log is shareable.
+    request.unprocessed_files = [Path(p) for p, _ in unprocessed]
 
     try:
         service = DeidentificationService()
@@ -1067,11 +1181,16 @@ def deidentify_documents(req: DeidentifyRequestBody):
             results = service.execute(
                 request,
                 should_cancel=lambda: _redaction_control["cancel_requested"],
+                on_progress=_run_state.report,
+                on_output=_record_output,
             )
 
+        _allow_open(results.output_folder)
+        _allow_open(request.folder_path)  # where the key file is
         return DeidentifyResultsResponse(
             output_folder=str(results.output_folder),
             key_file_path=str(results.key_file_path) if results.key_file_path else None,
+            key_file_name=results.key_file_name,
             output_folder_holds_originals=results.output_folder_holds_originals,
             document_results=[
                 DeidentifyDocumentResultResponse(
@@ -1085,6 +1204,8 @@ def deidentify_documents(req: DeidentifyRequestBody):
                     leftover_name_warnings=r.leftover_name_warnings,
                     error_message=r.error_message,
                     quarantine_path=str(r.quarantine_path) if r.quarantine_path else None,
+                    not_fully_checked=r.not_fully_checked,
+                    unread_pages=r.unread_pages,
                 )
                 for r in results.document_results
             ],
@@ -1102,6 +1223,8 @@ def deidentify_documents(req: DeidentifyRequestBody):
         )
     except HTTPException:
         raise
+    except KeyFolderNotWritableError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"De-identification failed: {e}") from e
 
@@ -1185,6 +1308,8 @@ def open_folder(req: OpenFolderRequest):
     # Directories only: opening a file would launch it with its OS handler.
     if not folder.is_absolute() or not folder.is_dir():
         raise HTTPException(status_code=400, detail="Folder not found.")
+    if path_key(folder) not in _openable:
+        raise HTTPException(status_code=403, detail="That folder is not part of this session.")
 
     system = platform.system()
     if system == "Darwin":
@@ -1236,17 +1361,28 @@ _CLEANUP_SUFFIXES = ("_redacted.pdf", ".UNVERIFIED.pdf",
                      "_deidentified.txt", ".UNVERIFIED.txt")
 
 
+def _written_by_last_run(path) -> bool:
+    """
+    A name that matches is not enough: the folder may hold an earlier run's
+    finished files, which look exactly the same.
+    """
+    return _run_state.wrote(path)
+
+
 @app.post("/api/cleanup/list", response_model=CleanupListResponse)
 def cleanup_list(req: CleanupListRequest):
     folder = Path(req.output_path)
     if not folder.exists() or not folder.is_dir():
         return CleanupListResponse(files=[])
-    files = [str(p) for pattern in _CLEANUP_GLOBS for p in folder.glob(pattern)]
+    files = {str(p) for pattern in _CLEANUP_GLOBS for p in folder.glob(pattern)
+             if _written_by_last_run(p)}
     return CleanupListResponse(files=sorted(files))
 
 
 @app.post("/api/cleanup", response_model=CleanupResponse)
 def cleanup(req: CleanupRequest):
+    if _run_state.running:
+        raise HTTPException(status_code=409, detail="run_in_progress")
     folder = Path(req.output_folder).resolve()
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(status_code=400, detail=f"Folder not found: {req.output_folder}")
@@ -1264,6 +1400,9 @@ def cleanup(req: CleanupRequest):
             continue
         if not path.name.endswith(_CLEANUP_SUFFIXES):
             failed.append(CleanupFailure(path=p, reason="not a redaction output file"))
+            continue
+        if not _written_by_last_run(path):
+            failed.append(CleanupFailure(path=p, reason="not written by the last run"))
             continue
         if not path.exists():
             continue  # Already gone — treat as no-op success

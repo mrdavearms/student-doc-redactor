@@ -11,6 +11,14 @@ export class BackendUnreachableError extends Error {
   }
 }
 
+/** Another redact or de-identify run is still going (409 from the engine). */
+export class RunInProgressError extends Error {
+  constructor() {
+    super('run_in_progress');
+    this.name = 'RunInProgressError';
+  }
+}
+
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 // Work that can legitimately take minutes, and so must not share the default.
@@ -23,6 +31,13 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 // user "The redaction engine isn't responding. Please restart the app." while
 // the backend was healthy and still converting — and restarting lost the work.
 const LONG_TIMEOUT_MS = 30 * 60_000;
+
+// A redact or de-identify run has no time limit. Giving up on one never
+// stopped it: the engine kept working while the app said it was not
+// responding, and the results were lost. If the engine dies the connection
+// drops and the request fails at once; Cancel and getRunProgress() cover a
+// slow one.
+const NO_TIMEOUT = null;
 
 // The API token is fetched once over IPC and cached for the session.
 // Outside Electron (vitest, browser dev without the shell) it resolves to ''
@@ -45,10 +60,12 @@ export function __resetApiTokenCache() {
 async function request<T>(
   path: string,
   options?: RequestInit,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  timeoutMs: number | null = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
   const timeoutController = new AbortController();
-  const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
+  const timeoutId = timeoutMs === null
+    ? undefined
+    : setTimeout(() => timeoutController.abort(), timeoutMs);
   const signal = options?.signal
     ? AbortSignal.any([options.signal, timeoutController.signal])
     : timeoutController.signal;
@@ -77,6 +94,7 @@ async function request<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
+    if (res.status === 409 && body.detail === 'run_in_progress') throw new RunInProgressError();
     // FastAPI's own validation errors (422) carry `detail` as a list; as an
     // Error message that stringified to "[object Object]".
     const detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
@@ -207,7 +225,8 @@ export const api = {
     organisation_names: string[];
     redact_header_footer: boolean;
     documents: string[];
-    detected_pii: Record<string, unknown[]>;
+    /** Not read by the engine, which keeps its own copy. Leave it out. */
+    detected_pii?: Record<string, unknown[]>;
     selected_keys: string[];
     folder_action: string | null;
     custom_output_path?: string | null;
@@ -217,7 +236,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(params),
       ...options,
-    }, LONG_TIMEOUT_MS),
+    }, NO_TIMEOUT),
 
   deidentify: (params: {
     folder_path: string;
@@ -239,7 +258,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(params),
       ...options,
-    }, LONG_TIMEOUT_MS),
+    }, NO_TIMEOUT),
 
   deidentifyPeople: (params: Record<string, unknown>, options?: RequestInit) =>
     request<import('./types').PeopleResponse>('/api/deidentify/people', {
@@ -254,6 +273,10 @@ export const api = {
       body: JSON.stringify(params),
       ...options,
     }),
+
+  /** For the current run. Poll it while redact() or deidentify() is pending. */
+  getRunProgress: (options?: RequestInit) =>
+    request<import('./types').RunProgress>('/api/run/progress', options),
 
   cancelRedaction: () =>
     request<{ status: string }>('/api/redact/cancel', { method: 'POST' }),

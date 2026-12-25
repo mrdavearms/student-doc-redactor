@@ -126,6 +126,21 @@ class TestSkippedFiles:
         assert len(raw["pdf_files"]) == 1
         assert raw["skipped_files"] == []
 
+    def test_the_service_and_the_api_pass_the_list_on(self, tmp_path):
+        from fastapi.testclient import TestClient
+        from backend.main import app
+        _pdf(tmp_path / "report.pdf")
+        (tmp_path / "notes.txt").write_text("x")
+        expected = [{"name": "notes.txt", "reason": "unsupported_type"}]
+        results = ConversionService().process_folder(tmp_path)
+        assert results.skipped_files == expected
+        assert results.total_files == 1   # skipped files are not in the counts
+        client = TestClient(app)
+        r = client.post("/api/folder/process", json={"folder_path": str(tmp_path)})
+        assert r.json()["skipped_files"] == expected
+        r = client.post("/api/file/process", json={"file_path": str(tmp_path / "report.pdf")})
+        assert r.json()["skipped_files"] == []
+
     def test_one_file_mode_has_the_key_too(self, tmp_path):
         raw = DocumentConverter().process_file(_pdf(tmp_path / "a.pdf"))
         assert raw["skipped_files"] == []
