@@ -13,7 +13,7 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 ## Wave 1
 
 - A Truthful engine: DONE, merged 4ab1e16 (1089 passed, verify_e2e passed, --leak exit 1 on the merge). Independent break-it review running. Open: rotated scanned page comes out turned and cut off after redaction (existing bug in `_replace_page_with_image`); names joined to other text in filenames ("JoeBloggs") not stripped; `get_tesseract_version()` has no timeout
-- B Silent and safe shell: DOING
+- B Silent and safe shell: DONE, merged 9accab0 (on the merge: desktop 425 passed, lint 0 errors, build ok; Python 1090 passed; verify_e2e passed). Independent break-it review running. Open: unexplained exit hang under load (3 runs, not reproduced); `hdiutil` kept (diskutil works on macOS 27.4 but unproven on 12+); 6 dev-only audit items need a major electron-builder jump; renderer must call `setRunInProgress` (Stream H)
 - C Design system: DONE, merged 81344c1 (desktop tests rerun on the merge). Not checked: Windows, high-contrast mode, packaged build. Follow-up: add latin-ext font subset for names with accents
 - D Release and tidy: DONE, merged fcf6bab. Left: rule 81 bundle rebuild and --dir launch before a release (filelock 4.3.0); Windows leg in the release gate once stream W is done
 
