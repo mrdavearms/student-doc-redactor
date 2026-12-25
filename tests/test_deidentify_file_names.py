@@ -2,6 +2,7 @@
 What a de-identify run writes: no name in a file name or in the shareable log,
 nobody else's file overwritten, and no output without its key.
 """
+import re
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src', 'core'))
 
@@ -247,8 +248,31 @@ def test_a_name_added_by_hand_is_taken_out_of_the_file_name(tmp_path, typed, nam
     assert "hannah" not in results.log_content.lower() and "whitlock" not in results.log_content.lower()
 
 
-def test_single_words_of_a_long_phrase_added_by_hand_stay(tmp_path):
-    phrase = "lives with the support worker near the school"
-    doc = pdf(tmp_path / "School support plan.pdf", [phrase])
-    results = run(tmp_path, {doc: [person(phrase, "Manual", source="manual")]})
-    assert results.document_results[0].output_path.name == "School support plan_deidentified.txt"
+@pytest.mark.parametrize("typed, name, word", [
+    ("spoke with Hannah today", "Hannah incident.pdf", "hannah"),
+    ("grace", "grace incident.pdf", "grace"),
+    ("grace", "Grace_incident.pdf", "grace"),
+    ("met Zo\u00eb and Li there", "Zoe incident.pdf", "zoe"),
+    ("met Zo\u00eb and Li there", "Li incident.pdf", "li"),
+    ("lives with the support worker near the school", "School support plan.pdf", "support")])
+@pytest.mark.parametrize("sets_aside", [False, True])
+def test_any_word_added_by_hand_that_is_left_makes_the_name_neutral(
+        tmp_path, monkeypatch, typed, name, word, sets_aside):
+    """However long the entry is: a count of words does not say what is a name."""
+    if sets_aside:
+        monkeypatch.setattr(ds, "verify_deidentified", lambda *a: ["x"])
+    doc = pdf(tmp_path / name, [f"{typed} was there."])
+    results = run(tmp_path, {doc: [person(typed, "Manual", source="manual")]})
+    r = results.document_results[0]
+    for text in ((r.output_path or r.quarantine_path).name, results.log_content):
+        assert word not in re.split(r"[^a-z]+", text.lower())
+    if typed != "grace":   # taken out whole, so what is left can be kept
+        assert (r.output_path or r.quarantine_path).name.startswith("Student document")
+        assert "File 1 of 1, a PDF" in results.log_content
+    assert name in results.key_file_path.read_text()
+
+
+def test_a_word_added_by_hand_elsewhere_leaves_other_names_alone(tmp_path):
+    doc = pdf(tmp_path / "Term 2 plan.pdf", ["spoke with Hannah today."])
+    results = run(tmp_path, {doc: [person("spoke with Hannah today", "Manual", source="manual")]})
+    assert results.document_results[0].output_path.name == "Term 2 plan_deidentified.txt"

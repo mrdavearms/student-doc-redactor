@@ -58,6 +58,13 @@ def strip_names_from_filename(
     return strip_pii_from_filename(stem, names)
 
 
+def holds_name(stem: str, names: Iterable[str]) -> bool:
+    """Whether any of these still stands in a stem, compared as it is stripped."""
+    text = unicodedata.normalize('NFC', stem).replace('_', ' ')
+    return any(_cut_name(text, spelt) != text for name in names for spelt in _spellings(name)
+               if len(spelt) >= MIN_NAME_LENGTH)
+
+
 def _spellings(name: Optional[str]) -> List[str]:
     """
     An entered name as detection reads it. A character that takes no room may

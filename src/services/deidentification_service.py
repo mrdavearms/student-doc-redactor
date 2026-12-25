@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import fitz  # PyMuPDF
 
-from src.core.filename_pii import strip_names_from_filename
+from src.core.filename_pii import holds_name, strip_names_from_filename
 from src.core.logger import RedactionLogger, LogEntry
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 from src.core.pseudonym_map import (
@@ -406,6 +406,14 @@ class DeidentificationService:
         found_names += [text for text in by_hand if self._may_be_a_name(text)]
         unverified = {doc for doc in request.documents if not self._was_read(
             request.detected_pii.get(doc, {}).get('text_data', {}))}
+        # Then the check on that: a name still standing in one after all this
+        # is not trusted. Any word added by hand counts, however ordinary.
+        must_go = [w for text in by_hand for w in re.split(r"[\W_]+", text or '')] + [
+            m.text for matches in selected_by_doc.values() for m in matches
+            if is_person_category(getattr(m, 'category', ''))
+            and pmap.should_replace(m.text, m.category)]
+        unverified |= {doc for doc in request.documents if holds_name(
+            self._safe_stem(doc, request, found_names, by_hand), must_go)}
         stems = {
             # Nobody knows who is in a document that was not fully read, so its
             # name may hold anybody's.
@@ -572,8 +580,9 @@ class DeidentificationService:
 
     @staticmethod
     def _may_be_a_name(text: str) -> bool:
-        """Up to three words, not all everyday ones in lowercase. A longer
-        phrase is looked for whole, so "support" alone stays in a file name."""
+        """Up to three words, not all everyday ones in lowercase: worth taking
+        out of a file name word by word. A guess, so holds_name() has the last
+        word, and a file name it finds one in is not used at all."""
         words = (text or '').split()
         return 0 < len(words) <= 3 and not all(
             w.islower() and w in COMMON_WORDS for w in words)
