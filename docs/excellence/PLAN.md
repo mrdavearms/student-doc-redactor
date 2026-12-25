@@ -121,6 +121,13 @@ New fields are **additive** and optional on the TypeScript side so waves can lan
 
 **F. First screens (Sonnet).** Owns `desktop/src/pages/ModeSelection.tsx`, `FolderSelection.tsx`, `Setup.tsx`, `ConversionStatus.tsx`, `NoPiiFound.tsx`, `TextScan.tsx`, `App.tsx`. Restyle with the shared components; plain wording (no "PII", "OCR", "NER", "Tesseract" in teacher-facing text without explanation); labels tied to inputs; drag and drop of a file or folder; honest dependency status; component tests + axe.
 
+
+**Must-do wiring from the automated security review of Stream A (25 Dec 2026).** Stream A records unread pages in the engine, but until these land the screens still fail open:
+1. (E) `not_fully_checked` and `unread_pages` on `DocumentResultResponse` and the TypeScript types, filled in by `/api/redact`.
+2. (E) `unread_pages` on `DocumentPIIResponse`, filled in by detection.
+3. (E) `DeidentificationService._process_document` reads `unread_pages` (and unread image pages): marks the result not fully checked, adds an on-screen warning and a flagged log entry using `safe_name`, excludes the document from the success count, and runs the fuzzy check on unread pages as well as OCR pages.
+4. (F) `NoPiiFound` never says "clean" when any page was unread. (G) `DocumentReview` shows "pages X could not be read". (H) `Completion`, `DeidentifyCompletion` and `DocumentCard` count such documents as failures-to-check and show the message.
+
 ### Wave 3 (parallel, after wave 2)
 
 **G. Review screen (Opus).** Owns `DocumentReview.tsx`, `PeopleReview.tsx`, `desktop/src/store.ts`, `desktop/src/hooks/useDetection.ts`, new `desktop/src/lib/reviewGroups.ts`. One row per distinct text per document with a count and the places it appears; ticking a group ticks every occurrence (the payload sent to the engine keeps today's shape, so replace/verify symmetry is untouched); search and category filter; every document listed including ones with nothing found; manual add accepts 2 characters, submits on Enter, can apply to all documents; no stagger animation; real checkboxes; "Skip to summary" replaces "Accept All & Continue to Summary".
