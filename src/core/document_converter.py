@@ -9,8 +9,11 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 import fitz  # PyMuPDF
 
 
@@ -25,8 +28,8 @@ import fitz  # PyMuPDF
 # machine. Dragging the folder into an AI tool took them along too.
 #
 # They now live in the OS temp area instead, in a directory private to this
-# backend process, cleared at the start of every conversion run and removed on
-# a clean exit.
+# backend process: a sub-folder for each conversion run, deleted when the next
+# one starts, when the user starts over, and on a clean exit.
 _TEMP_ROOT: Path | None = None
 
 
@@ -140,29 +143,117 @@ def _write_locked_profile(profile: Path) -> None:
     (user / "registrymodifications.xcu").write_text(xcu, encoding="utf-8")
 
 
+class PreparationSuperseded(Exception):
+    """A newer preparation has started, or the user started over."""
+
+
+class Preparation:
+    """
+    One folder or file being made ready. Its converted copies are in a
+    sub-folder of their own, which no other preparation clears.
+    """
+
+    def __init__(self):
+        self.superseded = False
+        self.finished = False
+        self.folder: Path | None = None
+
+    def check(self) -> None:
+        """Called between files: a conversion in progress is not interrupted."""
+        if self.superseded:
+            raise PreparationSuperseded()
+
+    def finish(self, publish: Callable[[], None] = lambda: None) -> None:
+        """
+        Hand the results over, unless something newer has started. Both happen
+        under the lock, so nothing can start or be discarded in between.
+        """
+        with _preparations_lock:
+            self.check()
+            publish()
+            self.finished = True
+            _going.discard(self)
+
+
+_preparations_lock = threading.Lock()
+_going: set = set()
+_current: ContextVar = ContextVar("preparation", default=None)
+# Every conversion uses the one LibreOffice profile, and a second LibreOffice
+# hands its job to the first.
+_soffice_lock = threading.Lock()
+
+
+def _supersede_and_sweep() -> None:
+    """
+    Tell every preparation going to stop, and delete all the converted copies
+    but theirs. Each deletes its own as it stops. Needs the lock.
+    """
+    for older in _going:
+        older.superseded = True
+    if _TEMP_ROOT is None:
+        return
+    keep = {p.folder for p in _going}
+    try:
+        folders = list((_TEMP_ROOT / "converted").iterdir())
+    except OSError:
+        return
+    for folder in folders:
+        if folder not in keep:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextmanager
+def preparation():
+    """
+    Around one conversion run. The newest wins: any other still going stops at
+    its next file. Finished ones' copies go now. A run that stops or fails
+    leaves nothing behind.
+    """
+    outer = _current.get()
+    if outer is not None:
+        yield outer
+        return
+    prep = Preparation()
+    with _preparations_lock:
+        _supersede_and_sweep()
+        _going.add(prep)
+    token = _current.set(prep)
+    try:
+        yield prep
+        if not prep.finished:
+            prep.finish()
+    except BaseException:
+        if prep.folder is not None:
+            shutil.rmtree(prep.folder, ignore_errors=True)
+        raise
+    finally:
+        _current.reset(token)
+        with _preparations_lock:
+            _going.discard(prep)
+
+
 def _conversion_dir() -> Path:
     """
     An empty directory for this conversion run's PDFs, outside the user's
-    folder.
-
-    Cleared on each call: one conversion run supersedes the previous one, which
-    is what the old in-folder behaviour did anyway by overwriting the same
-    filenames.
+    folder and private to the run.
     """
-    converted = _temp_root() / "converted"
-    shutil.rmtree(converted, ignore_errors=True)
-    converted.mkdir(parents=True, exist_ok=True)
-    return converted
+    with preparation() as prep:
+        converted = _temp_root() / "converted"
+        converted.mkdir(parents=True, exist_ok=True)
+        with _preparations_lock:
+            prep.folder = Path(tempfile.mkdtemp(prefix="run-", dir=converted))
+        return prep.folder
 
 
 def clear_conversions() -> None:
     """
     Delete this process's converted (unredacted) PDFs now, e.g. when the user
-    starts over. Does nothing if no conversion has ever run: it must not create
-    a temp root just to empty it.
+    starts over. A preparation still going deletes its own as soon as the file
+    it is on is done. Does nothing if no conversion has ever run: it must not
+    create a temp root just to empty it.
     """
-    if _TEMP_ROOT is not None:
-        shutil.rmtree(_TEMP_ROOT / "converted", ignore_errors=True)
+    with _preparations_lock:
+        _supersede_and_sweep()
 
 
 def _remove_legacy_temp_dir(folder: Path) -> None:
@@ -238,19 +329,24 @@ class DocumentConverter:
 
         try:
             # Use LibreOffice in headless mode to convert
-            result = subprocess.run(
-                [
-                    self.soffice_path,
-                    f'-env:UserInstallation={_profile_dir().as_uri()}',
-                    '--headless',
-                    '--convert-to', 'pdf',
-                    '--outdir', str(output_dir),
-                    str(input_file)
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60  # 60 second timeout for conversion
-            )
+            with _soffice_lock:
+                # It may have waited for another preparation's file.
+                prep = _current.get()
+                if prep is not None:
+                    prep.check()
+                result = subprocess.run(
+                    [
+                        self.soffice_path,
+                        f'-env:UserInstallation={_profile_dir().as_uri()}',
+                        '--headless',
+                        '--convert-to', 'pdf',
+                        '--outdir', str(output_dir),
+                        str(input_file)
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60  # 60 second timeout for conversion
+                )
 
             # Expected output filename
             output_file = output_dir / f"{input_file.stem}.pdf"
@@ -264,6 +360,8 @@ class DocumentConverter:
                                  "The file may be damaged or not a Word document.")
                 return False, f"Conversion failed: {error_msg}", None
 
+        except PreparationSuperseded:
+            raise
         except subprocess.TimeoutExpired:
             return False, "Conversion timed out (>60s)", None
         except Exception as e:
@@ -300,17 +398,38 @@ class DocumentConverter:
             pass
         return 'unreadable', "This file is damaged, or is not really a PDF."
 
+    @staticmethod
+    def _source_stat(source: Path) -> Optional[Tuple[int, int]]:
+        """(size, time last changed), taken before anything reads the file."""
+        try:
+            stat = source.stat()
+        except OSError:
+            return None
+        return stat.st_size, stat.st_mtime_ns
+
     def _sort_pdf(self, pdf_path: Path, results: Dict) -> None:
         """Put one PDF in the right list. A damaged PDF is a failed file."""
+        stat = self._source_stat(pdf_path)
         status, message = self.check_pdf(pdf_path)
         if status == 'ok':
             results['pdf_files'].append(pdf_path)
+            results['source_stats'][pdf_path] = stat
         elif status == 'password_protected':
             results['password_protected'].append(pdf_path)
         else:
             results['failed_conversions'].append((pdf_path, message))
 
     def process_file(self, file_path: Path) -> Dict:
+        """_process_file(), as a preparation of its own unless inside one."""
+        with preparation():
+            return self._process_file(file_path)
+
+    def process_folder(self, folder_path: Path) -> Dict:
+        """_process_folder(), as a preparation of its own unless inside one."""
+        with preparation() as prep:
+            return self._process_folder(folder_path, prep)
+
+    def _process_file(self, file_path: Path) -> Dict:
         """
         Process a single document (the single-document redaction path).
 
@@ -328,7 +447,8 @@ class DocumentConverter:
             'converted_files': [],
             'failed_conversions': [],
             'password_protected': [],
-            'skipped_files': []
+            'skipped_files': [],
+            'source_stats': {}
         }
 
         suffix = file_path.suffix.lower()
@@ -336,11 +456,13 @@ class DocumentConverter:
         _remove_legacy_temp_dir(file_path.parent)
 
         if suffix in ('.doc', '.docx'):
+            stat = self._source_stat(file_path)
             success, message, output_path = self.convert_to_pdf(
                 file_path, _conversion_dir()
             )
             if success:
                 results['converted_files'].append(output_path)
+                results['source_stats'][output_path] = stat
             else:
                 results['failed_conversions'].append((file_path, message))
         elif suffix == '.pdf':
@@ -352,7 +474,7 @@ class DocumentConverter:
 
         return results
 
-    def process_folder(self, folder_path: Path) -> Dict:
+    def _process_folder(self, folder_path: Path, prep: Preparation) -> Dict:
         """
         Process all documents in a folder
 
@@ -368,7 +490,10 @@ class DocumentConverter:
                 'password_protected': List[Path],  # Password-protected PDFs
                 # Everything else in the folder, so nothing is passed over
                 # silently: [{'name': str, 'reason': str}]
-                'skipped_files': List[Dict]
+                'skipped_files': List[Dict],
+                # (size, time last changed) of the file in the user's folder,
+                # by the path in the first two lists; None if not known
+                'source_stats': Dict[Path, Optional[Tuple[int, int]]]
             }
         """
         results = {
@@ -376,7 +501,8 @@ class DocumentConverter:
             'converted_files': [],
             'failed_conversions': [],
             'password_protected': [],
-            'skipped_files': []
+            'skipped_files': [],
+            'source_stats': {}
         }
 
         _remove_legacy_temp_dir(folder_path)
@@ -414,16 +540,20 @@ class DocumentConverter:
         # the second silently overwrote the first — one document never reached
         # detection, and nothing said so.
         for index, word_file in enumerate(word_files, start=1):
+            prep.check()
+            stat = self._source_stat(word_file)
             out_dir = temp_dir / f"{index:03d}"
             out_dir.mkdir(parents=True, exist_ok=True)
             success, message, output_path = self.convert_to_pdf(word_file, out_dir)
             if success:
                 results['converted_files'].append(output_path)
+                results['source_stats'][output_path] = stat
             else:
                 results['failed_conversions'].append((word_file, message))
 
         # Check each PDF opens
         for pdf_file in pdf_files:
+            prep.check()
             self._sort_pdf(pdf_file, results)
 
         return results

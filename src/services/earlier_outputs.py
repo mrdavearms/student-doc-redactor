@@ -17,18 +17,21 @@ from src.core.redactor import is_same_file
 # name typed into a Save As box may hold the student's.
 OLDER_FILE_LOG_REASON = (
     "OLDER FILE LEFT IN PLACE: a file this run did not make is still in the "
-    "output folder under a name this document's copy would have. It has not "
-    "been checked, so do not share it as the de-identified copy."
+    "output folder under a name this document's copy could have. It may be an "
+    "older copy or belong to another document. It has not been checked, so do "
+    "not share it as the de-identified copy."
 )
 
 
 def stale_warning(names: List[str], kind: str) -> str:
     """For the screen, when the document failed. kind: 'redacted', 'de-identified'."""
     if len(names) == 1:
-        return (f"An older file named {names[0]} is still in the output folder. "
+        return (f"A file with a similar name, {names[0]}, was already in the output "
+                "folder. It may be an older copy or belong to another document. "
                 "It was NOT made by this run and has not been checked, so "
                 f"do not share it as the {kind} copy.")
-    return (f"Older files named {', '.join(names)} are still in the output folder. "
+    return (f"Files with a similar name, {', '.join(names)}, were already in the "
+            "output folder. They may be older copies or belong to another document. "
             "They were NOT made by this run and have not been checked, so "
             f"do not share them as the {kind} copy.")
 
@@ -47,6 +50,9 @@ class EarlierOutputs:
         """
         Files still there under a name this document's output could have: the
         generated one, with or without a number, or the name the user chose.
+
+        A name is all there is to go by: every file named only after a student
+        becomes "document_redacted.pdf", so a hit may be somebody else's.
         """
         # Ignoring case: "Report" and "REPORT" are one file on Windows and macOS.
         pattern = re.compile(rf"{re.escape(stem)}(?:_(\d+))?{re.escape(suffix)}",

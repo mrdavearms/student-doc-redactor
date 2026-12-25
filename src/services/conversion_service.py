@@ -7,7 +7,7 @@ Framework-agnostic — no Streamlit imports.
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from src.core.document_converter import DocumentConverter
 from src.core.text_extractor import TextExtractor
@@ -40,6 +40,9 @@ class ConversionResults:
     # Entries nobody looked at: [{'name': str, 'reason': 'unsupported_type' |
     # 'subfolder' | 'hidden_or_lock'}]. Not in any of the counts below.
     skipped_files: List[Dict[str, str]] = field(default_factory=list)
+    # (size, time last changed) of the file the user chose, by the path in
+    # pdf_files or converted_files. None if it could not be read.
+    source_stats: Dict[Path, Optional[Tuple[int, int]]] = field(default_factory=dict)
 
     @property
     def total_files(self) -> int:
@@ -117,6 +120,7 @@ class ConversionService:
             failed_conversions=raw['failed_conversions'],
             password_protected=raw['password_protected'],
             skipped_files=raw['skipped_files'],
+            source_stats=raw['source_stats'],
         )
 
     def process_folder(self, folder_path: Path) -> ConversionResults:
@@ -137,4 +141,5 @@ class ConversionService:
             failed_conversions=raw['failed_conversions'],
             password_protected=raw['password_protected'],
             skipped_files=raw['skipped_files'],
+            source_stats=raw['source_stats'],
         )
