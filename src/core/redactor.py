@@ -86,6 +86,11 @@ FOOTER_ZONE_FRACTION = 0.08   # bottom 8%
 IMAGE_BLANK_VPAD_RATIO = 0.2  # added above AND below, x the rect's height
 IMAGE_BLANK_HPAD_PT = 2.0     # added each side, in points
 
+# What the scanned-page redaction and verify_redaction_ocr render at, and how
+# much finer a stored image may be before the render counts as losing detail.
+RENDER_DPI = 300
+RENDER_SLACK = 1.1
+
 
 @dataclass
 class RedactionItem:
@@ -347,7 +352,11 @@ class PDFRedactor:
                     ocr_redacted_count += ocr_hits
                     # This page's whole content was just rendered and OCR'd at
                     # 300 DPI — Stage 2 would only re-OCR the same pixels.
-                    ocr_handled_pages.add(page.number)
+                    # Unless nothing was found and the stored picture holds
+                    # more than the render shows: the residue check will read
+                    # it, so Stage 2 must have had its turn first.
+                    if ocr_hits or self._render_shows_the_page_image(page):
+                        ocr_handled_pages.add(page.number)
                     # No apply_redactions needed — _redact_ocr_page replaces the page image directly
                 else:
                     # Text-layer page: standard redaction
@@ -570,7 +579,7 @@ class PDFRedactor:
 
         if self._is_image_only_page(page):
             # PIL path — render, paint black rects, replace page image
-            dpi = 300
+            dpi = RENDER_DPI
             scale = dpi / 72
             pix = page.get_pixmap(dpi=dpi)
             img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
@@ -955,7 +964,7 @@ class PDFRedactor:
             pass  # binary_resolver not available — use system defaults
 
         # Render page at 300 DPI for high-quality OCR
-        dpi = 300
+        dpi = RENDER_DPI
         pix = page.get_pixmap(dpi=dpi)
         img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
 
@@ -1262,7 +1271,7 @@ class PDFRedactor:
                 page = doc[page_idx]
 
                 # Render page at 300 DPI for reliable OCR
-                pix = page.get_pixmap(dpi=300)
+                pix = page.get_pixmap(dpi=RENDER_DPI)
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
 
                 # OCR the rendered image
@@ -1396,6 +1405,13 @@ class PDFRedactor:
                 must_read.update(images)
         return candidates - must_read
 
+    @classmethod
+    def _render_shows_the_page_image(cls, page: fitz.Page) -> bool:
+        try:
+            return cls._sole_unhidden_image(page) is not None
+        except Exception:
+            return False
+
     @staticmethod
     def _sole_unhidden_image(page: fitz.Page) -> Optional[int]:
         """
@@ -1405,8 +1421,8 @@ class PDFRedactor:
         On a text-layer page the image can sit under a black box (the hidden
         residue the caller exists for). A second image, a shading or an
         annotation can cover it; a clip, a mask or transparency can hide part
-        of it; and a small, off-page, turned or squashed placement shows less
-        than the stored pixels hold.
+        of it; a small, off-page, turned or squashed placement shows less than
+        the stored pixels hold; and so does a picture finer than the render.
         """
         images = page.get_images(full=True)
         if len({img[0] for img in images}) != 1:
@@ -1453,7 +1469,13 @@ class PDFRedactor:
             return None
         width, height = images[0][2], images[0][3]
         across, down = shown.a / width, shown.d / height
-        return xref if abs(across - down) <= 0.01 * max(across, down) else None
+        if abs(across - down) > 0.01 * max(across, down):
+            return None
+
+        # Not squeezed: a sharp picture on a small page, or a 600 DPI scan,
+        # loses small print in the 300 DPI render that its own pixels keep.
+        finest = RENDER_DPI / 72 * RENDER_SLACK   # stored pixels per point
+        return xref if max(1 / across, 1 / down) <= finest else None
 
     @staticmethod
     def _image_for_ocr(doc: fitz.Document, xref: int) -> Image.Image:
