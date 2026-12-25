@@ -894,6 +894,9 @@ def _redact(req: RedactRequest) -> RedactionResultsResponse:
                     unread_pages=r.unread_pages,
                     stale_output_exists=r.stale_output_exists,
                     stale_output_warning=r.stale_output_warning,
+                    earlier_output_exists=r.earlier_output_exists,
+                    earlier_output_name=r.earlier_output_name,
+                    earlier_output_names=r.earlier_output_names,
                 )
                 for r in results.document_results
             ],
@@ -1210,6 +1213,9 @@ def _deidentify(req: DeidentifyRequestBody) -> DeidentifyResultsResponse:
                     unread_pages=r.unread_pages,
                     stale_output_exists=r.stale_output_exists,
                     stale_output_warning=r.stale_output_warning,
+                    earlier_output_exists=r.earlier_output_exists,
+                    earlier_output_name=r.earlier_output_name,
+                    earlier_output_names=r.earlier_output_names,
                 )
                 for r in results.document_results
             ],

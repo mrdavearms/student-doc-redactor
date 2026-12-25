@@ -187,6 +187,18 @@ class TestUnreadPagesReachTheScreen:
         assert body[count] == 1
 
 
+@pytest.mark.parametrize("route", ROUTES)
+def test_an_earlier_copy_reaches_the_screen(tmp_path, route):
+    doc = _pdf(tmp_path / "report.pdf")
+    _seed(doc)
+    first = _run(route, tmp_path, doc).json()["document_results"][0]
+    assert first["earlier_output_exists"] is False and first["earlier_output_name"] is None
+    second = _run(route, tmp_path, doc).json()["document_results"][0]
+    assert second["success"] and second["earlier_output_exists"] is True
+    assert second["earlier_output_name"] == Path(first["output_path"]).name
+    assert second["earlier_output_names"] == [second["earlier_output_name"]]
+
+
 class TestFilesLeftOut:
     """The lists come from the engine's own memory, not from the screens."""
 

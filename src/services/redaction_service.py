@@ -19,6 +19,7 @@ from src.core.redactor import (
     is_same_file,
 )
 from src.core.logger import RedactionLogger, LogEntry
+from src.services.earlier_outputs import EarlierOutputs, stale_warning
 from src.services.unchecked import UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 
@@ -78,9 +79,21 @@ class DocumentResult:
     unread_pages: List[int] = field(default_factory=list)
     not_fully_checked: bool = False
     # This document failed, and an older file this run did not write is still
-    # in the output folder under the name the result would have had.
+    # in the output folder under a name the result could have had.
     stale_output_exists: bool = False
     stale_output_warning: Optional[str] = None
+
+    # The document succeeded, and older copies of it that this run did not
+    # write are in the output folder too. The name is the first of the names.
+    earlier_output_names: List[str] = field(default_factory=list)
+
+    @property
+    def earlier_output_exists(self) -> bool:
+        return bool(self.earlier_output_names)
+
+    @property
+    def earlier_output_name(self) -> Optional[str]:
+        return self.earlier_output_names[0] if self.earlier_output_names else None
 
     @property
     def fully_successful(self) -> bool:
@@ -192,6 +205,7 @@ class RedactionService:
         # RE-run of the same document still overwrites its own quarantine
         # rather than accumulating copies.
         claimed_names: Set[str] = set()
+        earlier = EarlierOutputs(redacted_folder, request.documents)
 
         for number, doc in enumerate(request.documents, start=1):
             # Cooperative cancel: the API layer flips a flag when the user
@@ -214,6 +228,9 @@ class RedactionService:
                 if on_progress else None,
                 on_output=on_output,
             )
+            self._note_earlier_outputs(
+                earlier.of(safe_stem(doc), "_redacted.pdf", filename_override),
+                doc, logger, doc_result)
             results.document_results.append(doc_result)
 
         # 4. Files that never got this far still belong in the record
@@ -404,7 +421,6 @@ class RedactionService:
             )
             logger.add_flagged_file(doc.name, message)
             result.error_message = message
-            self._note_stale_output(output_path, doc, logger, result)
             return result
 
         # Build redaction items and log entries
@@ -437,7 +453,6 @@ class RedactionService:
         if not success:
             logger.add_flagged_file(doc.name, f"Redaction failed: {message}")
             result.error_message = message
-            self._note_stale_output(output_path, doc, logger, result)
             return result
 
         redacted_texts = [m.text for m in selected_matches]
@@ -449,7 +464,6 @@ class RedactionService:
                     doc.name, f"VERIFICATION FAILED: {failure_msg}"
                 )
             result.verification_failures = failures
-            self._note_stale_output(output_path, doc, logger, result)
 
             # Quarantine the suspect file.
             #
@@ -480,7 +494,6 @@ class RedactionService:
             )
             logger.add_flagged_file(doc.name, f"Redaction failed: {result.error_message}")
             self._discard(working_path, doc, logger, "could not be given its final name")
-            self._note_stale_output(output_path, doc, logger, result)
             return result
 
         on_output(output_path)
@@ -533,23 +546,22 @@ class RedactionService:
                 or ["Verification failed and gave no reason"])
 
     @staticmethod
-    def _note_stale_output(output_path: Path, doc: Path, logger: RedactionLogger,
-                           result: DocumentResult) -> None:
+    def _note_earlier_outputs(earlier: List[Path], doc: Path, logger: RedactionLogger,
+                              result: DocumentResult) -> None:
         """
-        Say so when a failed document leaves an older file under the trusted
-        name, which only a Save As over an existing file can do. The file is
-        the user's, so it stays; it must not be taken for this run's result.
+        Say which older copies of this document are in the output folder. They
+        are the user's files, so they stay; when the document failed, one must
+        not be taken for this run's result.
         """
-        if not output_path.exists() or is_same_file(output_path, doc):
-            return
-        result.stale_output_exists = True
-        message = (
-            f"An older file named {output_path.name} is still in the output "
-            "folder. It was NOT made by this run and has not been checked, so "
-            "do not share it as the redacted copy."
-        )
-        logger.add_flagged_file(doc.name, f"OLDER FILE LEFT IN PLACE: {message}")
-        result.stale_output_warning = message
+        if result.success:
+            result.earlier_output_names = [
+                p.name for p in earlier if not is_same_file(p, result.output_path)]
+        elif earlier:
+            result.stale_output_exists = True
+            result.stale_output_warning = stale_warning(
+                [p.name for p in earlier], "redacted")
+            logger.add_flagged_file(
+                doc.name, f"OLDER FILE LEFT IN PLACE: {result.stale_output_warning}")
 
     @staticmethod
     def _discard(path: Path, doc: Path, logger: RedactionLogger, why: str) -> None:

@@ -7,7 +7,11 @@ for this run's result.
 Framework-agnostic: no FastAPI imports.
 """
 
-from typing import List
+import re
+from pathlib import Path
+from typing import List, Optional, Sequence
+
+from src.core.redactor import is_same_file
 
 # For the de-identify audit log, which can be shared: no file name, because a
 # name typed into a Save As box may hold the student's.
@@ -27,3 +31,34 @@ def stale_warning(names: List[str], kind: str) -> str:
     return (f"Older files named {', '.join(names)} are still in the output folder. "
             "They were NOT made by this run and have not been checked, so "
             f"do not share them as the {kind} copy.")
+
+
+class EarlierOutputs:
+    """
+    What was in the output folder when the run started. Made before the first
+    document, so nothing in it was written by this run.
+    """
+
+    def __init__(self, folder: Path, sources: Sequence[Path]):
+        self._sources = sources
+        self._files = [p for p in folder.iterdir() if p.is_file()]
+
+    def of(self, stem: str, suffix: str, chosen_name: Optional[str] = None) -> List[Path]:
+        """
+        Files still there under a name this document's output could have: the
+        generated one, with or without a number, or the name the user chose.
+        """
+        # Ignoring case: "Report" and "REPORT" are one file on Windows and macOS.
+        pattern = re.compile(rf"{re.escape(stem)}(?:_(\d+))?{re.escape(suffix)}",
+                             re.IGNORECASE)
+        found = []
+        for path in self._files:
+            hit = pattern.fullmatch(path.name)
+            chosen = bool(chosen_name) and path.name.lower() == chosen_name.lower()
+            if not (hit or chosen) or not path.exists():
+                continue
+            if any(is_same_file(path, source) for source in self._sources):
+                continue
+            number = int(hit.group(1) or 0) if hit else 0
+            found.append((not chosen, number, path.name, path))
+        return [path for *_, path in sorted(found)]

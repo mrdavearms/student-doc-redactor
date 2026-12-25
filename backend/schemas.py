@@ -204,9 +204,14 @@ class DocumentResultResponse(BaseModel):
     not_fully_checked: bool = False
     unread_pages: List[int] = []
     # The document failed and an older file, not made by this run, is still
-    # there under the name the user chose. The warning says so in plain words.
+    # there under a name its copy could have had. The warning names the file.
     stale_output_exists: bool = False
     stale_output_warning: Optional[str] = None
+    # The document succeeded, and older copies of it, not made by this run, are
+    # in the same folder. earlier_output_name is the first of the names.
+    earlier_output_exists: bool = False
+    earlier_output_name: Optional[str] = None
+    earlier_output_names: List[str] = []
 
 
 class OcrWarning(BaseModel):
@@ -307,6 +312,9 @@ class DeidentifyDocumentResultResponse(BaseModel):
     # As on DocumentResultResponse.
     stale_output_exists: bool = False
     stale_output_warning: Optional[str] = None
+    earlier_output_exists: bool = False
+    earlier_output_name: Optional[str] = None
+    earlier_output_names: List[str] = []
 
 
 class DeidentifyResultsResponse(BaseModel):
