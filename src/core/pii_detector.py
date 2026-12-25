@@ -129,6 +129,27 @@ _NAME_RIGHT = r'(?![A-Za-z0-9])'
 # still find "John Bob" and "John" in the text.
 _NAME_HONORIFICS = {'mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'professor',
                     'sir', 'rev', 'fr', 'sr', 'br'}
+# A title and the capitalised word after it: "Mr Vo", "MRS O'BRIEN".
+_TITLED_NAME = re.compile(
+    _NAME_LEFT
+    + r"(?P<title>Mr|MR|Mrs|MRS|Ms|MS|Miss|MISS|Mx|MX|Dr|DR|Prof(?:essor)?|PROF(?:ESSOR)?)"
+    + r"\.?[^\S\n]+(?P<name>[^\W\d_]+(?:(?:'(?!s\b)|-)[^\W\d_]+)*)")
+_MONTHS = {'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+           'september', 'october', 'november', 'december'}
+# "2 Smith Dr Kew" is a street. "12 March Dr Ng rang" is not.
+_STREET_BEFORE = re.compile(
+    r"\d[A-Za-z]?\s+(?!(?:" + "|".join(_MONTHS) + r")\b)(?:[A-Z][\w'-]*\s+){1,3}$",
+    re.IGNORECASE)
+# What follows a title without being anybody's name: a form's own labels.
+_NOT_AFTER_TITLE = _NAME_HONORIFICS | {
+    'name', 'names', 'surname', 'first', 'last', 'family', 'given', 'preferred',
+    'signature', 'phone', 'email', 'address', 'title', 'other'}
+# "Miss" the verb, mostly in headings.
+_NOT_AFTER_MISS = _MONTHS | {
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+    'school', 'class', 'classes', 'out', 'any', 'the', 'a', 'an', 'you', 'your',
+    'no', 'this', 'that', 'lunch', 'recess', 'work', 'lessons'}
+_NOT_AFTER_PROF = {'development', 'learning', 'practice', 'standards'}
 # Lowercase surname particles: "Jan van der Berg" has the surname "van der
 # Berg", not "Berg" alone (though "Berg" is kept as well).
 _SURNAME_PARTICLES = {'van', 'von', 'der', 'den', 'de', 'del', 'della', 'di',
@@ -498,6 +519,13 @@ class PIIDetector:
             # Detect contextual family names
             matches.extend(self._detect_contextual_names(line, page_num, line_num, lines, line_idx))
 
+            # Detect a name by the title in front of it
+            known = {m.text for m in matches if m.line_num == line_num}
+            for match in self._detect_titled_names(line, page_num, line_num):
+                if match.text not in known:
+                    known.add(match.text)
+                    matches.append(match)
+
             # Detect organisation names
             matches.extend(self._detect_organisation_names(line, page_num, line_num))
 
@@ -864,6 +892,38 @@ class PIIDetector:
                         context=context
                     ))
 
+        return matches
+
+    def _detect_titled_names(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
+        """
+        Offer the word after a title as a name, down to two letters.
+
+        The language model often does not tag "Mr Vo", and the orchestrator
+        drops its hits under three letters, so such a surname was offered only
+        if somebody had typed it in. A wrong guess ("Dr No") can be unticked.
+        """
+        matches = []
+        for hit in _TITLED_NAME.finditer(line):
+            title, name = hit.group('title'), hit.group('name')
+            word = name.lower()
+            if len(name) < MIN_NAME_LENGTH or not name[0].isupper() or word in _NOT_AFTER_TITLE:
+                continue
+            if title.lower() == 'miss' and word in _NOT_AFTER_MISS:
+                continue
+            if title.lower() == 'prof' and word in _NOT_AFTER_PROF:
+                continue
+            if title == 'MS' and not name.isupper():
+                continue   # MS Word, MS Teams
+            if title.lower() == 'dr' and _STREET_BEFORE.search(line[:hit.start()]):
+                continue
+            matches.append(PIIMatch(
+                text=name,
+                category='Person name (after a title)',
+                confidence=0.65,
+                page_num=page_num,
+                line_num=line_num,
+                context=self._get_context(line, hit.start('name'), hit.end('name')),
+            ))
         return matches
 
     @staticmethod
