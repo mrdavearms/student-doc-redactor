@@ -78,6 +78,26 @@ export function isExactCase(text: string): boolean {
   return [...text.trim()].length <= 2;
 }
 
+/** The same letters in the capitals a reader would most expect it to cover. */
+function otherCase(text: string): string | null {
+  const capitalised = text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+  const other = text === capitalised ? text.toUpperCase() : capitalised;
+  return other === text ? null : other;
+}
+
+/** “li” will not remove “Li”. Null when capitals make no difference (rule 7). */
+export function exactCaseExample(typed: string): string | null {
+  const text = typed.trim();
+  if ([...text].length !== 2) return null;
+  const other = otherCase(text);
+  return other && `“${text}” will not remove “${other}”.`;
+}
+
+export function exactCaseNote(typed: string): string | null {
+  const example = exactCaseExample(typed);
+  return example && `Two-letter names are matched exactly as typed: ${example}`;
+}
+
 /**
  * What the engine treats as a gap between words: whitespace or any hyphen or
  * dash (`_PII_SEP` in src/core/redactor.py). JavaScript's \s also takes in the

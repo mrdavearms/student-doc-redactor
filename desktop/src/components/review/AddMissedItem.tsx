@@ -4,7 +4,7 @@ import { useStore } from '../../store';
 import { api } from '../../api';
 import { friendlyError } from '../../lib/errorMessage';
 import {
-  countInText, detectedLines, findCoveringGroup, groupMatches, groupSelectionKeys, onLines,
+  countInText, detectedLines, exactCaseNote, findCoveringGroup, groupMatches, groupSelectionKeys, onLines,
 } from '../../lib/reviewGroups';
 import type { DocumentPII } from '../../types';
 
@@ -70,13 +70,15 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
     const capitals = match.common_word
       ? ' It is also an everyday word, so only places with a capital letter count. To remove it in lowercase too, add it again in lowercase.'
       : '';
+    const exact = exactCaseNote(typed);
+    const caseNote = exact ? ` ${exact}` : capitals;
     if (isPaste) {
       const found = countInText(pastedText, typed, Boolean(match.common_word));
       return found > 0
-        ? `Added. Found in ${places(found)} in your text.${capitals}`
-        : `Added, but not found in your text. Check the spelling.${capitals}`;
+        ? `Added. Found in ${places(found)} in your text.${caseNote}`
+        : `Added, but not found in your text. Check the spelling.${caseNote}`;
     }
-    return `Added. It will be ${removed} everywhere it appears in this document.${capitals}`;
+    return `Added. It will be ${removed} everywhere it appears in this document.${caseNote}`;
   };
 
   const submit = async (e: FormEvent) => {
@@ -136,7 +138,12 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
         <div className="flex flex-wrap items-end gap-3">
           <Field
             label="Text to remove"
-            help="A name, number or anything else, spelled as it is written. Two letters is enough."
+            help={(
+              <>
+                A name, number or anything else, spelled as it is written. Two letters is enough.
+                {exactCaseNote(text) && <strong className="block text-ink">{exactCaseNote(text)}</strong>}
+              </>
+            )}
             error={textError}
             className="min-w-0 flex-1 basis-64"
           >

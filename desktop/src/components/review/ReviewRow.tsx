@@ -2,7 +2,7 @@ import { memo, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Badge, Button, Checkbox } from '../ui';
 import { splitContext } from '../../lib/context';
-import { detectedLines, onLines, pagesPhrase, type GroupState, type ReviewGroup, type ReviewPlace } from '../../lib/reviewGroups';
+import { detectedLines, exactCaseExample, onLines, pagesPhrase, type GroupState, type ReviewGroup, type ReviewPlace } from '../../lib/reviewGroups';
 
 interface ReviewRowProps {
   group: ReviewGroup;
@@ -75,6 +75,9 @@ export const ReviewRow = memo(function ReviewRow({
             {group.commonWord && (group.manual
               ? <span>Removed only where it has a capital letter</span>
               : <Badge tone="info">common word, matched only when capitalised</Badge>)}
+            {exactCaseExample(group.text) && (group.manual
+              ? <span>Matched exactly as typed: {exactCaseExample(group.text)}</span>
+              : <Badge tone="info">two letters, matched exactly as written</Badge>)}
             {state === 'mixed' && (
               <span className="basis-full font-semibold text-warning">
                 Ticked in some places only. It will still be removed everywhere unless you untick it.
