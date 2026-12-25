@@ -25,6 +25,7 @@ CATEGORY_LABELS = {
     'Date of birth': '[date of birth]',
     'Medicare number': '[Medicare number]',
     'Student ID': '[student ID]',
+    'Student number': '[student number]',
     'Centrelink CRN': '[Centrelink CRN]',
     'NDIS number': '[NDIS number]',
     'ABN': '[ABN]',
