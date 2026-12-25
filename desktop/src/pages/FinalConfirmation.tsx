@@ -1,8 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { motion } from 'framer-motion';
-import { ArrowLeft, ShieldCheck, Bot, FolderOpen, FileText, Search, Trash2, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Bot, Search } from 'lucide-react';
 import { useStore } from '../store';
-import { api } from '../api';
+import { api, RunInProgressError } from '../api';
 import { friendlyError } from '../lib/errorMessage';
 import { basename, dirname, isSamePath, joinPath, stem } from '../lib/paths';
 import { suggestRedactedFilename, suggestDeidentifiedFilename } from '../lib/filename';
@@ -10,6 +9,10 @@ import { friendlyCategory } from '../lib/categories';
 import { holdSensitive } from '../lib/pasteResult';
 import HelpTip from '../components/HelpTip';
 import RedactionProgress from '../components/RedactionProgress';
+import CancelledRun, { type CancelOutcome } from '../components/CancelledRun';
+import { Alert, Button, Card, Dialog, PageHeader, cn } from '../components/ui';
+import { whileRunInProgress } from '../lib/finishRun';
+import { pagesText } from '../lib/finishVerdict';
 
 export default function FinalConfirmation() {
   const {
@@ -37,9 +40,10 @@ export default function FinalConfirmation() {
   const cancelRequestedRef = useRef(false);
   const [cancelPending, setCancelPending] = useState(false);
   const [cancelled, setCancelled] = useState(false);
-  const [partialFiles, setPartialFiles] = useState<string[] | null>(null);
-  const [cleaningUp, setCleaningUp] = useState(false);
-  const [cleanupDone, setCleanupDone] = useState(false);
+  const [cancelOutcome, setCancelOutcome] = useState<CancelOutcome | null>(null);
+  const [askingCancel, setAskingCancel] = useState(false);
+  // Another run holds the engine: said here, beside the button that was pressed.
+  const [busy, setBusy] = useState('');
 
   // Clear any stale errors when this screen mounts
   useEffect(() => {
@@ -143,6 +147,7 @@ export default function FinalConfirmation() {
   };
 
   const handleRedact = async () => {
+    setBusy('');
     // Paste has no documents, no cancel endpoint, and no output folder — it
     // takes its own short-lived path entirely separate from the
     // redacting/isProcessing/cancel scaffolding the document pathways need.
@@ -156,7 +161,7 @@ export default function FinalConfirmation() {
       setIsProcessing(true);
       setLoading(true, isDeidentify ? 'De-identifying your text…' : 'Blacking out your text…');
       try {
-        const result = await api.cleanText({
+        const result = await whileRunInProgress(() => api.cleanText({
           mode: workflowMode,
           student_name: studentName,
           selected_keys: Object.entries(userSelections)
@@ -167,7 +172,7 @@ export default function FinalConfirmation() {
           person_roles: personRoles,
           person_custom_labels: personCustomLabels,
           ignored_people: ignoredPeople,
-        });
+        }));
         holdSensitive(result);
         setPasteOutput({
           text: result.text,
@@ -176,7 +181,8 @@ export default function FinalConfirmation() {
         });
         goToCompletionIfStillHere();
       } catch (e) {
-        setError(friendlyError(e));
+        if (e instanceof RunInProgressError) setBusy(friendlyError(e));
+        else setError(friendlyError(e));
       } finally {
         setLoading(false);
         setIsProcessing(false);
@@ -224,18 +230,23 @@ export default function FinalConfirmation() {
       };
 
       if (isDeidentify) {
-        const results = await api.deidentify({
+        const results = await whileRunInProgress(() => api.deidentify({
           ...common,
           person_roles: personRoles,
           person_custom_labels: personCustomLabels,
           ignored_people: ignoredPeople,
-        });
+        }));
         if (results.cancelled) {
-          setPartialFiles(
-            results.document_results
-              .map((d) => d.output_path || d.quarantine_path)
-              .filter((p): p is string => Boolean(p))
-          );
+          setCancelOutcome({
+            kind: 'results',
+            documents: results.document_results,
+            // The engine works in the order it was given and stops between
+            // documents, so what has no result was never started.
+            notStarted: detectionResults.documents
+              .slice(results.document_results.length).map((d) => d.filename),
+            logPath: results.log_path,
+            keyPath: results.key_file_path,
+          });
           setDeidentifyResults(results);
           setCancelled(true);
           return;
@@ -245,12 +256,12 @@ export default function FinalConfirmation() {
         return;
       }
 
-      const results = await api.redact({
+      const results = await whileRunInProgress(() => api.redact({
         ...common,
         detected_pii: Object.fromEntries(
           detectionResults.documents.map((d) => [d.path, d.matches])
         ),
-      });
+      }));
 
       // Trust the backend's authoritative signal, NOT whether Cancel was
       // clicked: if the run finished before the flag was seen (or the cancel
@@ -259,14 +270,16 @@ export default function FinalConfirmation() {
       // rather than mislabelling them as partial output the user should delete.
       if (results.cancelled) {
         // The backend stopped between documents, so its results ARE the
-        // accurate partial-output list — no directory guessing needed.
-        // Quarantined (.UNVERIFIED.pdf) files have no output_path, so include
-        // quarantine_path or they'd be invisible to "Delete partial output".
-        setPartialFiles(
-          results.document_results
-            .map((d) => d.output_path || d.quarantine_path)
-            .filter((p): p is string => Boolean(p))
-        );
+        // accurate record of what was written — no directory guessing needed.
+        const done = new Set(results.document_results.map((d) => d.source_path));
+        setCancelOutcome({
+          kind: 'results',
+          documents: results.document_results,
+          notStarted: detectionResults.documents
+            .filter((d) => !done.has(d.path)).map((d) => d.filename),
+          logPath: results.log_path,
+          keyPath: null,
+        });
         setRedactionResults(results);
         setCancelled(true);
         return;
@@ -280,9 +293,10 @@ export default function FinalConfirmation() {
         // listing whatever redaction outputs exist on disk.
         try {
           const list = await api.cleanupList(resolvedOutputPath);
-          setPartialFiles(list.files);
+          setCancelOutcome({ kind: 'error', files: list.files });
         } catch {
-          setPartialFiles([]);
+          // Not the same as "nothing was written".
+          setCancelOutcome({ kind: 'error', files: null });
         }
         setCancelled(true);
       } else {
@@ -291,7 +305,8 @@ export default function FinalConfirmation() {
           // (see Task 6; without this the wizard can loop forever).
           useStore.getState().setDetectionParamsKey('');
         }
-        setError(friendlyError(e));
+        if (e instanceof RunInProgressError) setBusy(friendlyError(e));
+        else setError(friendlyError(e));
       }
     } finally {
       setRedacting(false);
@@ -300,390 +315,266 @@ export default function FinalConfirmation() {
   };
 
   if (cancelled) {
-    const isLoading = partialFiles === null;
-    const fileCount = partialFiles?.length ?? 0;
     return (
-      <div className="space-y-6">
-        <div>
-          <h2 className="text-2xl font-bold text-slate-800 tracking-tight">Cancelled</h2>
-          <p className="text-sm text-slate-500 mt-1">
-            {isLoading
-              ? "Checking what was written..."
-              : fileCount === 0
-              ? `${isDeidentify ? 'De-identification' : 'Redaction'} was cancelled before any files were written.`
-              : `${fileCount} file${fileCount === 1 ? '' : 's'} ${fileCount === 1 ? 'was' : 'were'} ${isDeidentify ? 'de-identified' : 'redacted'} before stopping.`}
-          </p>
-        </div>
-
-        {!isLoading && fileCount > 0 && (
-          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
-            <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Partial output</p>
-            <ul className="text-xs text-slate-500 space-y-0.5 max-h-48 overflow-y-auto">
-              {partialFiles.map((f) => <li key={f}>{basename(f)}</li>)}
-            </ul>
-          </div>
-        )}
-
-        {cleanupDone && (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2.5 text-sm text-emerald-700">
-            Partial output deleted.
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-2 pt-2">
-          <button
-            onClick={async () => {
-              try { await api.openFolder(lastOutputPath); }
-              catch (e) { setError(friendlyError(e)); }
-            }}
-            disabled={fileCount === 0}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors btn-press"
-          >
-            <FolderOpen size={14} /> Open output folder
-          </button>
-
-          <button
-            onClick={async () => {
-              setCleaningUp(true);
-              try {
-                await api.cleanup(lastOutputPath, partialFiles!);
-                setPartialFiles([]);
-                setCleanupDone(true);
-              } catch (e) {
-                setError(friendlyError(e));
-              } finally {
-                setCleaningUp(false);
-              }
-            }}
-            disabled={fileCount === 0 || cleaningUp}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors btn-press"
-          >
-            <Trash2 size={14} /> {cleaningUp ? 'Deleting...' : 'Delete partial output'}
-          </button>
-
-          <button
-            onClick={() => {
-              setCancelled(false);
-              setPartialFiles(null);
-              setCleanupDone(false);
-              navigateTo('document_review');
-            }}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors btn-press ml-auto"
-          >
-            Done
-          </button>
-        </div>
-      </div>
+      <CancelledRun
+        outcome={cancelOutcome}
+        outputFolder={lastOutputPath}
+        deidentify={isDeidentify}
+        onDone={() => {
+          setCancelled(false);
+          setCancelOutcome(null);
+          navigateTo('document_review');
+        }}
+      />
     );
   }
 
-  // Show dedicated redaction progress screen with witty comments
   if (redacting) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh]">
+      <div className="flex min-h-[60vh] flex-col items-center justify-center">
         <RedactionProgress totalDocuments={detectionResults.documents.length} isDeidentify={isDeidentify} />
-        <div className="mt-8">
-          <button
-            onClick={async () => {
-              if (cancelPending) return;
-              if (!confirm(`Stop after the current document finishes? Documents already ${isDeidentify ? 'de-identified' : 'redacted'} will remain in the output folder.`)) {
-                return;
-              }
-              cancelRequestedRef.current = true;
-              setCancelPending(true);
-              try {
-                await api.cancelRedaction();
-              } catch {
-                // The backend may have already finished — the in-flight redact
-                // response will resolve normally and we handle it there.
-              }
-            }}
-            disabled={cancelPending}
-            className="px-4 py-2 rounded-lg text-sm text-red-600 hover:bg-red-50 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors btn-press"
-          >
+        <div className="mt-8 w-full max-w-md">
+          <Button variant="secondary" disabled={cancelPending} onClick={() => setAskingCancel(true)}>
             {cancelPending ? 'Stopping after current document…' : 'Cancel'}
-          </button>
+          </Button>
+          <p className="mt-2 text-sm text-muted">
+            Cancel stops the run after the document being worked on. Documents
+            already finished stay in the output folder.
+          </p>
         </div>
+        <Dialog
+          open={askingCancel}
+          onClose={() => setAskingCancel(false)}
+          title="Stop after the current document?"
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" data-autofocus onClick={() => setAskingCancel(false)}>
+                Keep going
+              </Button>
+              <Button
+                variant="danger"
+                onClick={async () => {
+                  setAskingCancel(false);
+                  cancelRequestedRef.current = true;
+                  setCancelPending(true);
+                  try {
+                    await api.cancelRedaction();
+                  } catch {
+                    // The backend may have already finished — the in-flight
+                    // response resolves normally and is handled there.
+                  }
+                }}
+              >
+                Stop the run
+              </Button>
+            </div>
+          }
+        >
+          <p className="text-sm">
+            The document being worked on is finished first. Documents already
+            {isDeidentify ? ' de-identified' : ' blacked out'} stay in the output folder.
+          </p>
+        </Dialog>
       </div>
     );
   }
 
+  const documentCount = detectionResults.documents.length;
+  const chosenPath = isFileMode
+    ? savePath ?? defaultOutputDisplay
+    : outputMode === 'custom' ? customPath : defaultOutputDisplay;
+  const unread = detectionResults.documents.filter(
+    (d) => d.not_fully_checked || (d.unread_pages?.length ?? 0) > 0);
+  const notScanned = detectionResults.failed_documents.length;
+
+  const radio = (value: 'default' | 'custom') => cn(
+    'flex cursor-pointer items-start gap-3 rounded-control border p-3.5',
+    outputMode === value ? 'border-accent bg-primary-50' : 'border-line hover:bg-paper',
+  );
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">Final Confirmation</h2>
-        <p className="text-sm text-slate-500 mt-1">
-          {isPaste
-            ? (isDeidentify
-                ? 'Review your selections before de-identifying your text.'
-                : 'Review your selections before blacking out your text.')
-            : isDeidentify
-            ? 'Review your selections before creating the de-identified text files.'
-            : 'Review your selections before creating redacted documents.'}
-        </p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Check, then save"
+        lead={isPaste
+          ? (isDeidentify
+              ? 'Review your selections before replacing names in your text.'
+              : 'Review your selections before blacking out your text.')
+          : isDeidentify
+          ? 'Review your selections before creating the text files with names replaced.'
+          : 'Review your selections before creating blacked-out copies.'}
+      />
 
-      {/* Summary metrics */}
-      <motion.div
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="grid grid-cols-2 gap-4"
-      >
-        <div className="bg-white rounded-xl border border-slate-200 p-5 text-center">
-          <p className="text-3xl font-semibold text-primary-600">{totalSelected}</p>
-          <p className="text-xs text-slate-400 mt-1 uppercase tracking-wide">
-            {isDeidentify ? 'Items to Replace' : 'Items to Redact'}
-          </p>
-        </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-5 text-center">
-          <p className="text-3xl font-semibold text-slate-700">
-            {isPaste ? pastedWordCount : detectionResults.documents.length}
-          </p>
-          <p className="text-xs text-slate-400 mt-1 uppercase tracking-wide">
-            {isPaste ? 'Words' : 'Documents'}
-          </p>
-        </div>
-      </motion.div>
+      <Card as="section" aria-labelledby="will-h">
+        <h2 id="will-h" className="mb-3 text-lg font-semibold text-ink">What will happen</h2>
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
+          <dt className="text-muted">{isPaste ? 'Words' : 'Documents'}</dt>
+          <dd className="font-semibold text-ink">{isPaste ? pastedWordCount : documentCount}</dd>
+          <dt className="text-muted">{isDeidentify ? 'Items to replace' : 'Items to black out'}</dt>
+          <dd className="font-semibold text-ink">{totalSelected}</dd>
+          <dt className="text-muted">Saved to</dt>
+          <dd className="break-all font-mono text-ink">
+            {isPaste ? (
+              <span className="font-sans">Nothing is saved until you choose to on the next screen.</span>
+            ) : chosenPath || <span className="font-sans">No folder chosen yet</span>}
+          </dd>
+          {isDeidentify && !isPaste && (
+            <>
+              <dt className="text-muted">Name key saved to</dt>
+              <dd className="text-ink">
+                <span className="break-all font-mono">{folderPath}</span>
+                <span className="block text-muted">
+                  With your originals, never in the output folder. Its name starts DO-NOT-UPLOAD.
+                </span>
+              </dd>
+            </>
+          )}
+          {!isPaste && (
+            <>
+              <dt className="text-muted">Your originals</dt>
+              <dd className="text-ink">Are not changed.</dd>
+            </>
+          )}
+        </dl>
+      </Card>
 
-      {/* Category breakdown */}
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.05 }}
-        className="bg-white rounded-xl border border-slate-200 p-5"
-      >
-        <h3 className="text-sm font-medium text-slate-600 mb-3">Breakdown by Category</h3>
+      {(unread.length > 0 || notScanned > 0) && (
+        <Alert tone="warning" title="Not everything could be read">
+          {unread.map((d) => (
+            <p key={d.path} className="break-words">
+              {d.filename}: {d.unread_pages?.length
+                ? `${pagesText(d.unread_pages)} could not be read.`
+                : 'not fully checked.'}
+            </p>
+          ))}
+          {notScanned > 0 && (
+            <p>
+              {notScanned} document{notScanned === 1 ? '' : 's'} could not be scanned
+              and will not be in the output.
+            </p>
+          )}
+        </Alert>
+      )}
+
+      <Card as="section" aria-labelledby="cat-h">
+        <h2 id="cat-h" className="mb-3 text-lg font-semibold text-ink">
+          {isDeidentify ? 'What will be replaced' : 'What will be blacked out'}
+        </h2>
         {Object.keys(categoryCounts).length > 0 ? (
-          <div className="space-y-2">
+          <ul className="space-y-1 text-sm">
             {Object.entries(categoryCounts)
               .sort(([, a], [, b]) => b - a)
               .map(([category, count]) => (
-                <div key={category} className="flex items-center justify-between text-sm">
-                  <span className="text-slate-600">{friendlyCategory(category)}</span>
-                  <span className="text-xs font-medium bg-primary-50 text-primary-600 px-2 py-0.5 rounded-full">
-                    {count}
-                  </span>
-                </div>
+                <li key={category} className="flex justify-between gap-3">
+                  <span className="text-ink">{friendlyCategory(category)}</span>
+                  <span className="font-semibold text-ink">{count}</span>
+                </li>
               ))}
-          </div>
+          </ul>
         ) : (
-          <p className="text-sm text-slate-400">No items selected for redaction.</p>
+          <p className="text-sm text-muted">No items are selected.</p>
         )}
-      </motion.section>
+      </Card>
 
-      {/* Output Folder — a paste has no output folder and nothing is written
-          until the user chooses to save it on the completion screen. */}
+      {/* A paste has no output folder and nothing is written until the user
+          chooses to save it on the completion screen. */}
       {!isPaste && (
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.1 }}
-        className="bg-white rounded-xl border border-slate-200 p-5"
-      >
-        <div className="flex items-center gap-2 mb-4">
-          {isFileMode
-            ? <FileText size={16} className="text-primary-500" />
-            : <FolderOpen size={16} className="text-primary-500" />}
-          <h3 className="text-sm font-medium text-slate-600">
-            {isDeidentify
-              ? (isFileMode ? 'Save De-identified Text As' : 'Save De-identified Files To')
-              : (isFileMode ? 'Save Redacted Document As' : 'Save Redacted Files To')}
-          </h3>
-          <HelpTip
-            text={isDeidentify
-              ? "De-identified text files are saved separately — your original files are never modified. By default they go in a 'deidentified' folder inside your source folder."
-              : "Redacted copies are saved separately — your original files are never modified. By default they go in a 'redacted' folder inside your source folder."}
-          />
-        </div>
+        <Card as="section" aria-labelledby="out-h">
+          <div className="mb-3 flex items-center gap-2">
+            <h2 id="out-h" className="text-lg font-semibold text-ink">
+              {isDeidentify
+                ? (isFileMode ? 'Save the text file as' : 'Save the text files to')
+                : (isFileMode ? 'Save the blacked-out copy as' : 'Save the blacked-out copies to')}
+            </h2>
+            <HelpTip
+              text={isDeidentify
+                ? "De-identified text files are saved separately — your original files are never modified. By default they go in a 'deidentified' folder inside your source folder."
+                : "Redacted copies are saved separately — your original files are never modified. By default they go in a 'redacted' folder inside your source folder."}
+            />
+          </div>
 
-        {isFileMode ? (
-          <div className="space-y-3">
-            <div className="flex items-start gap-3 p-3.5 rounded-lg border border-slate-100 bg-slate-50/60">
-              <div className="flex-1 min-w-0">
-                {savePath ? (
-                  <>
-                    <span className="text-sm text-slate-700 font-medium">Saving to your chosen location</span>
-                    <code className="text-[12px] text-slate-500 mt-1.5 block break-all">{savePath}</code>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-sm text-slate-700 font-medium">Default location</span>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      A <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-500">{outputSubfolder}</code> folder
-                      inside the document's own folder. The filename has the student's details stripped out automatically.
-                    </p>
-                    <code className="text-[12px] text-slate-400 mt-1.5 block break-all">
-                      {joinPath(folderPath, outputSubfolder)}
-                    </code>
-                  </>
+          {isFileMode ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted">
+                {savePath
+                  ? 'Saving to your chosen location (shown above).'
+                  : `A "${outputSubfolder}" folder inside the document's own folder. The file name has the student's details taken out automatically.`}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" onClick={handleSaveAs}>
+                  <Search size={16} aria-hidden="true" />
+                  {savePath ? 'Change location or name' : 'Choose where to save…'}
+                </Button>
+                {savePath && (
+                  <Button variant="quiet" onClick={() => setSavePath(null)}>Use the default instead</Button>
                 )}
               </div>
             </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleSaveAs}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 bg-slate-50
-                           text-sm text-slate-600 font-medium hover:bg-slate-100 hover:border-slate-300
-                           transition-colors btn-press"
-              >
-                <Search size={14} />
-                {savePath ? 'Change location or name' : 'Choose where to save...'}
-              </button>
-              {savePath && (
-                <button
-                  type="button"
-                  onClick={() => setSavePath(null)}
-                  className="text-xs text-slate-400 hover:text-slate-600 underline"
-                >
-                  Use the default instead
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-        <div className="space-y-2.5">
-          {/* Default option */}
-          <label
-            className={`
-              flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-all
-              ${outputMode === 'default' ? 'border-primary-300 bg-primary-50/50' : 'border-slate-100 hover:border-slate-200'}
-            `}
-          >
-            <input
-              type="radio"
-              name="outputMode"
-              checked={outputMode === 'default'}
-              onChange={() => setOutputMode('default')}
-              className="accent-primary-600 mt-0.5"
-            />
-            <div className="flex-1 min-w-0">
-              <span className="text-sm text-slate-700 font-medium">Inside the source folder</span>
-              <p className="text-xs text-slate-400 mt-0.5">
-                A <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-500">{outputSubfolder}</code> subfolder
-                will be created alongside your original files
-              </p>
-              <code className="text-[12px] text-slate-400 mt-1.5 block truncate">
-                {defaultOutputDisplay}
-              </code>
-            </div>
-          </label>
-
-          {/* Custom location */}
-          <label
-            className={`
-              flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-all
-              ${outputMode === 'custom' ? 'border-primary-300 bg-primary-50/50' : 'border-slate-100 hover:border-slate-200'}
-            `}
-          >
-            <input
-              type="radio"
-              name="outputMode"
-              checked={outputMode === 'custom'}
-              onChange={() => setOutputMode('custom')}
-              className="accent-primary-600 mt-0.5"
-            />
-            <div className="flex-1 min-w-0">
-              <span className="text-sm text-slate-700 font-medium">Choose a different location</span>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Save the {isDeidentify ? 'de-identified' : 'redacted'} files to any folder on your computer
-              </p>
+          ) : (
+            <fieldset className="space-y-2.5">
+              <legend className="sr-only">Where to save</legend>
+              <label className={radio('default')}>
+                <input
+                  type="radio" name="outputMode" checked={outputMode === 'default'}
+                  onChange={() => setOutputMode('default')} className="mt-0.5 h-5 w-5 accent-accent"
+                />
+                <span className="min-w-0 flex-1 text-sm">
+                  <span className="block font-semibold text-ink">Inside the source folder</span>
+                  <span className="block text-muted">
+                    A "{outputSubfolder}" folder is created beside your original files.
+                  </span>
+                </span>
+              </label>
+              <label className={radio('custom')}>
+                <input
+                  type="radio" name="outputMode" checked={outputMode === 'custom'}
+                  onChange={() => setOutputMode('custom')} className="mt-0.5 h-5 w-5 accent-accent"
+                />
+                <span className="min-w-0 flex-1 text-sm">
+                  <span className="block font-semibold text-ink">Choose a different location</span>
+                  <span className="block text-muted">Any folder on your computer.</span>
+                </span>
+              </label>
               {outputMode === 'custom' && (
-                <div className="flex gap-2 mt-2.5">
-                  <code className="flex-1 text-[12px] bg-slate-50 px-3 py-2 rounded-lg text-slate-500 overflow-x-auto min-h-[32px] flex items-center">
-                    {customPath || 'No folder selected...'}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={handleBrowseOutput}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50
-                               text-xs text-slate-600 font-medium hover:bg-slate-100 hover:border-slate-300
-                               transition-colors shrink-0 btn-press"
-                  >
-                    <Search size={12} />
-                    Browse
-                  </button>
-                </div>
+                <Button variant="secondary" onClick={handleBrowseOutput}>
+                  <Search size={16} aria-hidden="true" /> Browse for a folder
+                </Button>
               )}
-            </div>
-          </label>
-        </div>
-        )}
-      </motion.section>
+            </fieldset>
+          )}
+        </Card>
       )}
 
-      {/* Warning */}
-      <div className="flex items-start gap-3 bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-3">
-        <ShieldCheck size={18} className="text-emerald-500 shrink-0 mt-0.5" />
-        <p className="text-sm text-emerald-700">
-          {isPaste ? (
-            <>Nothing is saved automatically. On the next screen you can copy your
-            cleaned text, or save it to a file yourself.</>
-          ) : (
-            <>Your original files will <span className="font-medium">not</span> be modified.{' '}
-            {isDeidentify ? 'De-identified text files' : 'Redacted copies'} will be created in the output folder above.</>
-          )}
-        </p>
-      </div>
-
       {isDeidentify && nothingSelected && (
-        <div className="flex items-start gap-3 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
-          <AlertTriangle size={18} className="text-red-500 shrink-0 mt-0.5" />
-          <p className="text-sm text-red-700">
-            Nothing is selected, so <span className="font-medium">nothing will be replaced</span>.
-            You will get the document&apos;s text exactly as it is. Read it before
-            sharing it or pasting it into an AI tool.
-          </p>
-        </div>
+        <Alert tone="warning" title="Nothing is selected, so nothing will be replaced">
+          You will get the document&apos;s text exactly as it is. Read it before
+          sharing it or pasting it into an AI tool.
+        </Alert>
+      )}
+      {!isDeidentify && nothingSelected && (
+        <Alert tone="warning">Nothing is selected, so there is nothing to black out.</Alert>
       )}
 
       {isDeidentify && (
-        <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
-          <Bot size={18} className="text-amber-500 shrink-0 mt-0.5" />
-          <p className="text-sm text-amber-700">
-            {isPaste ? (
-              <>A name key will also be shown on the next screen, so you can turn
-              the labels back into names later. Keep it private — never paste it
-              into an AI tool.</>
-            ) : (
-              <>A private key file will also be saved <span className="font-medium">with your originals</span>,
-              so you can turn the labels back into names later. It is kept out of the output
-              folder on purpose — never upload it.</>
-            )}
-          </p>
-        </div>
+        <Alert tone="info">
+          {isPaste
+            ? 'A name key is also shown on the next screen, so you can turn the labels back into names later. Keep it private and never paste it into an AI tool.'
+            : 'A private key file is also saved with your originals, so you can turn the labels back into names later. Never upload it.'}
+        </Alert>
       )}
 
-      {/* Navigation */}
-      <div className="flex justify-between pt-2">
-        <button
-          onClick={() => navigateTo(backTarget)}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors btn-press"
-        >
-          <ArrowLeft size={16} /> Back
-        </button>
+      {busy && <Alert tone="warning">{busy}</Alert>}
 
-        <div className="flex gap-2">
-          <button
-            onClick={handleRedact}
-            disabled={!canProceed}
-            className={`
-              flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium transition-all
-              ${canProceed
-                ? 'bg-primary-600 text-white hover:bg-primary-700 shadow-sm hover:shadow btn-press'
-                : 'bg-slate-100 text-slate-300 cursor-not-allowed'
-              }
-            `}
-          >
-            {isDeidentify ? <Bot size={16} /> : <ShieldCheck size={16} />}
-            {isPaste
-              ? (isDeidentify ? 'De-identify My Text' : 'Black Out My Text')
-              : isDeidentify
-              ? `Create De-identified ${isFileMode ? 'File' : 'Files'}`
-              : `Create Redacted ${isFileMode ? 'Document' : 'Documents'}`}
-          </button>
-        </div>
+      <div className="flex justify-between pt-1">
+        <Button variant="secondary" onClick={() => navigateTo(backTarget)}>
+          <ArrowLeft size={16} aria-hidden="true" /> Back
+        </Button>
+        <Button onClick={handleRedact} disabled={!canProceed}>
+          {isDeidentify ? <Bot size={16} aria-hidden="true" /> : <ShieldCheck size={16} aria-hidden="true" />}
+          {isPaste
+            ? (isDeidentify ? 'Replace names in my text' : 'Black out my text')
+            : isDeidentify ? 'Replace names and save' : 'Black out and save'}
+        </Button>
       </div>
     </div>
   );
