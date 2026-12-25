@@ -46,8 +46,8 @@ describe('groupMatches', () => {
   });
 
   it('treats straight and curly apostrophes as one text, and different texts as different', () => {
-    expect(texts([match("O'Brien"), match('O’Brien'), match('Brien'), match('Smith Jones'), match('Smith-Jones')]))
-      .toEqual(["O'Brien", 'Brien', 'Smith Jones', 'Smith-Jones']);
+    expect(texts([match("O'Brien"), match('O’Brien'), match('Brien'), match('Smith Jones'), match('SmithJones')]))
+      .toEqual(["O'Brien", 'Brien', 'Smith Jones', 'SmithJones']);
   });
 
   it('puts every match in exactly one group', () => {

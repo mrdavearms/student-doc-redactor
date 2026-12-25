@@ -33,7 +33,7 @@ export interface ReviewGroup {
   key: string;
   /** The text to show: as first written. */
   text: string;
-  /** Other spellings in the row that differ only by capitals ("YOUNG"). */
+  /** Other spellings of the same text to the engine ("YOUNG", "Smith Jones"). */
   alsoWritten: string[];
   /** Positions in the document's match list, ascending. */
   indices: number[];
@@ -78,13 +78,49 @@ export function isExactCase(text: string): boolean {
   return [...text.trim()].length <= 2;
 }
 
-/** Two matches with the same key are one text to the engine. */
+/**
+ * What the engine treats as a gap between words: whitespace or any hyphen or
+ * dash (`_PII_SEP` in src/core/redactor.py). JavaScript's \s also takes in the
+ * byte-order mark, which Python's does not, and leaves out U+0085.
+ */
+const GAP = '(?:(?!\\uFEFF)\\s|[\\u0085\\-\\u2010-\\u2015])';
+const GAPS = new RegExp(`${GAP}+`);
+
+function wordsOf(text: string): string[] {
+  return foldApostrophes(text.trim()).split(GAPS).filter(Boolean);
+}
+
+/** Runs of whitespace look like one space on screen, so they are shown as one. */
+const tidySpaces = (text: string) => text.trim().replace(/\s+/g, ' ');
+
+/**
+ * Two matches with the same key are one text to the engine: "Mei  Li" is
+ * "Mei Li", and "Smith-Jones" is "Smith Jones" (`_pii_visible_in_text`).
+ * "SmithJones" is not: it does not find the other two.
+ */
 export function groupKey(match: PIIMatch): string {
   const text = foldApostrophes(match.text.trim());
   if (isExactCase(text)) return `exact:${text}`;
   // "Young" as a name leaves "young" alone; a hand-typed "young" does not
   // (rule 7a). They act differently, so they must stay separate rows.
-  return `${match.common_word ? 'capital' : 'any'}:${text.toLowerCase()}`;
+  const words = wordsOf(text).join(' ') || text;
+  return `${match.common_word ? 'capital' : 'any'}:${words.toLowerCase()}`;
+}
+
+/**
+ * Finds a text the way `_pii_visible_in_text` does: whole words, any gap (or
+ * none) between them, a possessive allowed, case by rules 7 and 7a. The text
+ * searched must have its apostrophes folded.
+ */
+function finder(typed: string, commonWord: boolean): (haystack: string) => RegExpMatchArray[] {
+  const words = wordsOf(typed).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (words.length === 0) return () => [];
+  const pattern = new RegExp(
+    `(?<![A-Za-z0-9])${words.join(`${GAP}*`)}(?:'s)?(?![A-Za-z0-9])`,
+    isExactCase(typed) ? 'g' : 'gi',
+  );
+  return (haystack) => [...haystack.matchAll(pattern)]
+    .filter((hit) => !commonWord || hit[0] !== hit[0].toLowerCase());
 }
 
 export function kindOf(category: string, source = ''): ReviewKind {
@@ -125,7 +161,7 @@ export function groupMatches(matches: PIIMatch[]): ReviewGroup[] {
   const byKey = new Map<string, ReviewGroup>();
   matches.forEach((match, index) => {
     const key = groupKey(match);
-    const text = match.text.trim();
+    const text = tidySpaces(match.text);
     let group = byKey.get(key);
     if (!group) {
       group = {
@@ -170,6 +206,76 @@ export function groupState(
   return on === group.indices.length ? 'all' : 'mixed';
 }
 
+/** Why an unticked row does not simply stay readable. */
+export interface StillRemoved {
+  /** Every word of it goes. Otherwise only part of it does. */
+  whole: boolean;
+  /** The ticked rows that remove it. */
+  by: ReviewGroup[];
+}
+
+const squash = (text: string) => wordsOf(text).join('').toLowerCase();
+
+/**
+ * Unticked rows the engine removes all the same, by row key. A ticked "Mei"
+ * and "Li" take out "Mei Li" too: a ticked text goes everywhere it appears
+ * (rule 11a), including inside a longer one.
+ */
+export function stillRemoved(
+  groups: ReviewGroup[], docPath: string, selections: Record<string, boolean>,
+): Map<string, StillRemoved> {
+  const out = new Map<string, StillRemoved>();
+  const ticked: { group: ReviewGroup; squashed: string; find: ReturnType<typeof finder> }[] = [];
+  const unticked: ReviewGroup[] = [];
+  for (const group of groups) {
+    if (groupState(group, docPath, selections) === 'none') unticked.push(group);
+    else ticked.push({ group, squashed: squash(group.text), find: finder(group.text, group.commonWord) });
+  }
+  for (const group of unticked) {
+    const forms = [group.text, ...group.alsoWritten].map((form) => {
+      const text = foldApostrophes(form);
+      return { text, squashed: squash(text), gone: new Array<boolean>(text.length).fill(false) };
+    });
+    const by = ticked.filter(({ squashed, find }) => {
+      let hit = false;
+      for (const form of forms) {
+        // A quick test first: a long list makes millions of pairs.
+        if (!form.squashed.includes(squashed)) continue;
+        for (const m of find(form.text)) {
+          hit = true;
+          form.gone.fill(true, m.index, m.index! + m[0].length);
+        }
+      }
+      return hit;
+    }).map((t) => t.group);
+    if (by.length === 0) continue;
+    const whole = forms.every(({ text, gone }) =>
+      [...text.matchAll(/[\p{L}\p{N}]/gu)].every((c) => gone[c.index]));
+    out.set(group.key, { whole, by });
+  }
+  return out;
+}
+
+/** What a run will take out of one document, counted in rows. */
+export function removedItems(
+  groups: ReviewGroup[], docPath: string, selections: Record<string, boolean>,
+  still = stillRemoved(groups, docPath, selections),
+): { items: ReviewGroup[]; notTicked: number; partly: number } {
+  const whole = [...still.values()].filter((s) => s.whole).length;
+  return {
+    items: groups.filter((g) => groupState(g, docPath, selections) !== 'none' || still.get(g.key)?.whole),
+    notTicked: whole,
+    partly: still.size - whole,
+  };
+}
+
+/** “Mei”, “Li” and “Vo” */
+export function quotedList(texts: string[]): string {
+  const quoted = texts.map((t) => `“${t}”`);
+  return quoted.length < 2 ? quoted.join('')
+    : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
+}
+
 export function groupSelectionKeys(groups: ReviewGroup[], docPath: string): string[] {
   return groups.flatMap((g) => g.indices.map((i) => matchKey(docPath, i)));
 }
@@ -182,10 +288,11 @@ export function leftOutByDefault(group: ReviewGroup, matches: PIIMatch[], mode: 
 export function filterGroups(
   groups: ReviewGroup[], query: string, kind: ReviewKind | 'all',
 ): ReviewGroup[] {
-  const q = foldApostrophes(query.trim()).toLowerCase();
+  const plain = (t: string) => wordsOf(t).join(' ').toLowerCase();
+  const q = plain(query);
   return groups.filter((g) =>
     (kind === 'all' || g.kinds.includes(kind))
-    && (!q || [g.text, ...g.alsoWritten].some((t) => foldApostrophes(t).toLowerCase().includes(q))));
+    && (!q || [g.text, ...g.alsoWritten].some((t) => plain(t).includes(q))));
 }
 
 /** The kinds present, in a fixed order, with how many rows each has. */
@@ -214,22 +321,20 @@ export function pagesPhrase(pages: number[]): string {
 /**
  * The existing row that already covers a typed text, or null when it must be
  * added. A "Young" row does not cover a typed "young": typing it in lowercase
- * tells the engine the lowercase form is the name too (rule 7a).
+ * tells the engine the lowercase form is the name too (rule 7a). Nor does a
+ * "Smith-Jones" row cover "Smith Jones": they share a row, but the search of a
+ * PDF's text is literal about hyphens, so both spellings must be sent.
  */
 export function findCoveringGroup(groups: ReviewGroup[], typed: string): ReviewGroup | null {
   const text = foldApostrophes(typed.trim());
   if (isExactCase(text)) return groups.find((g) => g.key === `exact:${text}`) ?? null;
-  const lower = text.toLowerCase();
-  const anyCase = groups.find((g) => g.key === `any:${lower}`);
-  if (anyCase) return anyCase;
-  return text === lower ? null : groups.find((g) => g.key === `capital:${lower}`) ?? null;
+  const written = (t: string) => foldApostrophes(tidySpaces(t)).toLowerCase();
+  const covers = (caseRule: string) => groups.find((g) => g.key.startsWith(`${caseRule}:`)
+    && [g.text, ...g.alsoWritten].some((t) => written(t) === written(text)));
+  return covers('any') ?? (text === text.toLowerCase() ? null : covers('capital') ?? null);
 }
 
-/** Whole-word places in pasted text, under the engine's case rules. */
+/** Whole-word places in pasted text, under the engine's own matching rules. */
 export function countInText(haystack: string, typed: string, commonWord: boolean): number {
-  const text = foldApostrophes(typed.trim());
-  const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  const pattern = new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, isExactCase(text) ? 'g' : 'gi');
-  const found = foldApostrophes(haystack).match(pattern) ?? [];
-  return commonWord ? found.filter((f) => f !== f.toLowerCase()).length : found.length;
+  return finder(typed, commonWord)(foldApostrophes(haystack)).length;
 }

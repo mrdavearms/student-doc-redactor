@@ -62,6 +62,9 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
     // The same if the answer belongs to a search that has been replaced.
     if (now !== target || later.detectionMadeFor !== detectionMadeFor || now.matches.length !== index) throw new Error('no cached detection data');
     addManualMatch(path, match, index);
+    // Another spelling of a listed text joins its row, so the whole row is ticked.
+    const joined = groupMatches([...target.matches, match]).find((g) => g.indices.includes(index));
+    if (joined && joined.indices.length > 1) setSelections(groupSelectionKeys([joined], path), true);
 
     const capitals = match.common_word
       ? ' It is also an everyday word, so only places with a capital letter count. To remove it in lowercase too, add it again in lowercase.'

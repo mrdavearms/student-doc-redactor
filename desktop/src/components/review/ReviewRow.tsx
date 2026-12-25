@@ -1,4 +1,4 @@
-import { memo, useId, useState } from 'react';
+import { memo, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Badge, Button, Checkbox } from '../ui';
 import { splitContext } from '../../lib/context';
@@ -11,7 +11,13 @@ interface ReviewRowProps {
   /** Pasted text has no pages. */
   isPaste: boolean;
   leftOut: boolean;
+  /** Unticked, but removed because of other rows: all of it, or only part. */
+  stillRemoved?: boolean;
+  /** Those rows, ready to read: “Mei” and “Li”. */
+  removedBy: string;
+  removedByCount: number;
   onToggle: (group: ReviewGroup, selected: boolean) => void;
+  onUntickOthers: (group: ReviewGroup) => void;
 }
 
 function Snippet({ place }: { place: ReviewPlace }) {
@@ -31,10 +37,11 @@ function whereItIs(place: ReviewPlace, isPaste: boolean): string {
 
 // Memoised: ticking one row in a list of thousands must not redraw the rest.
 export const ReviewRow = memo(function ReviewRow({
-  group, state, isDeidentify, isPaste, leftOut, onToggle,
+  group, state, isDeidentify, isPaste, leftOut, stillRemoved, removedBy, removedByCount, onToggle, onUntickOthers,
 }: ReviewRowProps) {
   const [open, setOpen] = useState(false);
   const placesId = useId();
+  const box = useRef<HTMLInputElement>(null);
 
   const detected = group.places.filter((p) => !p.manual);
   const count = detected.length;
@@ -48,7 +55,7 @@ export const ReviewRow = memo(function ReviewRow({
     <li className="px-4 py-3 [contain-intrinsic-size:auto_6rem] [content-visibility:auto]">
       <Checkbox
         checked={state === 'all'}
-        ref={(el) => { if (el) el.indeterminate = state === 'mixed'; }}
+        ref={(el) => { box.current = el; if (el) el.indeterminate = state === 'mixed'; }}
         onChange={() => onToggle(group, state !== 'all')}
         label={(
           <>
@@ -73,9 +80,25 @@ export const ReviewRow = memo(function ReviewRow({
                 Ticked in some places only. It will still be removed everywhere unless you untick it.
               </span>
             )}
+            {removedByCount > 0 && (
+              <span className="basis-full font-semibold text-warning">
+                {stillRemoved ? 'Still' : 'Part of this is still'} {isDeidentify ? 'replaced' : 'removed'}, because{' '}
+                {removedBy} {removedByCount === 1 ? 'is' : 'are'} ticked.
+              </span>
+            )}
           </span>
         )}
       />
+      {removedByCount > 0 && (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="ml-9 mt-1.5"
+          onClick={() => { box.current?.focus(); onUntickOthers(group); }}
+        >
+          Untick {removedByCount === 1 ? 'that' : 'those'} too <span className="sr-only">({removedBy})</span>
+        </Button>
+      )}
       {count > 0 && (
         <div className="ml-9 mt-1.5 text-sm">
           {!open && (
