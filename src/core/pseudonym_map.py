@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from pii_detector import generate_name_variations
 from redactor import _pii_visible_in_text
+from role_labels import has_unknown_word, holds_initials, holds_name_part
 
 
 # Structured PII maps straight to a generic token: once the value is gone there
@@ -205,6 +206,30 @@ def is_person_category(category: str) -> bool:
     return any(hint in cl for hint in ('name', 'person', 'parent', 'family'))
 
 
+class IgnoredPeople:
+    """
+    The names marked "Not a person" on the "Who's who?" screen. NER offers
+    "Anna Baker", "Anna" and "Baker" as three rows and the screen shows one
+    person, so ignoring that person covers every written form of the name.
+    """
+
+    def __init__(self, names: Optional[List[str]]):
+        self._forms: Set[str] = set()
+        self._phrases: List[List[str]] = []
+        for name in names or []:
+            cleaned = clean_person_name(name) or name
+            variations, _ = generate_name_variations(cleaned, include_nicknames=False)
+            self._forms |= {_norm(f) for f in [name, cleaned, *variations, *cleaned.split()]}
+            if len(cleaned.split()) >= 2:
+                self._phrases.append(_norm(cleaned).split())
+        self._forms.discard('')
+
+    def __contains__(self, text: str) -> bool:
+        key = _norm(clean_person_name(text) or text or '')
+        return (key in self._forms or _norm(text or '') in self._forms
+                or any(_contains_phrase(key.split(), p) for p in self._phrases))
+
+
 @dataclass
 class _Owner:
     """A real person or organisation and the label standing in for them."""
@@ -259,6 +284,8 @@ class PseudonymMap:
         # variation (normalised) -> [(owner_index, kind)], kind in {'surname','other'}
         self._claims: Dict[str, List[Tuple[int, str]]] = {}
         self._variation_labels: Dict[str, str] = {}
+        # Set by the service. See label_for().
+        self.ignored = IgnoredPeople([])
 
         if student_name and student_name.strip():
             self._add_person(student_name, 'student', _PRIORITY_STUDENT,
@@ -499,7 +526,8 @@ class PseudonymMap:
             # An extraction span like "Billy Bob        Date of Birth" is still
             # the student — resolve it from the longest real name inside it, so
             # one child does not end up with two labels in the same document.
-            contained = self._label_from_contained(key)
+            # Except an ignored name: "Anna Baker" is not Tom Baker.
+            contained = None if match_text in self.ignored else self._label_from_contained(key)
             if contained:
                 return contained
             return FALLBACK_NAME_LABEL
@@ -579,6 +607,10 @@ class PseudonymMap:
             return None
         if custom_label:
             safe = self.sanitise_custom_role(custom_label)
+            # A name nobody has told the app about cannot be recognised, so a
+            # word it does not know is refused too.
+            if safe and has_unknown_word(safe):
+                safe = None
             owner.custom_label = safe
             owner.role = role_key if role_key in ROLE_LABELS else DEFAULT_ROLE
             if safe is None:
@@ -598,7 +630,9 @@ class PseudonymMap:
         "Billy's mum" or "Sarah's colleague" as a role. Rejected if it contains
         ANY owner's name variation, checked with the same whole-word helper
         redaction verification uses so "Ann" inside "Annual" is not a false
-        positive and hyphen/space variants are still caught.
+        positive and hyphen/space variants are still caught. Role text is
+        written loosely, so role_labels also refuses inflected forms ("Billys
+        mum"), every nickname and initials.
         """
         cleaned = ' '.join((text or '').split())
         if not cleaned or len(cleaned) > MAX_CUSTOM_ROLE_LEN:
@@ -613,6 +647,13 @@ class PseudonymMap:
             for variation in owner.variations:
                 if len(variation) >= 2 and _pii_visible_in_text(variation, cleaned, any_case=True):
                     return None
+        people = [o.full_name for o in self._owners if not o.is_org]
+        if holds_name_part(cleaned, people) or holds_initials(cleaned, people):
+            return None
+        organisations = [v for o in self._owners if o.is_org for v in o.variations
+                         if ' ' not in v]
+        if holds_name_part(cleaned, organisations, nicknames=False):
+            return None
         return cleaned[0].upper() + cleaned[1:]
 
     def people(self) -> List['PersonInfo']:
@@ -631,6 +672,10 @@ class PseudonymMap:
                 custom_label=owner.custom_label, source=source,
             ))
         return out
+
+    def custom_labels(self) -> List[str]:
+        """The role texts a person typed that are in use, for verification."""
+        return sorted({o.custom_label for o in self._owners if o.custom_label})
 
     def all_labels(self) -> Set[str]:
         """Every label this map can emit — used to guard against re-matching."""

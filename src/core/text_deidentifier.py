@@ -12,6 +12,7 @@ import re
 from typing import Dict, List, Tuple
 
 from case_rules import NOT_LOWERCASE, case_mode
+from role_labels import labels_carrying_names  # noqa: F401 (part of verification, imported from here)
 from redactor import _PII_SEP, _is_case_sensitive_pii, _pii_visible_in_text, fuzzy_word_match
 
 

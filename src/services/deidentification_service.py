@@ -26,6 +26,7 @@ from src.core.logger import RedactionLogger, LogEntry
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 from src.core.pseudonym_map import (
     ASSIGNABLE_ROLES,
+    IgnoredPeople,
     PseudonymMap,
     ROLE_LABELS,
     is_person_category,
@@ -41,6 +42,7 @@ from src.core.redactor import (
 from src.core.text_deidentifier import (
     deidentify_text,
     fuzzy_leftovers,
+    labels_carrying_names,
     strip_labels,
     verify_deidentified,
 )
@@ -108,8 +110,9 @@ class DeidentifyRequest:
     # name. Absent keys keep their default role, which is always safe.
     person_roles: Dict[str, str] = field(default_factory=dict)
     person_custom_labels: Dict[str, str] = field(default_factory=dict)
-    # Names the user marked "not a person" (NER junk). Not registered as people;
-    # their text is still replaced via its category fallback.
+    # Names the user marked "not a person" (NER junk). Neither they nor their
+    # parts are registered as people, so none is in the key. The ticked text is
+    # still replaced: "[name]", or the label of someone else who has that name.
     ignored_people: List[str] = field(default_factory=list)
     # Files that never reached this run. They go into the audit log only.
     unprocessed_files: List[Path] = field(default_factory=list)
@@ -221,7 +224,7 @@ class DeidentificationService:
             organisation_names=request.organisation_names,
         )
 
-        ignored = {' '.join(n.lower().split()) for n in (request.ignored_people or [])}
+        pmap.ignored = ignored = IgnoredPeople(request.ignored_people)
 
         selected_by_doc = {
             doc: DeidentificationService._selected_matches(
@@ -232,7 +235,7 @@ class DeidentificationService:
             for match in selected_by_doc[doc]:
                 if not is_person_category(getattr(match, 'category', '')):
                     continue
-                if ' '.join((match.text or '').lower().split()) in ignored:
+                if match.text in ignored:
                     continue
                 pmap.register_person(match.text)
 
@@ -865,6 +868,15 @@ class DeidentificationService:
         # Only now do cell separators become visible table dividers.
         full_output = full_output.replace(_CELL_SEP, ' | ')
 
+        named_labels = labels_carrying_names(
+            pmap.custom_labels(),
+            [m.text for m in replaced_matches if is_person_category(m.category)])
+
+        def log_label(match) -> str:
+            label = pmap.label_for(match.text, match.category)
+            return ('[name]' if any(label.startswith(f'[{bad}') for bad in named_labels)
+                    else label)
+
         for match in replaced_matches:
             logger.add_entry(LogEntry(
                 # The stripped output name, never the source filename: documents
@@ -875,12 +887,12 @@ class DeidentificationService:
                 line_num=match.line_num,
                 # The LABEL, never the real value: this log sits alongside the
                 # documents and must not become a second copy of the key file.
-                text=pmap.label_for(match.text, match.category),
+                text=log_label(match),
                 category=match.category,
                 confidence=match.confidence,
             ))
 
-        if leftovers:
+        if leftovers or named_labels:
             quarantine = output_folder / f"{PurePath(output_filename).stem}.UNVERIFIED.txt"
             try:
                 self._save_output(quarantine, full_output, total_replacements, on_output)
@@ -896,10 +908,13 @@ class DeidentificationService:
             result.quarantine_path = quarantine
             result.verification_failures = [
                 f"Possible remaining reference to \"{item}\"" for item in leftovers
+            ] + [
+                f"The role \"{label}\" seems to contain a name. Go back and choose "
+                f"a role that names no one." for label in named_labels
             ]
             logger.add_flagged_file(
                 quarantine.name,
-                f"Verification found {len(leftovers)} possible remaining reference(s); "
+                f"Verification found {len(result.verification_failures)} possible remaining reference(s); "
                 f"saved as {quarantine.name} for manual review",
             )
             return result
