@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { X, ExternalLink, ShieldCheck, FolderOpen, Eye, Lightbulb, Zap, RefreshCw } from 'lucide-react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
+import { ExternalLink, ShieldCheck, FolderOpen, Eye, RefreshCw } from 'lucide-react';
 import { resetWalkthrough } from '../lib/walkthrough';
 import { RELEASES_URL, type UpdateState } from '../hooks/useUpdater';
+import { Badge, Button, Dialog } from './ui';
 
 interface AboutModalProps {
   open: boolean;
@@ -16,8 +16,8 @@ type Tab = 'about' | 'how-to-use' | 'features';
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'about', label: 'About' },
-  { key: 'how-to-use', label: 'How to Use' },
-  { key: 'features', label: 'Features & Detection' },
+  { key: 'how-to-use', label: 'How to use' },
+  { key: 'features', label: 'What it looks for' },
 ];
 
 export default function AboutModal({ open, onClose, onShowWalkthrough, updateState, onCheckForUpdates }: AboutModalProps) {
@@ -33,102 +33,57 @@ export default function AboutModal({ open, onClose, onShowWalkthrough, updateSta
     onShowWalkthrough();
   };
 
+  // Arrow keys move between tabs, as screen reader users expect.
+  const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const at = TABS.findIndex((t) => t.key === activeTab);
+    const next = TABS[(at + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length].key;
+    setActiveTab(next);
+    e.currentTarget.querySelector<HTMLElement>(`#about-tab-${next}`)?.focus();
+  };
+
   return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm"
-          />
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            transition={{ type: 'spring', stiffness: 350, damping: 28 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-6 pointer-events-none"
-          >
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[85vh] overflow-hidden pointer-events-auto flex flex-col">
-              {/* Header with typographic logo */}
-              <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 shrink-0">
-                <div>
-                  <h2 className="text-lg tracking-tight">
-                    <span className="font-bold text-primary-600">Redact</span>
-                    <span className="text-slate-300 mx-1.5 font-light">|</span>
-                    <span className="font-light text-slate-400">Tool</span>
-                  </h2>
-                  <p className="text-[10px] text-slate-400 mt-0.5 tracking-widest uppercase">
-                    Protect student privacy
-                  </p>
-                </div>
-                <button
-                  onClick={onClose}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
-                >
-                  <X size={18} />
-                </button>
-              </div>
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="Redaction Tool"
+      size="lg"
+      footer={
+        <p className="text-center text-xs text-muted">© 2026 David Armstrong. Built for Australian educators.</p>
+      }
+    >
+      <div role="tablist" aria-label="About this app" onKeyDown={onTabKey} className="mb-5 flex gap-1 border-b border-line">
+        {TABS.map((tab) => {
+          const selected = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              id={`about-tab-${tab.key}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={selected ? 'about-panel' : undefined}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => setActiveTab(tab.key)}
+              className={`-mb-px min-h-9 border-b-2 px-3 text-sm ${
+                selected ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
 
-              {/* Tabs */}
-              <div className="flex gap-6 px-6 pt-4 border-b border-slate-100 shrink-0">
-                {TABS.map((tab) => (
-                  <button
-                    key={tab.key}
-                    onClick={() => setActiveTab(tab.key)}
-                    className={`pb-3 text-sm transition-colors relative ${
-                      activeTab === tab.key
-                        ? 'text-primary-600 font-medium'
-                        : 'text-slate-400 hover:text-slate-600'
-                    }`}
-                  >
-                    {tab.label}
-                    {activeTab === tab.key && (
-                      <motion.div
-                        layoutId="aboutTab"
-                        className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary-600 rounded-full"
-                      />
-                    )}
-                  </button>
-                ))}
-              </div>
-
-              {/* Tab content */}
-              <div className="flex-1 overflow-y-auto px-6 py-5">
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={activeTab}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.12 }}
-                  >
-                    {activeTab === 'about' && (
-                      <TabAbout
-                        openLink={openLink}
-                        updateState={updateState}
-                        onCheckForUpdates={onCheckForUpdates}
-                      />
-                    )}
-                    {activeTab === 'how-to-use' && <TabHowToUse onShowWalkthrough={handleShowWalkthrough} />}
-                    {activeTab === 'features' && <TabFeatures />}
-                  </motion.div>
-                </AnimatePresence>
-              </div>
-
-              {/* Footer */}
-              <div className="px-6 py-4 border-t border-slate-100 text-center shrink-0">
-                <p className="text-[11px] text-slate-300">
-                  © 2026 David Armstrong · Built for Australian educators
-                </p>
-              </div>
-            </div>
-          </motion.div>
-        </>
-      )}
-    </AnimatePresence>
+      <div id="about-panel" role="tabpanel" aria-labelledby={`about-tab-${activeTab}`} className="min-h-[280px]">
+        {activeTab === 'about' && (
+          <TabAbout openLink={openLink} updateState={updateState} onCheckForUpdates={onCheckForUpdates} />
+        )}
+        {activeTab === 'how-to-use' && <TabHowToUse onShowWalkthrough={handleShowWalkthrough} />}
+        {activeTab === 'features' && <TabFeatures />}
+      </div>
+    </Dialog>
   );
 }
 
@@ -170,155 +125,113 @@ function TabAbout({ openLink, updateState, onCheckForUpdates }: {
     updateState.status === 'ready';
 
   return (
-    <div className="space-y-5">
-      <section>
-        <p className="text-sm text-slate-600">
-          Developed by <span className="font-medium text-slate-800">David Armstrong</span>
+    <div className="space-y-4 text-sm">
+      <p>
+        Finds and removes personal information in student assessment documents: names, phone
+        numbers, email addresses, street addresses and more. Built for teachers and school
+        psychologists who need to share reports while protecting student privacy. Your documents are
+        processed on this computer.
+      </p>
+      <div>
+        <p>
+          Developed by <span className="font-semibold">David Armstrong</span>
         </p>
-        <button
+        <Button
+          variant="quiet"
+          size="sm"
+          className="-ml-3"
           onClick={() => openLink('https://github.com/mrdavearms/student-doc-redactor')}
-          className="flex items-center gap-1.5 mt-1.5 text-xs text-primary-500 hover:text-primary-600 transition-colors"
         >
-          <ExternalLink size={11} /> View on GitHub
-        </button>
-      </section>
-      <section>
-        <h3 className="text-sm font-medium text-slate-700 mb-2">What This App Does</h3>
-        <p className="text-sm text-slate-500 leading-relaxed">
-          Finds and removes personally identifiable information from student assessment
-          documents — names, phone numbers, emails, addresses, and more. Built for teachers
-          and school psychologists who need to share reports while protecting student privacy.
-          All processing happens locally on your computer.
+          <ExternalLink size={14} aria-hidden="true" /> View on GitHub
+        </Button>
+      </div>
+      <div className="flex items-center justify-between gap-3 rounded-control border border-line bg-paper p-3">
+        <p>
+          Version <span className="font-semibold">{appVersion || '—'}</span>
         </p>
-      </section>
-      <section className="bg-slate-50 border border-slate-200 rounded-lg p-4">
-        <div className="flex items-center justify-between">
-          <p className="text-xs text-slate-500">
-            Version <span className="font-medium text-slate-700">{appVersion || '—'}</span>
-          </p>
-          <button
-            onClick={onActionClick}
-            disabled={checkButtonDisabled}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium
-                       bg-primary-600 text-white hover:bg-primary-700 disabled:bg-slate-200
-                       disabled:text-slate-400 disabled:cursor-not-allowed shadow-sm transition-all btn-press"
-          >
-            <RefreshCw size={13} className={updateState.status === 'checking' ? 'animate-spin' : ''} />
-            {checkButtonLabel()}
-          </button>
-        </div>
-      </section>
+        <Button size="sm" onClick={onActionClick} disabled={checkButtonDisabled}>
+          <RefreshCw size={14} aria-hidden="true" className={updateState.status === 'checking' ? 'animate-spin' : ''} />
+          {checkButtonLabel()}
+        </Button>
+      </div>
     </div>
   );
 }
 
 function TabHowToUse({ onShowWalkthrough }: { onShowWalkthrough: () => void }) {
   return (
-    <div className="space-y-5">
-      <section>
-        <h3 className="text-sm font-medium text-slate-700 mb-3">Getting Started</h3>
-        <div className="space-y-3">
-          {[
-            { icon: <FolderOpen size={14} />, step: '1', text: 'Choose what to work on — one document, a whole folder of PDFs and Word files, or text you paste in — and enter the student\'s name.' },
-            { icon: <Eye size={14} />, step: '2', text: 'Enter parent, family, and organisation names — the more you provide, the more thorough the detection.' },
-            { icon: <ShieldCheck size={14} />, step: '3', text: 'Review what was found, untick anything that should stay, then create your redacted or de-identified copies.' },
-          ].map((item) => (
-            <div key={item.step} className="flex gap-3 items-start">
-              <div className="w-6 h-6 rounded-full bg-primary-50 text-primary-600 flex items-center justify-center text-xs font-semibold shrink-0 mt-0.5">
-                {item.step}
-              </div>
-              <p className="text-sm text-slate-500 leading-relaxed">{item.text}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section>
-        <h3 className="text-sm font-medium text-slate-700 mb-3 flex items-center gap-1.5">
-          <Lightbulb size={14} className="text-primary-500" />
-          Tips for the Best Results
-        </h3>
-        <div className="space-y-2">
-          {[
-            'Enter all the names you can — student, parents, siblings, schools, clinics.',
-            'Unusual name spellings may occasionally be missed — a quick review of the output gives you full confidence.',
-            'Scanned and handwritten documents are analysed, though low-quality scans may need a glance.',
-            'We recommend a quick review of your redacted documents before sharing.',
-          ].map((tip, i) => (
-            <div key={i} className="flex gap-2 items-start">
-              <Lightbulb size={12} className="text-primary-400 shrink-0 mt-0.5" />
-              <p className="text-sm text-slate-500 leading-relaxed">{tip}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <button
-        onClick={onShowWalkthrough}
-        className="text-xs text-primary-500 hover:text-primary-600 transition-colors"
-      >
-        Show welcome walkthrough again
-      </button>
+    <div className="space-y-4 text-sm">
+      <ol className="space-y-3">
+        {[
+          { Icon: FolderOpen, text: 'Choose what to work on: one document, a whole folder of PDF and Word files, or text you paste in. Enter the student’s name.' },
+          { Icon: Eye, text: 'Add parent, family and organisation names. The more you give, the more the tool can find.' },
+          { Icon: ShieldCheck, text: 'Check what was found, untick anything that should stay, then create your redacted or de-identified copy.' },
+        ].map(({ Icon, text }) => (
+          <li key={text} className="flex gap-3">
+            <Icon size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-accent" />
+            <p>{text}</p>
+          </li>
+        ))}
+      </ol>
+      <div>
+        <h3 className="mb-1.5 font-semibold">Tips</h3>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>Unusual spellings can be missed.</li>
+          <li>Faint scans and handwriting may not be read.</li>
+          <li>Always read through the results before you share them.</li>
+        </ul>
+      </div>
+      <Button variant="secondary" size="sm" onClick={onShowWalkthrough}>
+        Show the Quick Guide again
+      </Button>
     </div>
   );
 }
 
 function TabFeatures() {
   return (
-    <div className="space-y-5">
-      <section>
-        <h3 className="text-sm font-medium text-slate-700 mb-2">Features</h3>
-        <ul className="space-y-1.5 text-sm text-slate-500">
-          {[
-            'Detects names, phone numbers, emails, addresses, Medicare numbers, dates of birth, student IDs, and more',
-            'Two pathways: black out the information, or replace it with labels like [Student] for use with AI tools',
-            'De-identified output is plain text, with a private key file kept alongside your originals so you can turn the labels back into names',
-            'Redacts both text-layer and scanned/OCR pages in PDFs',
-            'Automatic Word to PDF conversion',
-            'Header/footer zone blanking for school letterheads',
-            'Signature image detection and removal',
-            'PII removed from output filenames',
-            'Full audit log of every redaction',
-            '100% local processing — no data leaves your machine',
-          ].map((f, i) => (
-            <li key={i} className="flex gap-2 items-start">
-              <span className="text-emerald-500 mt-1 shrink-0">•</span>
-              <span>{f}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
+    <div className="space-y-4 text-sm">
+      <ul className="list-disc space-y-1 pl-5">
+        {[
+          'Finds names, phone numbers, email addresses, street addresses, Medicare and Centrelink numbers, dates of birth, student numbers and more',
+          'Blacks the information out, or replaces it with labels like [Student] for use with AI tools',
+          'De-identified documents come with a private key file, saved beside your originals, that turns labels back into names',
+          'Works on typed and scanned pages, and converts Word documents to PDF (needs LibreOffice)',
+          'Can blank page headers and footers, and removes signature images',
+          'Takes names out of the new file names',
+          'Writes a log of what was done',
+          'Your documents are not uploaded anywhere',
+        ].map((feature) => (
+          <li key={feature}>{feature}</li>
+        ))}
+      </ul>
 
-      <section>
-        <h3 className="text-sm font-medium text-slate-700 mb-2 flex items-center gap-1.5">
-          <Zap size={14} className="text-primary-500" />
-          Detection Engines
-        </h3>
-        <p className="text-sm text-slate-500 leading-relaxed">
-          This tool uses two detection methods working together — pattern matching for
-          structured data like phone numbers, emails, and Medicare numbers, and named entity
-          recognition (AI) that finds names and addresses anywhere in the document. Their
-          results are merged and cross-checked for reliability.
+      <div>
+        <h3 className="mb-1.5 font-semibold">How it looks</h3>
+        <p>
+          In two ways. It looks for set patterns, such as phone numbers, email addresses, Medicare
+          numbers and the names you type. A language model on this computer looks for other names.
+          The results are combined into one list for you to check.
         </p>
-      </section>
+      </div>
 
-      <section>
-        <h3 className="text-sm font-medium text-slate-700 mb-2">Confidence Levels</h3>
-        <div className="space-y-2 text-sm">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-            <span className="text-slate-500"><span className="font-medium text-slate-700">High</span> — the tool is very confident this is personal information</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-            <span className="text-slate-500"><span className="font-medium text-slate-700">Medium</span> — likely PII, but worth a quick check</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-            <span className="text-slate-500"><span className="font-medium text-slate-700">Low</span> — possible match, review recommended</span>
-          </div>
-        </div>
-      </section>
+      <div>
+        <h3 className="mb-1.5 font-semibold">How sure it is</h3>
+        <dl className="space-y-1.5">
+          {[
+            ['High', 'very likely to be personal information'],
+            ['Medium', 'likely, but worth a quick check'],
+            ['Low', 'a possible match, so check it'],
+          ].map(([level, meaning]) => (
+            <div key={level} className="flex items-center gap-2">
+              <dt className="w-20">
+                <Badge tone={level === 'High' ? 'neutral' : 'warning'}>{level}</Badge>
+              </dt>
+              <dd>{meaning}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </div>
   );
 }

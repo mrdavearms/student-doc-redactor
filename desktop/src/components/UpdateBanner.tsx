@@ -2,6 +2,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Download, CheckCircle, AlertTriangle } from 'lucide-react';
 import { useStore } from '../store';
 import type { UpdateState } from '../hooks/useUpdater';
+import { Button } from './ui';
 
 interface UpdateBannerProps {
   updateState: UpdateState;
@@ -14,12 +15,21 @@ export default function UpdateBanner({ updateState, onRestart, onDismiss, onDown
   // Restarting mid-run would abort the redaction and can leave the backend
   // holding its port as the new copy starts (see CLAUDE.md rule 55).
   const isProcessing = useStore((s) => s.isProcessing);
+  const { status } = updateState;
   const visible =
-    updateState.status === 'available' ||
-    updateState.status === 'downloading' ||
-    updateState.status === 'ready' ||
-    updateState.status === 'up-to-date' ||
-    updateState.status === 'error';
+    status === 'available' ||
+    status === 'downloading' ||
+    status === 'ready' ||
+    status === 'up-to-date' ||
+    status === 'error';
+
+  // Green is kept for verified results, so an update uses neutral and amber only.
+  const tone =
+    status === 'error'
+      ? 'border-warning bg-warning-tint'
+      : status === 'up-to-date'
+        ? 'border-line bg-surface'
+        : 'border-accent bg-surface';
 
   return (
     <AnimatePresence>
@@ -29,40 +39,24 @@ export default function UpdateBanner({ updateState, onRestart, onDismiss, onDown
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -8 }}
           transition={{ duration: 0.2 }}
-          className={`mb-4 rounded-lg px-5 py-4 flex items-center justify-between gap-4 ${
-            // "Up to date" stays quiet and small; everything actionable is loud.
-            updateState.status === 'up-to-date'
-              ? 'bg-emerald-50 border border-emerald-200 text-sm'
-              : updateState.status === 'ready'
-              ? 'bg-emerald-50 border-2 border-emerald-300 shadow-sm'
-              : updateState.status === 'error'
-              ? 'bg-amber-50 border-2 border-amber-300 shadow-sm'
-              : 'bg-blue-50 border-2 border-blue-300 shadow-sm'
-          }`}
+          className={`mb-4 flex items-center justify-between gap-4 rounded-card border px-4 py-3 ${tone}`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            {updateState.status === 'available' && (
-              <Download size={22} className="text-blue-600 shrink-0" />
+          <div className="flex min-w-0 items-center gap-3">
+            {(status === 'available' || status === 'downloading') && (
+              <Download size={20} aria-hidden="true" className="shrink-0 text-accent" />
             )}
-            {updateState.status === 'downloading' && (
-              <Download size={22} className="text-blue-600 shrink-0" />
+            {(status === 'ready' || status === 'up-to-date') && (
+              <CheckCircle size={20} aria-hidden="true" className="shrink-0 text-accent" />
             )}
-            {updateState.status === 'ready' && (
-              <CheckCircle size={22} className="text-emerald-600 shrink-0" />
-            )}
-            {updateState.status === 'up-to-date' && (
-              <CheckCircle size={15} className="text-emerald-500 shrink-0" />
-            )}
-            {updateState.status === 'error' && (
-              <AlertTriangle size={22} className="text-amber-600 shrink-0" />
+            {status === 'error' && (
+              <AlertTriangle size={20} aria-hidden="true" className="shrink-0 text-warning" />
             )}
 
-            <span className={`truncate ${
-              updateState.status === 'up-to-date' ? 'text-emerald-700' :
-              updateState.status === 'error' ? 'text-amber-900 font-semibold' :
-              updateState.status === 'ready' ? 'text-emerald-900 font-semibold' :
-              'text-blue-900 font-semibold'
-            }`}>
+            {/* A download's percentage is not announced each time it moves. */}
+            <span
+              role={status === 'downloading' ? undefined : 'status'}
+              className={`text-sm text-ink ${status === 'up-to-date' ? '' : 'font-semibold'}`}
+            >
               {updateState.status === 'available' &&
                 `A new version${updateState.version ? ` (v${updateState.version})` : ''} is available.`}
               {updateState.status === 'downloading' &&
@@ -76,32 +70,26 @@ export default function UpdateBanner({ updateState, onRestart, onDismiss, onDown
             </span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {updateState.status === 'ready' && (
-              <button
+          <div className="flex shrink-0 items-center gap-2">
+            {status === 'ready' && (
+              <Button
+                size="sm"
                 onClick={onRestart}
                 disabled={isProcessing}
                 title={isProcessing ? 'Finish the documents you’re working on first.' : undefined}
-                className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors btn-press"
               >
                 Restart &amp; install
-              </button>
+              </Button>
             )}
-            {(updateState.status === 'available' || updateState.status === 'error') && (
-              <button
-                onClick={onDownloadLatest}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors btn-press"
-              >
+            {(status === 'available' || status === 'error') && (
+              <Button size="sm" onClick={onDownloadLatest}>
                 Download
-              </button>
+              </Button>
             )}
-            {(updateState.status === 'ready' || updateState.status === 'available' || updateState.status === 'error') && (
-              <button
-                onClick={onDismiss}
-                className="text-xs text-slate-400 hover:text-slate-600 transition-colors"
-              >
-                {updateState.status === 'ready' ? 'Later' : 'Dismiss'}
-              </button>
+            {(status === 'ready' || status === 'available' || status === 'error') && (
+              <Button variant="quiet" size="sm" onClick={onDismiss}>
+                {status === 'ready' ? 'Later' : 'Dismiss'}
+              </Button>
             )}
           </div>
         </motion.div>
