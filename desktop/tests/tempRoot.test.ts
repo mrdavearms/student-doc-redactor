@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 // @ts-expect-error — plain CJS module, loaded directly by the Electron main process.
-import { createRoot, removeRoot, sweepStale } from '../electron/tempRoot.cjs';
+import { backendTempEnv, createRoot, removeRoot, sweepStale } from '../electron/tempRoot.cjs';
 
 let tmp: string;
 beforeEach(() => {
@@ -86,5 +86,25 @@ describe('removeRoot', () => {
     fs.writeFileSync(path.join(inner, 'f'), 'x');
     fs.chmodSync(locked, 0o500);
     expect(removeRoot(inner)).toBe(false);
+  });
+});
+
+describe('backendTempEnv', () => {
+  it('points every temp variable at a private folder inside the root', () => {
+    const root = createRoot(tmp);
+    const env = backendTempEnv(root);
+    expect(Object.keys(env).sort()).toEqual(['TEMP', 'TMP', 'TMPDIR']);
+    const [dir] = new Set(Object.values(env)) as Set<string>;
+    expect(new Set(Object.values(env)).size).toBe(1);
+    expect(path.dirname(dir)).toBe(root);
+    expect(fs.statSync(dir).isDirectory()).toBe(true);
+    if (process.platform !== 'win32') expect(fs.statSync(dir).mode & 0o077).toBe(0);
+  });
+
+  it('is swept with the root after a crash', () => {
+    const root = createRoot(tmp);
+    fs.writeFileSync(path.join(backendTempEnv(root).TMPDIR, 'tess_abc.png'), 'x');
+    expect(sweepStale(tmp, '')).toEqual([root]);
+    expect(fs.existsSync(root)).toBe(false);
   });
 });

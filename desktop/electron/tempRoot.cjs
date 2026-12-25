@@ -23,6 +23,19 @@ function createRoot(tmpdir) {
   return fs.mkdtempSync(path.join(tmpdir, PREFIX));
 }
 
+/**
+ * Temp-folder variables for the backend, pointing at a private folder inside
+ * `root`. pytesseract writes each page it reads to the system temp folder as an
+ * image, and a killed backend leaves those behind. In here they go with the
+ * root: on exit, or in the next launch's sweep. Python reads TMPDIR, TEMP and
+ * TMP; Windows programs read the last two.
+ */
+function backendTempEnv(root) {
+  const dir = path.join(root, 'tmp');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  return { TMPDIR: dir, TEMP: dir, TMP: dir };
+}
+
 /** Delete `root` and everything in it. Returns false if it could not. */
 function removeRoot(root) {
   try {
@@ -63,4 +76,4 @@ function sweepStale(tmpdir, keep) {
   return removed;
 }
 
-module.exports = { createRoot, removeRoot, sweepStale };
+module.exports = { backendTempEnv, createRoot, removeRoot, sweepStale };

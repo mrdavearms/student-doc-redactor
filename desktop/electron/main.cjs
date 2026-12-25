@@ -15,7 +15,8 @@ const { isAllowedNavigation } = require('./navigation.cjs');
 const { isPermissionAllowed } = require('./permissions.cjs');
 const { newNonce, healthHeaders, isOwnBackend } = require('./backendIdentity.cjs');
 const { buildMenuTemplate } = require('./menu.cjs');
-const { createRoot, removeRoot, sweepStale } = require('./tempRoot.cjs');
+const { windowPreferences } = require('./windowSettings.cjs');
+const { backendTempEnv, createRoot, removeRoot, sweepStale } = require('./tempRoot.cjs');
 const os = require('os');
 const {
   startupFailureDialog,
@@ -241,6 +242,7 @@ function startBackend() {
       TESSDATA_PREFIX: path.join(resourcesPath, 'bundled-tesseract', 'tessdata'),
       REDACTION_API_TOKEN: API_TOKEN,
       REDACTION_TEMP_ROOT: rootForThisBackend,
+      ...backendTempEnv(rootForThisBackend),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     // Windows only: python.exe is a console-subsystem binary, and a GUI
@@ -319,13 +321,11 @@ function createWindow() {
       ? { titleBarStyle: 'hiddenInset' }
       : { autoHideMenuBar: true }),
     backgroundColor: '#f8fafc',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    webPreferences: windowPreferences(path.join(__dirname, 'preload.cjs')),
   });
+
+  // See windowSettings.cjs: the Windows spellchecker downloads dictionaries.
+  session.defaultSession.setSpellCheckerEnabled(false);
 
   // The app asks for no camera, microphone, location or notification access.
   // The one allowance is the clipboard write behind every Copy button; see
