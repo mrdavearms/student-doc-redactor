@@ -60,7 +60,10 @@ class TestExtraction:
         assert result["pages"][1]["method"] == "unread"
 
     def test_only_the_failed_page_is_listed(self, tmp_path):
-        with patch("text_extractor.pytesseract.image_to_data",
+        # One at a time, so the second call is the second page. Side by side:
+        # test_parallel_ocr.py.
+        with patch("text_extractor.ocr_workers", return_value=1), \
+             patch("text_extractor.pytesseract.image_to_data",
                    side_effect=[EMPTY_OCR, RuntimeError("Tesseract process timeout"), EMPTY_OCR]):
             result = _extractor().extract_text_from_pdf(_scan(tmp_path / "scan.pdf", pages=3))
         assert result["unread_pages"] == [2]

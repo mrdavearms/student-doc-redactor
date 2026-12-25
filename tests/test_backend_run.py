@@ -345,13 +345,18 @@ class TestProgress:
 
     def test_redact_reports_each_document_and_phase(self, tmp_path, monkeypatch):
         seen = self._record(monkeypatch)
-        docs = [_pdf(tmp_path / "a.pdf"), _pdf(tmp_path / "b.pdf")]
-        _seed(*docs)
+        docs = [_pdf(tmp_path / "a.pdf", pages=3), _pdf(tmp_path / "b.pdf", pages=3)]
+        _seed(*docs, pages=3)
         assert _run("/api/redact", tmp_path, *docs).status_code == 200
-        assert [(p["phase"], p["document_index"], p["document_count"]) for p in seen] == [
-            ("redacting", 1, 2), ("checking", 1, 2), ("redacting", 2, 2), ("checking", 2, 2)]
-        # Not known, so not invented.
-        assert all(p["running"] and p["page"] is None and p["page_count"] is None for p in seen)
+        # Each phase starts with no page, because none is known yet, and then
+        # reports real ones. "checking" goes over the pages twice: once as
+        # drawn, once for what a drawing cannot show.
+        pages = [(1, 3), (2, 3), (3, 3)]
+        assert [(p["phase"], p["document_index"], p["page"], p["page_count"]) for p in seen] == [
+            (phase, doc, *page) for doc in (1, 2)
+            for phase, reported in (("redacting", pages), ("checking", pages * 2))
+            for page in [(None, None)] + reported]
+        assert all(p["running"] and p["document_count"] == 2 for p in seen)
         assert _progress() == IDLE
 
     def test_deidentify_reports_real_pages(self, tmp_path, monkeypatch):

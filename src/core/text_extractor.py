@@ -5,10 +5,13 @@ Extracts text from PDFs using native text layer and OCR fallback.
 
 import os
 import unicodedata
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 
 import fitz  # PyMuPDF
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 import pytesseract
 from PIL import Image
 import io
@@ -18,6 +21,104 @@ import io
 # pytesseract kills the process and raises RuntimeError when it is reached.
 # The redactor and its verifiers use the same limit.
 OCR_TIMEOUT_SECONDS = 120
+
+# Pictures handed to Tesseract but not yet used, in pixels. Keeps a document
+# of very large pictures from filling the memory: about eight A4 pages at
+# 300 DPI, or three at 600.
+OCR_MAX_WAITING_PIXELS = 100_000_000
+
+
+def ocr_workers() -> int:
+    """How many Tesseract processes may run side by side."""
+    return min(4, max(1, (os.cpu_count() or 1) // 2))
+
+
+def _one_thread_per_tesseract() -> None:
+    """
+    Give every Tesseract process OMP_THREAD_LIMIT=1.
+
+    A Tesseract built with OpenMP (the usual Windows one) starts several
+    threads of its own, and side by side they would fight over the cores.
+    pytesseract starts each process with os.environ and has no setting for
+    this, so the variable is added to the copy it passes on. os.environ itself
+    is left alone: LibreOffice and the language model must not see it.
+    """
+    module = pytesseract.pytesseract
+    real = module.subprocess_args
+    if getattr(real, 'one_thread', False):
+        return  # this file can be imported under two names
+
+    def subprocess_args(*args, **kwargs):
+        popen = real(*args, **kwargs)
+        popen['env'] = {**popen['env'], 'OMP_THREAD_LIMIT': '1'}
+        return popen
+
+    subprocess_args.one_thread = True
+    module.subprocess_args = subprocess_args
+
+
+_one_thread_per_tesseract()
+
+
+def render_page(page: fitz.Page, dpi: int) -> Image.Image:
+    """
+    The page as displayed, as an RGB picture. Raises when it cannot be drawn.
+
+    Copies the pixels straight across. Going through a PNG gives the same ones
+    and takes four times as long as drawing the page does.
+    """
+    pix = page.get_pixmap(dpi=dpi)
+    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+
+def ocr_in_order(jobs: Iterable[Tuple[object, Image.Image]],
+                 read: Callable[[Image.Image], object],
+                 workers: Optional[int] = None) -> Iterator[Tuple[object, Future]]:
+    """
+    Run read(image) for each (key, image) in `jobs`, several side by side, and
+    yield (key, future) in the order the jobs came.
+
+    `jobs` is a generator and runs on the calling thread, only a few pictures
+    ahead of the reader. That is where all PyMuPDF work belongs: it is not
+    thread-safe, so `read` must never touch a document or a page. `read` also
+    runs without the caller's context, so it must not ask case_rules anything.
+
+    Errors surface where they would have one page at a time: one from `read`
+    when its future is asked for, one from `jobs` after every earlier answer.
+
+    Use it inside contextlib.closing(). Leaving early drops the pictures not
+    yet started and waits for the few Tesseract is on, so nothing is still
+    running, or on disk, once the caller moves on.
+    """
+    workers = workers or ocr_workers()
+    ahead = 2 * workers if workers > 1 else 1
+    jobs = iter(jobs)
+    waiting: deque = deque()
+    more, job_error = True, None
+    pool = ThreadPoolExecutor(workers, thread_name_prefix='ocr')
+    try:
+        while True:
+            while more and (not waiting or (
+                    len(waiting) < ahead
+                    and sum(size for _, _, size in waiting) < OCR_MAX_WAITING_PIXELS)):
+                try:
+                    key, image = next(jobs)
+                except StopIteration:
+                    more = False
+                except Exception as e:
+                    more, job_error = False, e
+                else:
+                    waiting.append((key, pool.submit(read, image),
+                                    image.width * image.height))
+                    del image  # the pool's copy goes as soon as it is read
+            if not waiting:
+                if job_error is not None:
+                    raise job_error
+                return
+            key, answer, _ = waiting.popleft()
+            yield key, answer
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _normalise_text(text: str) -> str:
@@ -96,36 +197,80 @@ class TextExtractor:
             with fitz.open(str(pdf_path)) as doc:
                 result['total_pages'] = len(doc)
 
-                for page_num in range(len(doc)):
-                    page = doc[page_num]
-                    page_data = self._extract_page_text(page, page_num + 1)
-                    result['pages'][page_num + 1] = page_data
+                drafts: List[Dict] = []
+                read_pages: Dict[int, Tuple[str, float]] = {}
+                with closing(ocr_in_order(self._ocr_jobs(doc, drafts), self._ocr_image)) as answers:
+                    for (kind, number), answer in answers:
+                        try:
+                            text, confidence = answer.result()
+                        except Exception as e:
+                            # Exception type only: the message can quote the file path.
+                            print(f"OCR error on {kind} {number}: {type(e).__name__}")
+                            continue
+                        if kind == 'page':
+                            read_pages[number] = (text, confidence)
+                        else:
+                            self._image_ocr_cache[number] = text.strip()
+
+                for page_num, draft in enumerate(drafts, start=1):
+                    page_data = self._finish_page(draft, page_num, read_pages.get(page_num))
+                    result['pages'][page_num] = page_data
 
                     if page_data['method'] == 'ocr':
-                        result['ocr_pages'].append(page_num + 1)
+                        result['ocr_pages'].append(page_num)
                     if page_data['method'] == 'unread':
-                        result['unread_pages'].append(page_num + 1)
+                        result['unread_pages'].append(page_num)
                     elif page_data.get('image_unread'):
-                        result['unread_pages'].append(page_num + 1)
-                        result['unread_image_pages'].append(page_num + 1)
+                        result['unread_pages'].append(page_num)
+                        result['unread_image_pages'].append(page_num)
 
         except Exception as e:
             raise Exception(f"Error extracting text from PDF: {str(e)}")
 
         return result
 
-    def _extract_page_text(self, page: fitz.Page, page_num: int) -> Dict:
+    def _ocr_jobs(self, doc: fitz.Document, drafts: List[Dict]) -> Iterator[Tuple[Tuple, Image.Image]]:
         """
-        Extract text from a single page, using OCR if needed.
-        Also extracts values from PDF form widgets (AcroForm fields),
-        which are stored in a separate layer from the content stream.
+        Read what each page holds as text, adding one draft per page, and yield
+        every picture that needs OCR: (('page', page number), whole page) or
+        (('image', xref), a picture on a text page).
 
-        Args:
-            page: PyMuPDF page object
-            page_num: Page number (1-indexed)
+        A picture that cannot be made is not yielded. Its page or xref then
+        has no answer, which is what marks it unread.
+        """
+        for page_num in range(1, len(doc) + 1):
+            page = doc[page_num - 1]
+            draft = self._draft_page(page)
+            drafts.append(draft)
+            if draft['needs_ocr']:
+                try:
+                    image = render_page(page, 300)  # High DPI for better OCR
+                except Exception as e:
+                    print(f"OCR error on page {page_num}: {type(e).__name__}")
+                else:
+                    yield ('page', page_num), image
+                continue
+            for xref in draft['image_xrefs']:
+                if not self.tesseract_available or xref in self._image_ocr_cache:
+                    continue
+                # Unread until an answer arrives. Also keeps a picture used on
+                # every page from being read more than once.
+                self._image_ocr_cache[xref] = None
+                try:
+                    img_dict = doc.extract_image(xref)
+                    if not img_dict or not img_dict.get('image'):
+                        continue
+                    image = Image.open(io.BytesIO(img_dict['image'])).convert("RGB")
+                except Exception as e:
+                    print(f"OCR error on image {xref}: {type(e).__name__}")
+                else:
+                    yield ('image', xref), image
 
-        Returns:
-            Dictionary with page text and metadata
+    def _draft_page(self, page: fitz.Page) -> Dict:
+        """
+        What a page gives without OCR, including the values of PDF form
+        widgets (AcroForm fields), which are stored in a separate layer from
+        the content stream.
         """
         # Try native text extraction first
         text = _normalise_text(page.get_text())
@@ -137,13 +282,32 @@ class TextExtractor:
             text = text.rstrip() + "\n" + widget_text
 
         # Check if page has meaningful text
-        if len(text.strip()) > 50:  # Arbitrary threshold - adjust as needed
-            image_text, images_read = self._ocr_embedded_images(page)
+        native = len(text.strip()) > 50  # Arbitrary threshold - adjust as needed
+        draft = {'text': text, 'blocks': blocks, 'native': native,
+                 'needs_ocr': not native and self.tesseract_available,
+                 'image_xrefs': [], 'images_listed': True, 'unread': False}
+        if native:
+            try:
+                draft['image_xrefs'] = [i[0] for i in page.get_images(full=True)]
+            except Exception:
+                draft['images_listed'] = False
+        else:
+            # If it is not OCR'd, that matters only when the page has something
+            # a text layer cannot hold: a short title page was read in full, a
+            # scan was not.
+            draft['unread'] = self.tesseract_available or self._has_graphics(page)
+        return draft
+
+    def _finish_page(self, draft: Dict, page_num: int,
+                     ocr: Optional[Tuple[str, float]]) -> Dict:
+        """The result for one page. `ocr` is (text, confidence) if it was OCR'd."""
+        if draft['native']:
+            image_text, images_read = self._image_text(draft)
             return {
-                'text': text,
+                'text': draft['text'],
                 'method': 'native',
                 'confidence': 1.0,
-                'blocks': self._format_blocks(blocks, page_num),
+                'blocks': self._format_blocks(draft['blocks'], page_num),
                 # A screenshot pasted into a report carries names, phone
                 # numbers and emails the text layer never sees. Kept SEPARATE
                 # from 'text': detection reads both, but the de-identified
@@ -153,29 +317,21 @@ class TextExtractor:
                 'image_unread': not images_read,
             }
 
-        # Fallback to OCR
-        if self.tesseract_available:
-            try:
-                ocr_text, confidence = self._ocr_page(page)
-            except Exception as e:
-                # Exception type only: the message can quote the file path.
-                print(f"OCR error on page {page_num}: {type(e).__name__}")
-            else:
-                return {
-                    'text': ocr_text,
-                    'method': 'ocr',
-                    'confidence': confidence,
-                    'blocks': self._format_ocr_blocks(ocr_text, page_num)
-                }
+        if ocr is not None:
+            ocr_text, confidence = ocr
+            return {
+                'text': ocr_text,
+                'method': 'ocr',
+                'confidence': confidence,
+                'blocks': self._format_ocr_blocks(ocr_text, page_num)
+            }
 
-        # Not OCR'd. That matters only when the page has something a text layer
-        # cannot hold: a short title page was read in full, a scan was not.
-        unread = self.tesseract_available or self._has_graphics(page)
+        unread = draft['unread']
         return {
-            'text': text,
+            'text': draft['text'],
             'method': 'unread' if unread else 'native',
             'confidence': 0.0 if unread else 0.5,  # Low confidence
-            'blocks': self._format_blocks(blocks, page_num)
+            'blocks': self._format_blocks(draft['blocks'], page_num)
         }
 
     @staticmethod
@@ -207,9 +363,9 @@ class TextExtractor:
             pass  # Page has no widgets or widget API unavailable
         return "\n".join(values)
 
-    def _ocr_embedded_images(self, page: fitz.Page) -> Tuple[str, bool]:
+    def _image_text(self, draft: Dict) -> Tuple[str, bool]:
         """
-        OCR every image embedded in a text-layer page, newline-joined.
+        The OCR of every image embedded in a text-layer page, newline-joined.
         Returns (text, whether every image could be read).
 
         Same source pixels the redactor's Stage 2 (_redact_embedded_images)
@@ -218,56 +374,15 @@ class TextExtractor:
         cannot be decoded, and OCR failures, contribute no text and make the
         second value False — the page's own text is unaffected.
         """
-        try:
-            images = page.get_images(full=True)
-        except Exception:
-            return "", False
-        if not images:
-            return "", True
-        if not self.tesseract_available:
-            return "", False
-        doc = page.parent
-        found = []
-        all_read = True
-        for img_info in images:
-            xref = img_info[0]
-            if xref not in self._image_ocr_cache:
-                text = None
-                try:
-                    img_dict = doc.extract_image(xref)
-                    if img_dict and img_dict.get('image'):
-                        pil_img = Image.open(io.BytesIO(img_dict['image'])).convert("RGB")
-                        text, _ = self._ocr_image(pil_img)
-                except Exception as e:
-                    print(f"OCR error on image {xref}: {type(e).__name__}")
-                self._image_ocr_cache[xref] = None if text is None else text.strip()
-            if self._image_ocr_cache[xref] is None:
-                all_read = False
-            elif self._image_ocr_cache[xref]:
-                found.append(self._image_ocr_cache[xref])
-        return "\n".join(found), all_read
-
-    def _ocr_page(self, page: fitz.Page) -> Tuple[str, float]:
-        """
-        Perform OCR on a page
-
-        Args:
-            page: PyMuPDF page object
-
-        Returns:
-            Tuple of (text, confidence)
-
-        Raises when the page could not be read. The caller records that:
-        returning "" here made an unread page look like an empty one.
-        """
-        pix = page.get_pixmap(dpi=300)  # High DPI for better OCR
-        img = Image.open(io.BytesIO(pix.tobytes()))
-        return self._ocr_image(img)
+        read = [self._image_ocr_cache.get(xref) for xref in draft['image_xrefs']]
+        return ("\n".join(text for text in read if text),
+                draft['images_listed'] and None not in read)
 
     def _ocr_image(self, img: Image.Image) -> Tuple[str, float]:
         """
         OCR a PIL image, preserving line structure. Returns (text, confidence).
-        Raises when Tesseract fails or times out.
+        Raises when Tesseract fails or times out: returning "" made an unread
+        page look like an empty one. Runs on a worker thread (ocr_in_order).
         """
         ocr_data = pytesseract.image_to_data(
             img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
