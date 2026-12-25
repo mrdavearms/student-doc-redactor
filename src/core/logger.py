@@ -198,7 +198,10 @@ class RedactionLogger:
             with os.fdopen(fd, 'wb') as f:
                 f.write(data)
             if mode is not None:
-                os.chmod(partial, mode)
+                try:
+                    os.chmod(partial, mode)
+                except OSError:
+                    pass   # some network shares refuse it; the log matters more
             os.replace(partial, path)
         except BaseException:
             try:
