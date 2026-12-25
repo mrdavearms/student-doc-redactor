@@ -6,16 +6,16 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 - F1 Plan saved, restore point `backup/pre-excellence`, branch `excellence/integration`: DONE
 - F2 Before screenshots (`screenshots/before/`): DONE
-- F3 Speed baseline (`scripts/bench.py`): TODO
-- F4 Screen-testing kit (jsdom, Testing Library, axe): TODO
-- F5 Test workflow on Mac and Windows (`.github/workflows/ci.yml`): TODO
+- F3 Speed baseline (`scripts/bench.py`): moved to Stream J (see DECISIONS)
+- F4 Screen-testing kit (jsdom, Testing Library, axe): DONE 1be51f6
+- F5 Test workflow on Mac and Windows (`.github/workflows/ci.yml`): DONE 1be51f6, first run 51757045719
 
 ## Wave 1
 
-- A Truthful engine: TODO
-- B Silent and safe shell: TODO
-- C Design system: TODO
-- D Release and tidy: TODO
+- A Truthful engine: DOING
+- B Silent and safe shell: DOING
+- C Design system: DOING
+- D Release and tidy: DOING
 
 ## Wave 2
 
