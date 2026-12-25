@@ -432,6 +432,25 @@ describe('buildSwapScript', () => {
   });
 });
 
+describe('buildSwapScript — one step, one script', () => {
+  const script = buildSwapScript();
+  it('tries the one-step exchange before the two moves', () => {
+    const exchange = script.indexOf('if exchange; then');
+    expect(exchange).toBeGreaterThan(-1);
+    expect(exchange).toBeLessThan(script.indexOf('/bin/mv -- "$TARGET" "$BACKUP"'));
+  });
+  it('takes the lock before it looks at anything else', () => {
+    const lock = script.indexOf('/bin/mkdir "$LOCK"');
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(script.indexOf('kill -0 "$PID"'));
+  });
+  it('holds the helper in single quotes, so it must contain none', () => {
+    const helper = /-l JavaScript -e '([^\n]*)' "\$STAGED"/.exec(script)?.[1];
+    expect(helper).toContain('renamex_np');
+    expect(helper).not.toContain("'");
+  });
+});
+
 describe('shouldInstallOnQuit', () => {
   const ready = {
     platform: 'darwin',
@@ -461,6 +480,34 @@ describe('shouldInstallOnQuit', () => {
   it('does not retry by itself in a session that began with a failed install', () => {
     expect(shouldInstallOnQuit({ ...ready, previousSwapFailed: true })).toBe(false);
   });
+});
+
+describe.skipIf(process.platform !== 'darwin')('swap scripts running together', () => {
+  it('never lose the app', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-race-'));
+    try {
+      const file = join(dir, 'swap.sh');
+      writeFileSync(file, buildSwapScript());
+      const results = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+        const target = join(dir, `${i}`, 'Redaction Tool.app');
+        const p = stagingPaths(target);
+        mkdirSync(target, { recursive: true });
+        writeFileSync(join(target, 'v'), 'OLD');
+        mkdirSync(p.stagedApp, { recursive: true });
+        writeFileSync(join(p.stagedApp, 'v'), 'NEW');
+        const app = spawn('/bin/sleep', ['0.3']);
+        const swap = () => new Promise((r) => spawn('/bin/bash', [
+          file, String(app.pid), target, p.stagedApp, p.backupPath, p.stagingDir,
+          join(dir, 'log'), join(dir, `marker${i}`), 'no-relaunch',
+        ]).on('exit', r));
+        await Promise.all([swap(), swap(), swap()]);
+        return existsSync(join(target, 'v')) ? readFileSync(join(target, 'v'), 'utf8') : 'NO APP';
+      }));
+      expect(results).toEqual(Array(8).fill('NEW'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 });
 
 describe('buildSwapScript — installing on quit', () => {

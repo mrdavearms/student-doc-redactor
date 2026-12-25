@@ -23,9 +23,9 @@ directory and clean up after themselves; nothing in `/Applications` is touched.
 
 | Script | Covers |
 |---|---|
-| `swap-script.sh` | The bundle swap: happy path, waiting for the old process, rollback when the staged app is missing, and **rollback failure — where the backup must survive** |
-| `installer.mjs` | Mounting a disk image, `ditto` preserving framework symlinks, reading bundle id/version, a real download with SHA-512, and **refusing to write through a planted symlink** |
-| `persistence.mjs` | Re-adopting an update staged before a relaunch, and rejecting stale, mismatched, corrupt or vanished markers |
+| `swap-script.sh` | The bundle swap: happy path, waiting for the old process, rollback when the staged app is missing, and **rollback failure — where the backup must survive**. Also: the one-step exchange never leaves the app missing, the two-move fallback, a kill between those moves, two scripts at once, another copy running from the app, and an app that cannot be replaced |
+| `installer.mjs` | Mounting a disk image, `ditto` preserving framework symlinks, reading bundle id/version, a real download with SHA-512, **refusing to write through a planted symlink**, and refusing a staged copy that is not newer, not whole or not the one that was signed |
+| `persistence.mjs` | Re-adopting an update staged before a relaunch, and rejecting stale, mismatched, corrupt or vanished markers. Clearing the lock of a dead script, and putting back an app lost to an interrupted install |
 
 ## When to run them
 

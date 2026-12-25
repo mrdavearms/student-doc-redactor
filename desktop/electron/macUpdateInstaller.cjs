@@ -26,7 +26,9 @@ const {
   stagedUpdateIsUsable,
   stagingIsTrusted,
   stagingPaths,
+  isRunnableFile,
   judgeBundle,
+  SWAP_LOCK_NAME,
   STAGED_APP_NAME,
 } = require('./macUpdate.cjs');
 
@@ -306,6 +308,69 @@ async function writeSwapScript(scriptPath, text) {
   await fsp.writeFile(scriptPath, text, { mode: 0o755, flag: 'wx' });
 }
 
+// A swap script waits a minute for the app, and a little longer for others.
+const SWAP_LOCK_MAX_MS = 10 * 60 * 1000;
+
+/**
+ * Clear the lock of a swap script that was killed (a power cut, say), so the
+ * next install is not refused for ever. Called just before starting a script,
+ * when no other can be starting: launches are one at a time (macSwap.cjs) and
+ * so is the app itself. Removes only the lock folder.
+ * @returns {Promise<boolean>} false when a script really is still at work
+ */
+async function clearStaleSwapLock(stagingDir, now = Date.now()) {
+  const lock = path.join(stagingDir, SWAP_LOCK_NAME);
+  let made;
+  try {
+    made = (await fsp.lstat(lock)).mtimeMs;
+  } catch {
+    return true; // no lock
+  }
+  if (now - made < SWAP_LOCK_MAX_MS) {
+    const pid = Number(await fsp.readFile(path.join(lock, 'pid'), 'utf8').catch(() => ''));
+    // No number yet: the script may have made the folder this very moment.
+    if (!pid && now - made < 10000) return false;
+    try {
+      if (pid) {
+        process.kill(pid, 0);
+        return false;
+      }
+    } catch {
+      // Not running.
+    }
+  }
+  await fsp.rm(lock, { recursive: true, force: true });
+  return true;
+}
+
+/**
+ * Put back an app that an interrupted install left in the staging folder: the
+ * fallback in the swap script moves the old app out before the new one in, and
+ * a power cut between the two leaves nothing at the installed path. A missing
+ * app cannot start itself, so this runs whenever ANY copy starts, for example
+ * the one on the disk image. `appPath` is where the update was being installed.
+ * @returns {Promise<'nothing' | 'restored' | 'failed'>} 'failed' means the only
+ *   copy is still in the staging folder, which must then not be cleared.
+ */
+async function recoverMissingApp(appPath, expectedBundleId) {
+  const { stagingDir, backupPath } = stagingPaths(appPath);
+  const statOf = (p) => fsp.lstat(p).catch(() => null);
+  if (await statOf(appPath)) return 'nothing';
+  const backup = await statOf(backupPath);
+  if (!backup) return 'nothing';
+  try {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+    if (!stagingIsTrusted([await statOf(stagingDir)], uid) || !backup.isDirectory()) return 'failed';
+    if ((await readBundleId(backupPath)) !== expectedBundleId) return 'failed';
+    if (!isRunnableFile(await statExecutable(backupPath))) return 'failed';
+    await fsp.rename(backupPath, appPath);
+    return 'restored';
+  } catch {
+    // A swap script may have finished the job while we were looking.
+    return (await statOf(appPath)) ? 'nothing' : 'failed';
+  }
+}
+
 /**
  * Delete a staging folder. It holds a full copy of the app — around a gigabyte
  * — so this runs whenever the staged content is not reusable.
@@ -414,6 +479,8 @@ module.exports = {
   readBundleVersion,
   readBundleId,
   bundleReaders,
+  clearStaleSwapLock,
+  recoverMissingApp,
   verifySignature,
   UPDATE_REJECTED,
 };
