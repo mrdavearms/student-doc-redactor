@@ -26,20 +26,20 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 - A2 Fixes from the independent review of A: DONE, merged (findings 1, 2, 3, 4, 6, 8 fixed with failing-first tests; new `src/core/form_fields.py`). Limits: a field holding 'Surname, First' stays if only the full name is ticked; dropped field pictures rely on the PDF reader redrawing (checked in MuPDF only). TODO engine: de-identify does not report `stale_output_exists`
 
-- B2 Fixes from the independent review of B: DOING. Findings: quit could install an older or gutted staged app; a failing install repeats and re-downloads; two swap scripts at once can destroy the app; kill between the two renames leaves no app; exit hang discards the update; swap ignores other running copies; spellcheck switched off after window creation; dev copy can sweep a live temp folder; no tests on main.cjs wiring. Reviewer scripts: scratchpad `review-b/`
+- B2 Update and shutdown fixes: DONE, merged (all 9 review findings fixed; exit hang under heavy load NOT explained; after a force-kill the engine can be left running and block the next launch: not fixed). On the merge of G+B2: desktop 703 passed, lint 0 errors, build ok, verify:mac-updater passed. Still to test: real packaged build in /Applications, Windows quit/update, real drag and drop
 
 - E2 Engine follow-ups: DOING (de-identify stale-output fields; earlier run's output unflagged in folder mode; 409 on routes that disturb a run; 'Surname, First' form fields; Tesseract version timeout; verify_e2e extensions)
 
 ## Wave 3
 
-- G Review screen: DOING
+- G Review screen: DONE, merged 50007b0. Not driven inside the real Electron shell by the stream (ports busy); do in the finish pass. Engine issues it found: (1) 'Li' and 'LI' both selected: redact_pdf and deidentify_text dedupe by lowercase and act on the first only; (2) 'Mr Vo' not detected; (3) notes.docx conversion failed twice then worked. Open: 2,000-row test is load-sensitive; FinalConfirmation shows raw category 'Manual'; lib/reviewNavigation.ts unused
 - H Finish screens: DONE, merged 192f9db (on the merge: desktop 544 passed, lint 0 errors, build ok). Not checked in the real app: single-file Save As, Open folder and delete buttons, a real set-aside file, the shell acting on the run flag. Polish: the verdict line and the first 'Before you share' item repeat each other. Engine follow-ups given to E2
 
 ## Wave 4
 
 - I Names back from AI: TODO (starts after G merges, because it needs the store and App routes)
 - J Speed: DOING (includes `scripts/bench.py` and per-page progress callback)
-- K Australian identifiers: DOING
+- K Australian identifiers: DONE, merged 4b68b65 + label line (on the merge: pytest passed, verify_e2e passed, --leak exit 1). CI on 4a3fb67: Windows, macOS and desktop all green
 
 ## Finish
 
