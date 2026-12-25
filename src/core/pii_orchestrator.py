@@ -38,6 +38,22 @@ def _get_shared_nlp_engine():
         return _NLP_ENGINE
 
 
+def _keep_tldextract_offline() -> None:
+    """
+    Make tldextract use only the suffix list that ships inside its package.
+
+    Presidio's email recogniser calls `tldextract.extract()`, which goes
+    through one module-level extractor. The default one downloads the list from
+    publicsuffix.org when its cache is empty and writes the cache under
+    ~/.cache. No URLs and no cache folder leaves the bundled snapshot as the
+    only source. Pinned by tests/test_no_network.py.
+    """
+    from importlib import import_module
+    module = import_module("tldextract.tldextract")
+    if module.TLD_EXTRACTOR.suffix_list_urls:
+        module.TLD_EXTRACTOR = module.TLDExtract(cache_dir=None, suffix_list_urls=())
+
+
 def _line_number_at(newline_offsets: List[int], pos: int) -> int:
     """
     1-indexed line number for character offset `pos`, given the sorted list
@@ -160,6 +176,8 @@ class PIIOrchestrator:
         """Initialise Presidio analyzer with spaCy NER and custom AU recognizers."""
         try:
             from presidio_analyzer import AnalyzerEngine
+
+            _keep_tldextract_offline()
 
             from presidio_recognizers import (
                 AustralianPhoneRecognizer,
