@@ -26,6 +26,8 @@ from case_rules import EXACT_MAX_LEN
 from common_words import COMMON_WORDS
 from document_text import is_unseen, without_unseen
 from pii_detector import MIN_NAME_LENGTH, _normalise_text, generate_name_variations
+from pii_orchestrator import _NAME_TITLES
+from role_labels import is_job_title
 
 _APOSTROPHES = "['\u2018\u2019]"
 
@@ -58,35 +60,61 @@ def strip_names_from_filename(
     return strip_pii_from_filename(stem, names)
 
 
-def holds_name(stem: str, names: Iterable[str], entries: Iterable[str] = ()) -> bool:
+# Two-letter words of file names. Any other two letters that spell a person's
+# name are taken for it in any case ("li report"); for these, see rule 7.
+_SHORT_WORDS = frozenset(
+    "ad ah am an as at be by de do dr eg go ha he hi id ie if in is it la le ma me mr ms my "
+    "no of oh ok on or pa pe re so st to tv up us vs we".split())
+
+
+def holds_name(stem: str, people: Iterable[str] = (), entries: Iterable[str] = ()) -> bool:
     """
     Whether a stem may still name somebody, after stripping. The caller then
-    does not use it at all, so in doubt this says yes: it is stricter than the
-    stripping, ignoring case even for two letters, and four or more letters
-    count inside a longer word ("hannahnotes").
+    does not use it at all, so in doubt this says yes. It is stricter than the
+    stripping: any one word of a name counts, in any case, also run together
+    with other words ("billyreport").
+
+    An everyday word that merely contains a name ("annual", for Ann) does not
+    count, or hardly any file could keep its name. Nor does a title or a role.
 
     Args:
-        names: looked for whole.
-        entries: text added by hand; any one word of it counts.
+        people: names entered or found.
+        entries: text added by hand. Any word of it counts, two-letter ones and
+            titles too.
     """
-    looked_for = {s for name in names for s in _spellings(name)}
+    looked_for = {w for name in people for w in _every_word(name)
+                  if w.lower() not in _SHORT_WORDS and w.lower().strip('.') not in _NAME_TITLES
+                  and not is_job_title(w)}
     looked_for |= {w for entry in entries for w in _every_word(entry)}
+    looked_for = {re.sub(r"[\W_]+", "", _fold(w).lower()) for w in looked_for}
+    return any(_word_holds(word, name) for word in _stem_words(stem)
+               for name in looked_for if len(name) >= MIN_NAME_LENGTH)
+
+
+def _stem_words(stem: str) -> set:
+    """Its words in lowercase, as written and split where a capital starts one."""
     text = unicodedata.normalize('NFC', stem).replace('_', ' ')
-    readings = [_without_hidden(text)[0],
-                "".join(' ' if is_unseen(c) else c for c in text)]
-    for reading in map(_fold, readings):
-        # As written, and split where a capital or a digit starts a word.
-        words = set(re.findall(r"[^\W\d_]+", reading.lower()))
-        words |= {w.lower() for w in re.findall(
-            r"[^\W\d_a-z]?[a-z]+|[^\W\d_a-z]+(?![a-z])", reading)}
-        letters = re.sub(r"[\W_]+", "", reading.lower())
-        for name in looked_for:
-            plain = re.sub(r"[\W_]+", "", _fold(name).lower())
-            if len(plain) >= MIN_NAME_LENGTH and (
-                    plain in words or len(plain) >= 4 and plain in letters
-                    or _cut_name(text, name) != text):
-                return True
-    return False
+    words = set()
+    for reading in (_without_hidden(text)[0],
+                    "".join(' ' if is_unseen(c) else c for c in text)):
+        reading = _fold(reading)
+        for written in (reading, reading.replace("'", ""), reading.replace("-", "")):
+            words |= {w.lower() for w in re.findall(r"[^\W\d_]+", written)}
+            words |= {w.lower() for w in re.findall(
+                r"[^\W\d_a-z]?[a-z]+|[^\W\d_a-z]+(?![a-z])", written)}
+    return words
+
+
+def _word_holds(word: str, name: str) -> bool:
+    if word in (name, name + "s"):
+        return word == name or not _is_ordinary(word)
+    if len(name) <= EXACT_MAX_LEN or name not in word or _is_ordinary(word):
+        return False
+    if not _is_ordinary(name):
+        return True
+    # An everyday word as a name counts beside another one ("willreport").
+    return (word.startswith(name) and _is_ordinary(word[len(name):])
+            or word.endswith(name) and _is_ordinary(word[:-len(name)]))
 
 
 def _every_word(entry: str) -> List[str]:

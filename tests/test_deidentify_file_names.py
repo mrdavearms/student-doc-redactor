@@ -300,3 +300,35 @@ def test_a_two_letter_name_inside_a_longer_word_does_not_count(tmp_path):
     doc = pdf(tmp_path / "Literacy plan.pdf", ["Zorro Quill came."])
     results = run(tmp_path, {doc: [person("li", "Manual", source="manual")]})
     assert results.document_results[0].output_path.name == "Literacy plan_deidentified.txt"
+
+
+@pytest.mark.parametrize("name, who, neutral", [
+    ("billyreport.pdf", {"student": "Billy Bob"}, True),
+    ("hannahnotes.pdf", {}, True),
+    ("whitlocknotes.pdf", {}, True),
+    ("jennyreport.pdf", {"parent_names": ["Jenny Marsh"]}, True),
+    ("tillycard.pdf", {"family_names": ["Tilly Marsh"]}, True),
+    ("quillfeatherreview.pdf", {"organisation_names": ["Quillfeather Clinic"]}, True),
+    ("li2report.pdf", {"student": "Mei Li"}, True),
+    # A name that is an everyday word counts when the rest is one too.
+    ("willreport.pdf", {"student": "Will Young"}, True),
+    ("youngreport.pdf", {"student": "Will Young"}, True),
+    # Everyday words that only contain a name, and titles, do not count.
+    ("willing younger readers.pdf", {"student": "Will Young"}, False),
+    ("annual planning.pdf", {"student": "Ann Quill"}, False),
+    ("dr visit notes.pdf", {"parent_names": ["Dr Jenny Marsh"]}, False),
+    ("to do list.pdf", {"student": "Jenny Do"}, False)])
+def test_a_name_run_together_with_other_words(tmp_path, name, who, neutral):
+    doc = pdf(tmp_path / name, ["Hannah Whitlock was there."])
+    results = run(tmp_path, {doc: [person("Hannah Whitlock")]}, **who)
+    output = results.document_results[0].output_path.name
+    assert output == (f"{'Student document' if neutral else name[:-4]}_deidentified.txt")
+    if neutral:
+        assert name[:-4] not in results.log_content
+
+
+@pytest.mark.parametrize("name, role", [("teacher notes.pdf", "Teacher"), ("principal.pdf", "Principal")])
+def test_a_job_title_found_as_a_person_stays_in_a_file_name(tmp_path, name, role):
+    doc = pdf(tmp_path / name, [f"{role} was there."])
+    results = run(tmp_path, {doc: [person(role)]})
+    assert results.document_results[0].output_path.name == f"{name[:-4]}_deidentified.txt"

@@ -399,7 +399,7 @@ class DeidentificationService:
             m.text for matches in selected_by_doc.values() for m in matches
             if is_person_category(getattr(m, 'category', ''))
             and pmap.should_replace(m.text, m.category) and not is_job_title(m.text)
-        ] + [p.full_name for p in pmap.people()]
+        ] + [p.full_name for p in pmap.people() if not is_job_title(p.full_name)]
         # Added by hand, so nothing says whether it is a name: all of it goes.
         by_hand = [m.text for matches in selected_by_doc.values() for m in matches
                    if getattr(m, 'source', '') == 'manual' or m.category == 'Manual']
@@ -408,12 +408,11 @@ class DeidentificationService:
             request.detected_pii.get(doc, {}).get('text_data', {}))}
         # Then the check on that: a name still standing in one after all this
         # is not trusted. Any word added by hand counts, however ordinary.
-        must_go = [
-            m.text for matches in selected_by_doc.values() for m in matches
-            if is_person_category(getattr(m, 'category', ''))
-            and pmap.should_replace(m.text, m.category)]
+        people = [
+            request.student_name, *request.parent_names, *request.family_names,
+            *request.organisation_names, *found_names]
         unverified |= {doc for doc in request.documents if holds_name(
-            self._safe_stem(doc, request, found_names, by_hand), must_go, by_hand)}
+            self._safe_stem(doc, request, found_names, by_hand), people, by_hand)}
         stems = {
             # Nobody knows who is in a document that was not fully read, so its
             # name may hold anybody's.
