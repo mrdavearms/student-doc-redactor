@@ -1,17 +1,36 @@
-import { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Download, RefreshCw, CheckCircle, ArrowRight, FileText } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, Check, Download, RefreshCw, TriangleAlert } from 'lucide-react';
 import { useStore } from '../store';
 import { api } from '../api';
 import { friendlyError } from '../lib/errorMessage';
+import { dependencyRows } from '../lib/firstDependencies';
+import { Alert, Button, Card, PageHeader, Progress } from '../components/ui';
 import type { DependencyStatus } from '../types';
 
 export default function Setup() {
   const navigateTo = useStore((s) => s.navigateTo);
   const [checking, setChecking] = useState(false);
   const [deps, setDeps] = useState<DependencyStatus | null>(null);
-  const [allReady, setAllReady] = useState(false);
+  const [asked, setAsked] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
+
+  // Show what is really there as soon as the screen opens. This only reports:
+  // moving on by itself is left to "Check again".
+  useEffect(() => {
+    let live = true;
+    api.checkDependencies()
+      .then((result) => { if (live) setDeps((d) => d ?? result); })
+      .catch((e) => { if (live) setCheckError(friendlyError(e)); });
+    return () => { live = false; };
+  }, []);
+
+  // Cleared on unmount, so pressing "Get started" first can't be undone later.
+  useEffect(() => {
+    if (!autoAdvance) return;
+    const timer = setTimeout(() => navigateTo('mode_selection'), 2000);
+    return () => clearTimeout(timer);
+  }, [autoAdvance, navigateTo]);
 
   const handleCheckAgain = async () => {
     setChecking(true);
@@ -19,9 +38,10 @@ export default function Setup() {
     try {
       const result = await api.checkDependencies();
       setDeps(result);
-      if (result.libreoffice_ok && result.ner_ok !== false) {
-        setAllReady(true);
-        setTimeout(() => navigateTo('mode_selection'), 2000);
+      setAsked(true);
+      // With scans unreadable, stay put so the warning can be read.
+      if (result.libreoffice_ok && result.ner_ok !== false && result.tesseract_ok) {
+        setAutoAdvance(true);
       }
     } catch (e) {
       setCheckError(friendlyError(e));
@@ -34,132 +54,89 @@ export default function Setup() {
     window.electronAPI?.openExternal('https://www.libreoffice.org/download/download-libreoffice/');
   };
 
-  if (allReady) {
-    return (
-      <motion.div
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col items-center justify-center min-h-[400px] space-y-6"
-      >
-        <div className="w-16 h-16 rounded-full bg-emerald-100 flex items-center justify-center">
-          <CheckCircle size={32} className="text-emerald-600" />
-        </div>
-        <div className="text-center">
-          <h2 className="text-2xl font-bold text-slate-800">You're All Set</h2>
-          <p className="text-sm text-slate-500 mt-1">Everything is ready to go.</p>
-        </div>
-        <div className="space-y-2 text-sm">
-          <div className="flex items-center gap-2 text-emerald-700">
-            <CheckCircle size={16} /> LibreOffice — Installed
-          </div>
-          <div className="flex items-center gap-2 text-emerald-700">
-            <CheckCircle size={16} /> Tesseract OCR — Built-in
-          </div>
-        </div>
-        <button
-          onClick={() => navigateTo('mode_selection')}
-          className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium
-                     bg-primary-600 text-white hover:bg-primary-700 shadow-sm hover:shadow transition-all btn-press"
-        >
-          Get Started <ArrowRight size={16} />
-        </button>
-      </motion.div>
-    );
-  }
+  const rows = deps ? dependencyRows(deps) : [];
+  const allReady = deps !== null && rows.every((r) => r.ready);
+  const canContinue = deps !== null && deps.libreoffice_ok && deps.ner_ok !== false;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">Almost Ready</h2>
-        <p className="text-sm text-slate-500 mt-1">One quick setup step before you start.</p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title={allReady ? "You're all set" : 'Almost ready'}
+        lead={allReady ? 'Everything the app needs is here.' : 'Here is what is ready and what is missing.'}
+      />
 
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="bg-amber-50 border border-amber-200 rounded-xl p-6 space-y-4"
-      >
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
-            <FileText size={20} className="text-amber-600" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-amber-900">Install LibreOffice</h3>
-            <p className="text-sm text-amber-800 mt-1 leading-relaxed">
-              LibreOffice is a free app that lets this tool read Word documents
-              (.doc and .docx files). It takes a couple of minutes to install.
-            </p>
-          </div>
-        </div>
-
-        <button
-          onClick={handleDownload}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium
-                     bg-amber-600 text-white hover:bg-amber-700 shadow-sm hover:shadow transition-all btn-press"
-        >
-          <Download size={16} /> Download LibreOffice
-        </button>
-
-        <p className="text-xs text-amber-700">
-          After installing, click <span className="font-medium">Check Again</span> below — no need to restart this app.
-        </p>
-      </motion.section>
-
-      {/* Status after checking */}
-      <AnimatePresence>
-        {deps && !deps.libreoffice_ok && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700"
-          >
-            LibreOffice was not detected. Make sure the installation is complete, then try again.
-          </motion.div>
+      <Card as="section" aria-labelledby="ready-heading">
+        <h2 id="ready-heading" className="mb-3 text-base font-semibold text-ink">On this computer</h2>
+        {deps ? (
+          <ul className="space-y-3">
+            {rows.map((row) => (
+              <li key={row.id} className="flex gap-3 text-sm">
+                {row.ready
+                  ? <Check size={20} aria-hidden="true" className="mt-0.5 shrink-0 text-accent" />
+                  : <TriangleAlert size={20} aria-hidden="true" className="mt-0.5 shrink-0 text-warning" />}
+                <div>
+                  <p className="font-semibold text-ink">
+                    {row.label}: {row.ready ? 'ready' : 'missing'}
+                  </p>
+                  <p className="text-muted">{row.detail}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : checkError ? (
+          <p className="text-sm text-muted">The check did not finish, so nothing is confirmed.</p>
+        ) : (
+          <Progress label="Checking what is installed…" />
         )}
-        {deps && deps.ner_ok === false && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700"
-          >
-            Name detection engine failed to load. The app cannot redact safely without it.
-            {deps.ner_message && <span className="block mt-1 text-xs text-red-500">{deps.ner_message}</span>}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      </Card>
 
-      {checkError && (
-        <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">
-          {checkError}
-        </div>
+      {(deps ? !deps.libreoffice_ok : true) && (
+        <Card as="section" aria-labelledby="install-heading" className="space-y-3">
+          <h2 id="install-heading" className="text-base font-semibold text-ink">Install LibreOffice</h2>
+          <p className="text-sm text-muted">
+            LibreOffice is a free program this app uses to open Word documents
+            (.doc and .docx). It takes a couple of minutes to install. You only
+            need it for Word documents.
+          </p>
+          <Button variant="secondary" onClick={handleDownload}>
+            <Download size={16} aria-hidden="true" /> Download LibreOffice
+          </Button>
+          <p className="text-sm text-muted">
+            After installing, press Check again. There is no need to restart this app.
+          </p>
+        </Card>
       )}
 
-      {/* Actions */}
-      <div className="flex items-center justify-between pt-2">
-        <button
-          onClick={() => navigateTo('mode_selection')}
-          className="text-sm text-slate-400 hover:text-slate-600 transition-colors"
-        >
-          Skip for now — I only have PDFs
-        </button>
+      {asked && deps && !deps.libreoffice_ok && (
+        <Alert tone="warning">
+          LibreOffice was not found. Make sure the installation has finished, then check again.
+        </Alert>
+      )}
+      {deps && deps.ner_ok === false && (
+        <Alert tone="danger" title="The name finder did not load">
+          The app cannot redact safely without it.
+          {deps.ner_message && <span className="mt-1 block font-mono text-xs">{deps.ner_message}</span>}
+        </Alert>
+      )}
+      {checkError && <Alert tone="danger">{checkError}</Alert>}
 
-        <button
-          onClick={handleCheckAgain}
-          disabled={checking}
-          className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium
-                     bg-primary-600 text-white hover:bg-primary-700 disabled:bg-slate-300
-                     disabled:cursor-not-allowed shadow-sm hover:shadow transition-all btn-press"
-        >
-          <RefreshCw size={16} className={checking ? 'animate-spin' : ''} />
-          {checking ? 'Checking...' : 'Check Again'}
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {canContinue && allReady ? (
+          <Button onClick={() => navigateTo('mode_selection')}>
+            Get started <ArrowRight size={16} aria-hidden="true" />
+          </Button>
+        ) : (
+          <>
+            <Button variant="quiet" onClick={() => navigateTo('mode_selection')}>
+              {canContinue ? 'Continue without it' : 'Skip for now — I only have PDFs'}
+            </Button>
+            <Button loading={checking} onClick={handleCheckAgain}>
+              {!checking && <RefreshCw size={16} aria-hidden="true" />}
+              {checking ? 'Checking…' : 'Check again'}
+            </Button>
+          </>
+        )}
       </div>
-
-      <p className="text-xs text-slate-400 text-center">
-        LibreOffice is only needed for Word documents. If you only work with PDFs, you can skip this step.
-      </p>
     </div>
   );
 }

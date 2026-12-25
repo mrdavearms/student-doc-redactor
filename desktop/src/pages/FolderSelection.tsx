@@ -1,9 +1,9 @@
 import { useState, useCallback } from 'react';
-import { motion } from 'framer-motion';
-import { FolderOpen, FileText, ClipboardPaste, User, Users, Building, ArrowLeft, ArrowRight, Search } from 'lucide-react';
+import { FolderOpen, FileText, ClipboardPaste, ArrowLeft, ArrowRight, Check, Upload } from 'lucide-react';
 import { useStore } from '../store';
 import { api, BackendUnreachableError } from '../api';
-import HelpTip from '../components/HelpTip';
+import { Alert, Button, Card, Checkbox, Field, PageHeader, TextArea, TextInput, cn } from '../components/ui';
+import { useFileDrop, type DropResult } from '../lib/firstFileDrop';
 
 // Mirrors PASTE_MAX_CHARS in backend/main.py. Cost depends heavily on how
 // many names appear, not just length — see that constant's comment for
@@ -25,6 +25,7 @@ export default function FolderSelection() {
 
   const [validating, setValidating] = useState(false);
   const [fileProblem, setFileProblem] = useState<string | null>(null);
+  const [dropProblem, setDropProblem] = useState<string | null>(null);
 
   const validateFolder = useCallback(async (path: string) => {
     setFolderPath(path);
@@ -104,40 +105,77 @@ export default function FolderSelection() {
     setInputMode(mode);
   }, [inputMode, setInputMode]);
 
+  const handleDrop = (result: DropResult) => {
+    setDropProblem(null);
+    if (result.kind === 'several') {
+      setDropProblem('Drop one folder or one document at a time.');
+    } else if (result.kind === 'unreadable') {
+      setDropProblem('That item could not be read. Use the Choose button instead.');
+    } else if (inputMode === 'paste' && pastedText.trim()) {
+      // Switching away from paste throws the typed text away.
+      setDropProblem('Your pasted text is still here. To use a file instead, pick One document or A whole folder first.');
+    } else if ('path' in result) {
+      chooseDocuments(result.kind);
+      if (result.kind === 'folder') validateFolder(result.path);
+      else validateFile(result.path);
+    }
+  };
+  const drop = useFileDrop(handleDrop);
+
   const isFileMode = inputMode === 'file';
   const isPasteMode = inputMode === 'paste';
+  const tooLong = pastedText.length > PASTE_MAX;
   const inputReady = isPasteMode
-    ? pastedText.trim().length > 0 && pastedText.length <= PASTE_MAX
+    ? pastedText.trim().length > 0 && !tooLong
     : isFileMode ? fileValid : folderValid;
   const canProceed = inputReady && studentName.trim().length > 0;
 
-  return (
-    <div className="space-y-8">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">Choose Documents & Student Details</h2>
-        <p className="text-sm text-slate-500 mt-1">
-          {isDeidentify ? 'De-identify' : 'Redact'} a single document, a whole folder, or pasted text,
-          then enter the identifying information to look for.
-        </p>
-      </div>
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (canProceed) navigateTo(isPasteMode ? 'text_scan' : 'conversion_status');
+  };
 
-      {/* What to redact */}
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.05 }}
-        className="bg-white rounded-xl border border-slate-200 p-6 space-y-4"
-      >
-        <div className="flex items-center gap-2 text-slate-700 font-medium">
-          What do you want to {isDeidentify ? 'de-identify' : 'redact'}?
-          <HelpTip text="Pick one document to redact just that file, a folder to redact every PDF and Word document inside it, or paste text to clean a block without saving anything to disk." />
+  const example = (name: string) => (window.electronAPI?.platform === 'win32'
+    ? `C:\\Users\\username\\Documents\\${name}`
+    : `/Users/username/Documents/${name}`);
+
+  return (
+    <form onSubmit={handleSubmit} noValidate className="space-y-5">
+      <PageHeader
+        title="Choose documents and student details"
+        lead={`${isDeidentify ? 'De-identify' : 'Redact'} one document, a whole folder or pasted text, then enter the names to look for.`}
+      />
+
+      {drop.dragging && (
+        <div
+          data-testid="drop-target"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-paper/95 p-8"
+        >
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 rounded-card border-4 border-dashed border-accent">
+            <Upload size={40} aria-hidden="true" className="text-accent" />
+            <p className="font-serif text-lg font-semibold text-ink">Drop to choose it</p>
+            <p className="text-sm text-muted">One folder, or one PDF or Word document</p>
+          </div>
+        </div>
+      )}
+
+      <Card as="section" aria-labelledby="what-heading" className="space-y-4">
+        <div>
+          <h2 id="what-heading" className="text-base font-semibold text-ink">
+            What do you want to {isDeidentify ? 'de-identify' : 'redact'}?
+          </h2>
+          {drop.available && (
+            <p className="text-sm text-muted">
+              You can also drag a folder or a single document onto this window.
+            </p>
+          )}
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div role="group" aria-labelledby="what-heading" className="grid grid-cols-3 gap-3">
           <ModeCard
             selected={isFileMode}
             onSelect={() => chooseDocuments('file')}
-            icon={<FileText size={18} />}
+            icon={<FileText size={20} aria-hidden="true" />}
             title="One document"
             subtitle="A single PDF or Word file"
           />
@@ -150,255 +188,171 @@ export default function FolderSelection() {
               // (or missing) result for a path the user never validated.
               if (folderPath.trim()) validateFolder(folderPath);
             }}
-            icon={<FolderOpen size={18} />}
+            icon={<FolderOpen size={20} aria-hidden="true" />}
             title="A whole folder"
-            subtitle="Every document in a folder"
+            subtitle="Every PDF and Word document in it"
           />
           <ModeCard
             selected={isPasteMode}
             onSelect={() => setInputMode('paste')}
-            icon={<ClipboardPaste size={18} />}
+            icon={<ClipboardPaste size={20} aria-hidden="true" />}
             title="Paste text"
-            subtitle="Clean a block of text you copied from somewhere"
+            subtitle="Copied text. Nothing is saved unless you ask"
           />
         </div>
+
+        {dropProblem && <Alert tone="warning">{dropProblem}</Alert>}
 
         {isPasteMode ? (
           <div>
-            <label className="flex items-center gap-1.5 text-sm text-slate-600 mb-1.5">
-              Paste your text
-            </label>
-            <textarea
-              value={pastedText}
-              onChange={(e) => setPastedText(e.target.value)}
-              rows={12}
-              placeholder="Paste the text you want cleaned up…"
-              className="w-full px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-mono
-                         focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400"
-            />
-            <div className="mt-1.5 flex justify-between text-xs">
-              <span className={pastedText.length > PASTE_MAX ? 'text-red-500' : 'text-slate-400'}>
-                {pastedText.length.toLocaleString()} characters
-              </span>
-              {pastedText.length > PASTE_MAX ? (
-                <span className="text-red-500">
-                  Too long — save it as a document and use the document pathway instead.
-                </span>
-              ) : pastedText.length > PASTE_WARN ? (
-                <span className="text-amber-600">
-                  Long text — scanning may take up to a minute, longer if the same
-                  name comes up a lot.
-                </span>
-              ) : null}
-            </div>
+            <Field
+              label="Paste your text"
+              error={tooLong ? 'Too long. Save it as a document and choose One document instead.' : undefined}
+            >
+              <TextArea
+                value={pastedText}
+                onChange={(e) => setPastedText(e.target.value)}
+                rows={10}
+                placeholder="Paste the text you want cleaned up…"
+                className="font-mono"
+              />
+            </Field>
+            <p className="mt-1.5 text-xs text-muted">
+              {pastedText.length.toLocaleString()} of {PASTE_MAX.toLocaleString()} characters
+            </p>
+            {!tooLong && pastedText.length > PASTE_WARN && (
+              <p className="mt-1 text-sm text-warning">
+                Long text. Scanning may take up to a minute, longer if the same
+                name comes up a lot.
+              </p>
+            )}
           </div>
-        ) : isFileMode ? (
-          <>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={filePath}
-                onChange={(e) => validateFile(e.target.value)}
-                placeholder={window.electronAPI?.platform === 'win32'
-                  ? 'C:\\Users\\username\\Documents\\Assessment Report.pdf'
-                  : '/Users/username/Documents/Assessment Report.pdf'}
-                className={`
-                  flex-1 px-4 py-2.5 rounded-lg border text-sm transition-colors
-                  focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400
-                  ${fileValid ? 'border-emerald-300 bg-emerald-50/50' : filePath ? 'border-red-300 bg-red-50/30' : 'border-slate-200'}
-                `}
-              />
-              <button
-                type="button"
-                onClick={handleBrowseFile}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50
-                           text-sm text-slate-600 font-medium hover:bg-slate-100 hover:border-slate-300
-                           transition-colors shrink-0 btn-press"
-              >
-                <Search size={14} />
-                Browse
-              </button>
-            </div>
-
-            {validating && <p className="text-xs text-slate-400">Checking document...</p>}
-            {!validating && filePath && fileValid && (
-              <p className="text-xs text-emerald-600">Document found</p>
-            )}
-            {!validating && filePath && !fileValid && fileProblem && (
-              <p className="text-xs text-red-500">{fileProblem}</p>
-            )}
-          </>
         ) : (
-          <>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={folderPath}
-                onChange={(e) => validateFolder(e.target.value)}
-                placeholder={window.electronAPI?.platform === 'win32'
-                  ? 'C:\\Users\\username\\Documents\\Student_Docs'
-                  : '/Users/username/Documents/Student_Docs'}
-                className={`
-                  flex-1 px-4 py-2.5 rounded-lg border text-sm transition-colors
-                  focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400
-                  ${folderValid ? 'border-emerald-300 bg-emerald-50/50' : folderPath ? 'border-red-300 bg-red-50/30' : 'border-slate-200'}
-                `}
-              />
-              <button
-                type="button"
-                onClick={handleBrowse}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50
-                           text-sm text-slate-600 font-medium hover:bg-slate-100 hover:border-slate-300
-                           transition-colors shrink-0 btn-press"
+          <div>
+            {isFileMode ? (
+              <Field
+                key="file"
+                label="Document"
+                help="A PDF or Word file. Choose it, or type its full location."
+                error={!validating && filePath && !fileValid ? fileProblem : undefined}
               >
-                <Search size={14} />
-                Browse
-              </button>
-            </div>
-
-            {validating && <p className="text-xs text-slate-400">Checking folder...</p>}
-            {!validating && folderPath && folderValid && (
-              <p className="text-xs text-emerald-600">Folder found</p>
+                <div className="flex gap-2">
+                  <TextInput
+                    value={filePath}
+                    onChange={(e) => validateFile(e.target.value)}
+                    placeholder={example('Assessment Report.pdf')}
+                    className="font-mono"
+                  />
+                  <Button variant="secondary" className="shrink-0" onClick={handleBrowseFile}>
+                    Choose file…
+                  </Button>
+                </div>
+              </Field>
+            ) : (
+              <Field
+                key="folder"
+                label="Folder"
+                help="The folder that holds the documents. Choose it, or type its full location."
+                error={!validating && folderPath && !folderValid ? 'Folder not found — check the path' : undefined}
+              >
+                <div className="flex gap-2">
+                  <TextInput
+                    value={folderPath}
+                    onChange={(e) => validateFolder(e.target.value)}
+                    placeholder={example('Student_Docs')}
+                    className="font-mono"
+                  />
+                  <Button variant="secondary" className="shrink-0" onClick={handleBrowse}>
+                    Choose folder…
+                  </Button>
+                </div>
+              </Field>
             )}
-            {!validating && folderPath && !folderValid && (
-              <p className="text-xs text-red-500">Folder not found — check the path</p>
-            )}
-          </>
+            <p role="status" className="mt-1 flex items-center gap-1.5 text-sm text-muted">
+              {validating
+                ? (isFileMode ? 'Checking document…' : 'Checking folder…')
+                : (isFileMode ? filePath && fileValid : folderPath && folderValid) && (
+                  <>
+                    <Check size={16} aria-hidden="true" />
+                    {isFileMode ? 'Document found' : 'Folder found'}
+                  </>
+                )}
+            </p>
+          </div>
         )}
-      </motion.section>
+      </Card>
 
-      {/* Student details */}
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.1 }}
-        className="bg-white rounded-xl border border-slate-200 p-6 space-y-5"
-      >
-        <div className="flex items-center gap-2 text-slate-700 font-medium">
-          <User size={18} className="text-primary-500" />
-          Student Information
-        </div>
+      <Card as="section" aria-labelledby="who-heading" className="space-y-4">
+        <h2 id="who-heading" className="text-base font-semibold text-ink">Student details</h2>
 
-        <div>
-          <label className="flex items-center gap-1.5 text-sm text-slate-600 mb-1.5">
-            Student full name <span className="text-red-400">*</span>
-            <HelpTip text="Enter the student's full name as it appears in their documents. First and last name. The tool will also detect variations like first-name-only and surname-only." />
-          </label>
-          <input
-            type="text"
+        <Field
+          label="Student full name (required)"
+          help="First and last name, as written in the documents. The first name or surname on its own is looked for too."
+        >
+          <TextInput
+            required
             value={studentName}
             onChange={(e) => setStudentName(e.target.value)}
             placeholder="e.g., John Smith"
-            className="w-full px-4 py-2.5 rounded-lg border border-slate-200 text-sm
-                       focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400"
           />
-        </div>
+        </Field>
+
+        <p className="text-sm text-muted">
+          The rest is optional. Put a comma between names.
+        </p>
 
         <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="flex items-center gap-1.5 text-sm text-slate-600 mb-1.5">
-              <Users size={14} className="text-slate-400" />
-              Parent/Guardian names
-              <HelpTip text="Include anyone whose name might appear in the documents — referral letters, consent forms, and reports often mention parents by name." />
-            </label>
-            <input
-              type="text"
+          <Field label="Parent or guardian names" help="Often in referrals and consent forms.">
+            <TextInput
               value={parentNames}
               onChange={(e) => setParentNames(e.target.value)}
               placeholder="Jane Smith, Robert Smith"
-              className="w-full px-4 py-2.5 rounded-lg border border-slate-200 text-sm
-                         focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400"
             />
-            <p className="text-[12px] text-slate-400 mt-1">Optional, comma-separated</p>
-          </div>
-
-          <div>
-            <label className="flex items-center gap-1.5 text-sm text-slate-600 mb-1.5">
-              <Users size={14} className="text-slate-400" />
-              Other family members
-              <HelpTip text="Siblings or other family members sometimes appear in assessment reports, especially in background history sections." />
-            </label>
-            <input
-              type="text"
+          </Field>
+          <Field label="Other family members" help="Such as brothers and sisters.">
+            <TextInput
               value={familyNames}
               onChange={(e) => setFamilyNames(e.target.value)}
               placeholder="Emma Smith, Tom Smith"
-              className="w-full px-4 py-2.5 rounded-lg border border-slate-200 text-sm
-                         focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400"
             />
-            <p className="text-[12px] text-slate-400 mt-1">Optional, comma-separated</p>
-          </div>
+          </Field>
         </div>
 
-        <div>
-          <label className="flex items-center gap-1.5 text-sm text-slate-600 mb-1.5">
-            <Building size={14} className="text-slate-400" />
-            Organisation names
-            <HelpTip text="Schools, clinics, hospitals, therapy centres — any organisation name that could identify the student's location or service providers." />
-          </label>
-          <input
-            type="text"
+        <Field label="Organisation names" help="Schools, clinics and therapy centres that could identify the student.">
+          <TextInput
             value={organisationNames}
             onChange={(e) => setOrganisationNames(e.target.value)}
             placeholder="Sunrise Primary School, City Paediatrics"
-            className="w-full px-4 py-2.5 rounded-lg border border-slate-200 text-sm
-                       focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400"
           />
-          <p className="text-[12px] text-slate-400 mt-1">Optional, comma-separated — schools, clinics, etc.</p>
-        </div>
+        </Field>
 
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={redactHeaderFooter}
-            onChange={(e) => setRedactHeaderFooter(e.target.checked)}
-            className="w-4 h-4 accent-primary-600
-                       focus:ring-primary-200 focus:ring-offset-0"
-          />
-          <span className="text-sm text-slate-600 flex items-center gap-1.5">
-            {isDeidentify
-              ? 'Leave out headers & footers (removes letterheads and addresses)'
-              : 'Redact headers & footers (blanks top/bottom of every page — removes letterheads and addresses)'}
-            <HelpTip
-              text={isDeidentify
-                ? "Leaves the top and bottom of every page out of the text file. Useful for removing school letterheads, clinic logos, and addresses in page margins. Scanned pages can't be filtered this way — you'll be told if any were skipped."
-                : 'Blanks the top and bottom of every page. Useful for removing school letterheads, clinic logos, and addresses that appear in page margins.'}
-            />
-          </span>
-        </label>
-      </motion.section>
+        <Checkbox
+          checked={redactHeaderFooter}
+          onChange={(e) => setRedactHeaderFooter(e.target.checked)}
+          label={isDeidentify ? 'Leave out headers and footers' : 'Black out headers and footers'}
+          description={isDeidentify
+            ? "Leaves the top and bottom of every page out of the text file, such as letterheads and addresses. Scanned pages can't be filtered this way; you'll be told if any were skipped."
+            : 'Blanks the top and bottom of every page, such as letterheads and addresses.'}
+        />
+      </Card>
 
-      {/* Warning + proceed */}
       {!canProceed && (
-        <p className="text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2.5">
+        <p id="not-ready" className="text-sm text-muted">
           {isPasteMode
             ? "Please paste some text (under the length limit) and enter the student's name to continue."
             : `Please select a valid ${isFileMode ? 'document' : 'folder'} and enter the student's name to continue.`}
         </p>
       )}
 
-      <div className="flex justify-between items-center">
-        <button
-          onClick={() => navigateTo('mode_selection')}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors btn-press"
-        >
-          <ArrowLeft size={16} /> Back
-        </button>
-        <button
-          disabled={!canProceed}
-          onClick={() => navigateTo(isPasteMode ? 'text_scan' : 'conversion_status')}
-          className={`
-            flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium transition-all
-            ${canProceed
-              ? 'bg-primary-600 text-white hover:bg-primary-700 shadow-sm hover:shadow btn-press'
-              : 'bg-slate-100 text-slate-300 cursor-not-allowed'
-            }
-          `}
-        >
-          Start Processing <ArrowRight size={16} />
-        </button>
+      <div className="flex items-center justify-between">
+        <Button variant="secondary" onClick={() => navigateTo('mode_selection')}>
+          <ArrowLeft size={16} aria-hidden="true" /> Back
+        </Button>
+        <Button type="submit" disabled={!canProceed} aria-describedby={canProceed ? undefined : 'not-ready'}>
+          Start Processing <ArrowRight size={16} aria-hidden="true" />
+        </Button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -418,20 +372,18 @@ function ModeCard({
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
-      className={`
-        flex items-start gap-3 p-4 rounded-lg border text-left transition-all btn-press
-        ${selected
-          ? 'border-primary-300 bg-primary-50/50 shadow-sm'
-          : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}
-      `}
+      className={cn(
+        'btn-press flex flex-col items-start gap-1.5 rounded-control border p-3 text-left',
+        // The tick and the heavier border carry "selected" without colour.
+        selected ? 'border-accent bg-primary-50 ring-1 ring-accent' : 'border-control-line hover:bg-paper',
+      )}
     >
-      <span className={selected ? 'text-primary-600 mt-0.5' : 'text-slate-400 mt-0.5'}>{icon}</span>
-      <span className="flex-1 min-w-0">
-        <span className={`block text-sm font-medium ${selected ? 'text-primary-700' : 'text-slate-700'}`}>
-          {title}
-        </span>
-        <span className="block text-xs text-slate-400 mt-0.5">{subtitle}</span>
+      <span className="flex w-full items-center justify-between text-accent">
+        {icon}
+        {selected && <Check size={18} aria-hidden="true" />}
       </span>
+      <span className="text-sm font-semibold text-ink">{title}</span>
+      <span className="text-xs text-muted">{subtitle}</span>
     </button>
   );
 }

@@ -1,6 +1,6 @@
-import { motion } from 'framer-motion';
 import { ArrowLeft, ArrowRight, Bot, ShieldCheck } from 'lucide-react';
 import { useStore } from '../store';
+import { Alert, Button, PageHeader, RedactionBar, cn } from '../components/ui';
 import type { WorkflowMode } from '../types';
 
 const OPTIONS: {
@@ -8,7 +8,7 @@ const OPTIONS: {
   title: string;
   blurb: string;
   detail: string;
-  example: { before: string; after: string };
+  after: React.ReactNode;
   icon: React.ReactNode;
 }[] = [
   {
@@ -16,18 +16,23 @@ const OPTIONS: {
     title: 'Redact documents',
     blurb: 'Black out personal information.',
     detail:
-      'Produces redacted PDFs you can share or keep on file. Names, contact details and other personal information are covered with solid black boxes and removed from the file underneath.',
-    example: { before: 'Billy Bob is in Year 3.', after: '██████████ is in Year 3.' },
-    icon: <ShieldCheck size={22} />,
+      'You get PDFs to share or keep on file. Names, contact details and other personal information are covered with solid black boxes and removed from the file underneath.',
+    after: (
+      <>
+        <RedactionBar className="w-20" />
+        <span className="sr-only">(blacked out)</span> is in Year 3.
+      </>
+    ),
+    icon: <ShieldCheck size={24} aria-hidden="true" />,
   },
   {
     mode: 'deidentify',
     title: 'De-identify for AI',
     blurb: 'Replace personal information with labels.',
     detail:
-      'Produces plain text files that are safe to paste into an AI tool. Each person becomes a label, and a private key file is saved with your originals so you can turn the labels back into names afterwards.',
-    example: { before: 'Billy Bob is in Year 3.', after: '[Student] is in Year 3.' },
-    icon: <Bot size={22} />,
+      'You get plain text to paste into an AI tool. Each person becomes a label, and a private key file is saved with your originals so you can turn the labels back into names.',
+    after: '[Student] is in Year 3.',
+    icon: <Bot size={24} aria-hidden="true" />,
   },
 ];
 
@@ -46,75 +51,67 @@ export default function ModeSelection() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">
-          What would you like to do?
-        </h2>
-        <p className="text-sm text-slate-500 mt-1">
-          Both options work on the same documents and find the same personal
-          information. They differ only in what you get at the end.
-        </p>
-      </div>
+      <PageHeader
+        title="What would you like to do?"
+        lead="Both choices work on the same documents and find the same personal information. They differ only in what you get at the end."
+      />
 
-      <div className="grid gap-4 md:grid-cols-2">
-        {OPTIONS.map((option, i) => (
-          <motion.button
+      <div className="grid gap-4 min-[860px]:grid-cols-2">
+        {OPTIONS.map((option) => (
+          <button
             key={option.mode}
             type="button"
             onClick={() => choose(option.mode)}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.05 }}
-            className={`
-              group text-left bg-white rounded-xl border p-5 flex flex-col gap-3
-              transition-all btn-press
-              ${workflowMode === option.mode
-                ? 'border-primary-300 ring-1 ring-primary-100'
-                : 'border-slate-200 hover:border-primary-200 hover:shadow-sm'}
-            `}
+            aria-labelledby={`${option.mode}-title`}
+            aria-describedby={`${option.mode}-about`}
+            className={cn(
+              'btn-press group flex flex-col gap-3 rounded-card border bg-surface p-5 text-left hover:border-accent',
+              workflowMode === option.mode ? 'border-accent' : 'border-control-line',
+            )}
           >
-            <div className="flex items-center gap-2.5">
-              <span className="text-primary-500">{option.icon}</span>
-              <h3 className="text-base font-semibold text-slate-800">{option.title}</h3>
-            </div>
+            <span className="flex items-center gap-2.5">
+              <span className="text-accent">{option.icon}</span>
+              <span id={`${option.mode}-title`} className="font-serif text-lg font-semibold text-ink">
+                {option.title}
+              </span>
+            </span>
 
-            <p className="text-sm text-slate-600 font-medium">{option.blurb}</p>
-            <p className="text-xs text-slate-500 leading-relaxed flex-1">{option.detail}</p>
-
-            <code className="text-[12px] bg-slate-50 text-slate-500 rounded-lg px-3 py-2 block">
+            <span id={`${option.mode}-about`} className="flex flex-1 flex-col gap-3">
+              <span className="text-sm font-semibold text-ink">{option.blurb}</span>
+              <span className="flex-1 text-sm text-muted">{option.detail}</span>
               {/* Two lines on purpose: on one line it wraps mid-sentence at
                   any width short of full screen. */}
-              <span className="block">{option.example.before}</span>
-              <span className="block">→ {option.example.after}</span>
-            </code>
+              <span className="block rounded-control bg-paper px-3 py-2 font-mono text-xs text-muted">
+                <span className="block">Billy Bob is in Year 3.</span>
+                <span className="block text-ink">
+                  <span aria-hidden="true">→ </span>
+                  <span className="sr-only">becomes </span>
+                  {option.after}
+                </span>
+              </span>
+            </span>
 
-            <span className="flex items-center gap-1.5 text-sm font-medium text-primary-600 mt-1">
+            <span className="flex items-center gap-1.5 text-sm font-semibold text-accent">
               Choose this
               <ArrowRight
-                size={14}
+                size={16}
+                aria-hidden="true"
                 className="transition-transform group-hover:translate-x-0.5"
               />
             </span>
-          </motion.button>
+          </button>
         ))}
       </div>
 
-      <div className="flex items-start gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
-        <ShieldCheck size={18} className="text-slate-400 shrink-0 mt-0.5" />
-        <p className="text-sm text-slate-500">
-          Either way, everything happens on this computer. Nothing is uploaded,
-          and your original files are never changed.
-        </p>
-      </div>
+      <Alert tone="info">
+        Either way, everything happens on this computer. Nothing is uploaded, and
+        your original files are never changed.
+      </Alert>
 
       {canGoBack && (
-        <button
-          onClick={() => navigateTo('document_review')}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-500
-                     hover:bg-slate-100 transition-colors btn-press"
-        >
-          <ArrowLeft size={16} /> Never mind — go back
-        </button>
+        <Button variant="quiet" onClick={() => navigateTo('document_review')}>
+          <ArrowLeft size={16} aria-hidden="true" /> Never mind, go back
+        </Button>
       )}
     </div>
   );
