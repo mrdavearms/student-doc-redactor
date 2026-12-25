@@ -1,0 +1,197 @@
+"""
+What a de-identify run writes: no name in a file name or in the shareable log,
+nobody else's file overwritten, and no output without its key.
+"""
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src', 'core'))
+
+import pytest
+
+import src.services.deidentification_service as ds
+from src.services.deidentification_service import (
+    DeidentificationService, KeyFolderNotWritableError)
+from tests.deid_helpers import pdf, person, request, run
+
+needs_links = pytest.mark.skipif(os.name == "nt", reason="links need rights on Windows")
+
+
+def _names(folder):
+    return sorted(p.name for p in folder.iterdir())
+
+
+# ── Names in file names and the log (fault 4) ───────────────────────────
+
+def test_a_classmate_in_the_file_name(tmp_path):
+    a = pdf(tmp_path / "Incident Hannah Whitlock.pdf", ["Hannah Whitlock was there."])
+    b = pdf(tmp_path / "Whitlock meeting.pdf", ["Zorro Quill came."])
+    results = run(tmp_path, {a: [person("Hannah Whitlock")], b: [person("Zorro Quill")]})
+    assert all(r.success for r in results.document_results)
+    # Found in one document, taken out of the name of the other.
+    assert _names(results.output_folder) == [
+        "Incident_deidentified.txt", "meeting_deidentified.txt"]
+    for name in ("Hannah", "Whitlock"):
+        assert name not in results.log_content
+    key = results.key_file_path.read_text()
+    assert "Incident Hannah Whitlock.pdf" in key and "Whitlock meeting.pdf" in key
+
+
+def test_a_file_that_was_never_read_is_a_number_in_the_log(tmp_path):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    results = run(tmp_path, {doc: [person("Zorro Quill")]}, unprocessed_files=[
+        tmp_path / "Orla Vance damaged.pdf", tmp_path / "Hugh Marlow.DOCX"])
+    log = results.log_content
+    assert "- File 2 of 3, a PDF: NOT CHECKED:" in log
+    assert "- File 3 of 3, a Word document: NOT CHECKED:" in log
+    assert not any(n in log for n in ("Orla", "Vance", "damaged", "Hugh", "Marlow"))
+    key = results.key_file_path.read_text()
+    section = key[key.index("WHICH FILE CAME FROM WHICH"):]
+    for real, number in (("Orla Vance damaged.pdf", "File 2 of 3"), ("Hugh Marlow.DOCX", "File 3 of 3")):
+        assert any(real in line and number in line for line in section.splitlines())
+
+
+def test_a_document_with_no_text_is_a_number_in_the_log(tmp_path):
+    doc = pdf(tmp_path / "Orla Vance.pdf", ["x"])
+    results = run(tmp_path, {doc: [person("Zorro Quill")]},
+                  text_data={"pages": {}, "ocr_pages": []})
+    assert "File 1 of 1, a PDF" in results.log_content and "Orla" not in results.log_content
+    assert "Orla Vance.pdf" in results.key_file_path.read_text()
+
+
+def test_the_key_says_which_file_a_number_is_even_with_no_labels(tmp_path):
+    doc = pdf(tmp_path / "report.pdf", ["Nothing here."])
+    results = run(tmp_path, {doc: []}, student="", unprocessed_files=[tmp_path / "Orla Vance.pdf"])
+    assert "Orla Vance.pdf" in results.key_file_path.read_text()
+
+
+def test_a_chosen_name_is_kept_for_the_file_and_left_out_of_the_log(tmp_path, monkeypatch):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    out = tmp_path / "out"
+
+    def go():
+        return run(tmp_path, {doc: [person("Zorro Quill")]}, custom_output_path=out,
+                   custom_output_filename="Orla Vance final.txt")
+    results = go()
+    assert results.document_results[0].output_path.name == "Orla Vance final.txt"
+    assert "Orla" not in results.log_content and "File 1 of 1, a PDF" in results.log_content
+    monkeypatch.setattr(ds, "verify_deidentified", lambda *a: ["Zorro"])
+    results = go()
+    assert results.document_results[0].quarantine_path.name.startswith("Orla Vance final")
+    assert "Orla" not in results.log_content
+
+
+def test_a_category_typed_by_hand_stays_out_of_the_log(tmp_path):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came. ABC123"])
+    results = run(tmp_path, {doc: [person("ABC123", "Orla's code", source="manual"),
+                                   person("Zorro Quill", "Manual", source="manual")]})
+    assert "Orla" not in results.log_content and "[Manual]" in results.log_content
+
+
+# ── Nobody else's file is overwritten (faults 11 and 13) ────────────────
+
+def _save_as(tmp_path, chosen, **kw):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    results = run(tmp_path, {doc: [person("Zorro Quill")]},
+                  custom_output_path=tmp_path / "out", custom_output_filename=chosen, **kw)
+    return results.document_results[0]
+
+
+def test_a_chosen_name_whose_ending_was_changed_does_not_overwrite(tmp_path):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "Notes.txt").write_text("mine")
+    r = _save_as(tmp_path, "Notes.docx")
+    assert r.success and (tmp_path / "out" / "Notes.txt").read_text() == "mine"
+    assert r.output_path.name == "Notes_2.txt"
+
+
+@needs_links
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_link_is_never_written_through(tmp_path, exists):
+    outside = tmp_path / "outside.txt"
+    if exists:
+        outside.write_text("mine")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "Final.txt").symlink_to(outside)
+    r = _save_as(tmp_path, "Final.txt")
+    assert r.success and not r.output_path.is_symlink()
+    assert r.output_path.name == "Final_2.txt"
+    assert outside.exists() is exists and (not exists or outside.read_text() == "mine")
+
+
+@needs_links
+def test_a_dangling_link_under_the_usual_name(tmp_path):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    out = tmp_path / "deidentified"
+    out.mkdir()
+    (out / "report_deidentified.txt").symlink_to(tmp_path / "outside.txt")
+    r = run(tmp_path, {doc: [person("Zorro Quill")]}).document_results[0]
+    assert r.output_path.name == "report_2_deidentified.txt"
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_a_set_aside_file_from_before_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "verify_deidentified", lambda *a: ["Zorro"])
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    first = run(tmp_path, {doc: [person("Zorro Quill")]}).document_results[0].quarantine_path
+    first.write_text("checked by hand")
+    second = run(tmp_path, {doc: [person("Zorro Quill")]}).document_results[0].quarantine_path
+    assert second != first and first.read_text() == "checked by hand"
+
+
+def test_a_file_that_appears_during_the_run_is_not_overwritten(tmp_path, monkeypatch):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    real = ds.deidentify_text
+
+    def slow(*a):
+        (tmp_path / "deidentified" / "report_deidentified.txt").write_text("mine")
+        return real(*a)
+    monkeypatch.setattr(ds, "deidentify_text", slow)
+    r = run(tmp_path, {doc: [person("Zorro Quill")]}).document_results[0]
+    assert r.success and r.output_path.name == "report_2_deidentified.txt"
+    assert (tmp_path / "deidentified" / "report_deidentified.txt").read_text() == "mine"
+
+
+# ── No output without its key (fault 14) ────────────────────────────────
+
+def test_the_key_is_there_before_the_first_output(tmp_path, monkeypatch):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    real, seen = ds.deidentify_text, []
+
+    def look(*a):
+        seen.extend(p.read_text() for p in tmp_path.glob("DO-NOT-UPLOAD*"))
+        return real(*a)
+    monkeypatch.setattr(ds, "deidentify_text", look)
+    results = run(tmp_path, {doc: [person("Zorro Quill")]})
+    assert seen and "Zorro Quill" in seen[0]
+    assert len(list(tmp_path.glob("DO-NOT-UPLOAD*"))) == 1
+    assert "report.pdf" in results.key_file_path.read_text()
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_a_key_that_cannot_be_finished_leaves_nothing_behind(tmp_path, monkeypatch, older):
+    doc = pdf(tmp_path / "report.pdf", ["Zorro Quill came."])
+    out = tmp_path / "deidentified"
+    if older:
+        out.mkdir()
+        (out / "report_deidentified.txt").write_text("an earlier run's")
+    real = os.replace
+
+    def refuse(src, dst, *a, **k):
+        if "DO-NOT-UPLOAD" in str(dst):
+            raise OSError("disk full")
+        return real(src, dst, *a, **k)
+    monkeypatch.setattr(os, "replace", refuse)
+    written = []
+    with pytest.raises(KeyFolderNotWritableError, match="Saving failed"):
+        DeidentificationService().execute(
+            request(tmp_path, {doc: [person("Zorro Quill")]}), on_output=written.append)
+    assert written and not any(p.exists() for p in written)
+    assert _names(tmp_path) == (["deidentified", "report.pdf"] if older else ["report.pdf"])
+    if older:
+        assert _names(out) == ["report_deidentified.txt"]
+
+
+def test_no_key_is_left_when_there_is_nothing_to_put_in_it(tmp_path):
+    doc = pdf(tmp_path / "report.pdf", ["Nothing here."])
+    results = run(tmp_path, {doc: []}, student="")
+    assert results.key_file_path is None
+    assert not list(tmp_path.glob("*DO-NOT-UPLOAD*"))

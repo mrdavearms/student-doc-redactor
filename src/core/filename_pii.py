@@ -35,6 +35,7 @@ def strip_names_from_filename(
     parent_names: Iterable[str] = (),
     family_names: Iterable[str] = (),
     organisation_names: Iterable[str] = (),
+    other_names: Iterable[str] = (),
 ) -> str:
     """
     Remove every name the user entered from a filename stem.
@@ -43,12 +44,13 @@ def strip_names_from_filename(
         stem: Filename without its extension.
         student_name, parent_names, family_names, organisation_names: as
             entered on the Setup screen. Blank entries are ignored.
+        other_names: people found in the documents.
 
     Returns:
         The cleaned stem, or "document" when too little is left.
     """
     return strip_pii_from_filename(stem, _names_to_strip(
-        student_name, parent_names, family_names, organisation_names))
+        student_name, [*parent_names, *family_names, *other_names], (), organisation_names))
 
 
 def _names_to_strip(student_name, parent_names, family_names, organisation_names) -> List[str]:

@@ -440,8 +440,13 @@ class TestFilesLeftOut:
     def test_the_deidentify_log_lists_them_without_names_or_paths(self, tmp_path):
         good = self._prepare(tmp_path)
         log = _run("/api/deidentify", tmp_path, good).json()["log_content"]
-        for name in ("damaged.pdf", "locked.pdf", "lost.pdf"):
-            assert f"- {name}: NOT CHECKED: this file could not be opened or read" in log
+        # A number, not even a stripped name: nobody read these files, so a name
+        # in one could be anybody's. The key file says which is which.
+        for number in (2, 3, 4):
+            assert (f"- File {number} of 4, a PDF: NOT CHECKED: this file could not be "
+                    "opened or read") in log
+        for name in ("damaged", "locked", "lost"):
+            assert name not in log
         assert "Joe" not in log and "Bloggs" not in log and str(tmp_path) not in log
         assert "NOT KNOWN" not in log
 
