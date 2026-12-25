@@ -391,6 +391,7 @@ def check_dependencies():
         libreoffice_ok=deps.libreoffice_ok,
         libreoffice_message=deps.libreoffice_message,
         tesseract_ok=deps.tesseract_ok,
+        tesseract_message=deps.tesseract_message,
         can_convert_word=deps.can_convert_word,
         ner_ok=ner_ok,
         ner_message=ner_message,

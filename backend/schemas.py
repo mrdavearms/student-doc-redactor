@@ -13,6 +13,7 @@ class DependencyStatusResponse(BaseModel):
     libreoffice_ok: bool
     libreoffice_message: str
     tesseract_ok: bool
+    tesseract_message: str = ""
     can_convert_word: bool
     ner_ok: bool = False
     ner_message: str = ""

@@ -63,6 +63,8 @@ export interface DependencyStatus {
   libreoffice_ok: boolean;
   libreoffice_message: string;
   tesseract_ok: boolean;
+  /** Why not, when `tesseract_ok` is false. */
+  tesseract_message?: string;
   can_convert_word: boolean;
   ner_ok?: boolean;
   ner_message?: string;

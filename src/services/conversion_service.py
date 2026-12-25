@@ -4,12 +4,17 @@ Handles dependency checking and document conversion (Word -> PDF).
 Framework-agnostic — no Streamlit imports.
 """
 
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 from src.core.document_converter import DocumentConverter
 from src.core.text_extractor import TextExtractor
+
+# Asking for the version takes well under a second. The rest is for a first
+# start that a virus scanner holds up.
+TESSERACT_CHECK_SECONDS = 15
 
 
 @dataclass
@@ -18,6 +23,7 @@ class DependencyStatus:
     libreoffice_ok: bool
     libreoffice_message: str
     tesseract_ok: bool
+    tesseract_message: str = ""
 
     @property
     def can_convert_word(self) -> bool:
@@ -62,18 +68,35 @@ class ConversionService:
 
     def __init__(self):
         self._converter = DocumentConverter()
-        self._extractor = TextExtractor()
 
     def check_dependencies(self) -> DependencyStatus:
         """Check all external dependencies and return their status."""
         lo_ok, lo_msg = self._converter.check_libreoffice_installed()
-        tess_ok = self._extractor.tesseract_available
+        tess_ok, tess_msg = self._check_tesseract()
 
         return DependencyStatus(
             libreoffice_ok=lo_ok,
             libreoffice_message=lo_msg,
             tesseract_ok=tess_ok,
+            tesseract_message=tess_msg,
         )
+
+    @staticmethod
+    def _check_tesseract() -> Tuple[bool, str]:
+        """
+        (available, message). TextExtractor asks Tesseract for its version with
+        no time limit, so it is made on a thread this can stop waiting for.
+        """
+        answer = []
+        thread = threading.Thread(
+            target=lambda: answer.append(TextExtractor().tesseract_available), daemon=True)
+        thread.start()
+        thread.join(TESSERACT_CHECK_SECONDS)
+        if thread.is_alive():
+            return False, "Tesseract is not responding"
+        if answer and answer[0]:
+            return True, "Available"
+        return False, "Not found"
 
     def process_file(self, file_path: Path) -> ConversionResults:
         """
