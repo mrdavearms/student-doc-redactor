@@ -268,8 +268,9 @@ function startBackend() {
       : path.join(resourcesPath, 'bundled-python', 'bin', 'python3');
   }
 
-  sweepStale(os.tmpdir(), '');
+  sweepStale(os.tmpdir(), '', { unownedMinAgeMs: UNOWNED_MIN_AGE_MS });
   conversionRoot = createRoot(os.tmpdir());
+  claimRoot(conversionRoot, process.pid);
   const rootForThisBackend = conversionRoot;
 
   console.log(`Starting backend: ${pythonPath} -m uvicorn backend.main:app --port ${BACKEND_PORT}`);
@@ -370,9 +371,9 @@ function createWindow() {
   // The app is light-only. Without this, Windows 11 in dark mode paints a dark
   // title bar over it.
   nativeTheme.themeSource = 'light';
-  mainWindow = new BrowserWindow({
   // See windowSettings.cjs: the Windows spellchecker downloads dictionaries.
   turnOffSpellchecker(session.defaultSession);
+  mainWindow = new BrowserWindow({
     width: 1100,
     height: 750,
     minWidth: 900,

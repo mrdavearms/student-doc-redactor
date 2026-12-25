@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 // @ts-expect-error — plain CJS module, loaded directly by the Electron main process.
-import { backendTempEnv, createRoot, removeRoot, sweepStale } from '../electron/tempRoot.cjs';
+import { backendTempEnv, claimRoot, createRoot, isLiveOwner, removeRoot, sweepStale } from '../electron/tempRoot.cjs';
 
 let tmp: string;
 beforeEach(() => {
@@ -106,5 +107,77 @@ describe('backendTempEnv', () => {
     fs.writeFileSync(path.join(backendTempEnv(root).TMPDIR, 'tess_abc.png'), 'x');
     expect(sweepStale(tmp, '')).toEqual([root]);
     expect(fs.existsSync(root)).toBe(false);
+  });
+});
+
+describe('sweepStale and a folder another copy of the app is using', () => {
+  // A development copy and an installed copy do not share the single-instance
+  // lock, so one can start while the other is in the middle of a document.
+  const HOUR = 60 * 60 * 1000;
+  const age = (dir: string, ms: number) => {
+    const then = new Date(Date.now() - ms);
+    fs.utimesSync(dir, then, then);
+  };
+  const sweep = (isAlive: (pid: number) => boolean) =>
+    sweepStale(tmp, '', { unownedMinAgeMs: HOUR, isAlive });
+
+  it('keeps a folder whose owner is still running, however old', () => {
+    const root = createRoot(tmp);
+    claimRoot(root, 4242);
+    age(root, 48 * HOUR);
+    expect(sweep((pid) => pid === 4242)).toEqual([]);
+    expect(fs.existsSync(root)).toBe(true);
+  });
+
+  it('removes the folder of a crashed run at the next launch (rule 66)', () => {
+    const root = createRoot(tmp);
+    claimRoot(root, 4242);
+    fs.writeFileSync(path.join(root, 'Billy Bob.pdf'), 'x');
+    expect(sweep(() => false)).toEqual([root]);
+    expect(fs.existsSync(root)).toBe(false);
+  });
+
+  it('with no readable owner, removes an old folder and keeps a new one', () => {
+    const fresh = createRoot(tmp);
+    const old = createRoot(tmp);
+    age(old, 2 * HOUR);
+    const garbled = createRoot(tmp);
+    fs.writeFileSync(path.join(garbled, 'owner.pid'), 'not a number');
+    const garbledOld = createRoot(tmp);
+    fs.writeFileSync(path.join(garbledOld, 'owner.pid'), '-1');
+    age(garbledOld, 2 * HOUR);
+    expect(sweep(() => true).sort()).toEqual([old, garbledOld].sort());
+    expect(fs.existsSync(fresh)).toBe(true);
+    expect(fs.existsSync(garbled)).toBe(true);
+  });
+});
+
+describe('isLiveOwner', () => {
+  it('is true for a running process and false for one that has gone', () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    const now = Date.now();
+    try {
+      expect(isLiveOwner(child.pid, now, { bootedAt: 0, commandOf: () => null })).toBe(true);
+    } finally {
+      child.kill('SIGKILL');
+    }
+    const gone = spawnSync(process.execPath, ['-e', '']).pid;
+    expect(isLiveOwner(gone, now, { bootedAt: 0, commandOf: () => null })).toBe(false);
+  });
+
+  it('is false when the number was handed on to something else', () => {
+    const me = process.ppid;
+    // Written before the computer last started.
+    expect(isLiveOwner(me, 1000, { bootedAt: 2000, commandOf: () => null })).toBe(false);
+    // Now an unrelated program.
+    expect(isLiveOwner(me, 3000, { bootedAt: 2000, commandOf: () => '/usr/sbin/cupsd' })).toBe(false);
+    expect(isLiveOwner(me, 3000, {
+      bootedAt: 2000, commandOf: () => '/Applications/Redaction Tool.app/Contents/MacOS/Redaction Tool',
+    })).toBe(true);
+    expect(isLiveOwner(me, 3000, {
+      bootedAt: 2000, commandOf: () => '/x/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',
+    })).toBe(true);
+    // This process has only just started, so an old folder is not its own.
+    expect(isLiveOwner(process.pid, 3000, { bootedAt: 2000, commandOf: () => null })).toBe(false);
   });
 });
