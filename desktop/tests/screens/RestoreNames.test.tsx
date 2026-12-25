@@ -217,6 +217,16 @@ describe('RestoreNames: warnings and problems', () => {
     expect(screen.getByText(/more than one name/i)).toHaveTextContent('[Student]');
   });
 
+  it('never says a damaged key is loaded without saying which lines were not read', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<RestoreNames />);
+    await loadKey(user, 'LABEL  ->  REAL NAME\n------\n[Student]  ->  Mei\nLi\n[Parent 1]  ->\n[Parent 2]  ->  Daniel Li');
+    expect(screen.getByText(/name key loaded/i)).toHaveTextContent('it holds 2 names, but 2 lines could not be read');
+    expect(screen.getByText('2 lines in this key could not be read')).toBeInTheDocument();
+    expect(container).toHaveTextContent('Lines 4 and 5.');
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it('asks for whatever is missing', async () => {
     const user = userEvent.setup();
     render(<RestoreNames />);

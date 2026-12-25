@@ -80,6 +80,40 @@ describe('parseKeyFile', () => {
   });
 });
 
+describe('parseKeyFile: a damaged key', () => {
+  const read = (text: string) => {
+    const r = parseKeyFile(text);
+    return r.ok ? { key: [...r.key], skipped: r.skippedLines } : r.reason;
+  };
+  const H = 'LABEL  ->  REAL NAME\n------\n';
+
+  it('has nothing to report for a whole key, saved or copied', () => {
+    expect(read(REAL_KEY)).toMatchObject({ skipped: [] });
+    // "Copy key" puts the notes straight after the names.
+    expect(read('[Student] = Mei Li\n[Parent 2] = Daniel Li\n"li" is shared by "Mei Li" [Student], "Daniel Li" [Parent 2] — on its own it was labelled [Family name].'))
+      .toMatchObject({ skipped: [] });
+  });
+
+  it('keeps reading past a missing name and says which line', () => {
+    expect(read(`${H}[Student]  ->  Mei Li\n[Parent 1]  ->  \n[Parent 2]  ->  Daniel Li\n\nWHICH FILE CAME FROM WHICH\n-----\na.pdf  ->  b.txt\n\nEND OF KEY`))
+      .toEqual({ key: [['[Student]', 'Mei Li'], ['[Parent 2]', 'Daniel Li']], skipped: [4] });
+  });
+
+  it('keeps reading past a name split over two lines', () => {
+    const damaged = '[Student]  ->  Mei\nLi\n[Parent 2]  ->  Daniel Li';
+    expect(read(H + damaged)).toEqual({ key: [['[Student]', 'Mei'], ['[Parent 2]', 'Daniel Li']], skipped: [4] });
+    expect(read(damaged)).toEqual({ key: [['[Student]', 'Mei'], ['[Parent 2]', 'Daniel Li']], skipped: [2] });
+    expect(read('[Student] = Mei Li\n[Parent 2] = Daniel\nLi')).toMatchObject({ skipped: [3] });
+  });
+
+  it('stops at the next section, and never reads a file list as names', () => {
+    const files = 'WHICH FILE CAME FROM WHICH\n------\n[draft]  ->  c.txt\n\nEND OF KEY';
+    expect(read(`${H}[Student]  ->  Mei Li\n\n${files}`)).toEqual({ key: [['[Student]', 'Mei Li']], skipped: [] });
+    expect(read(`[Student]  ->  Mei Li\n\n${files}`)).toEqual({ key: [['[Student]', 'Mei Li']], skipped: [] });
+    expect(read(`${H}[Student]  ->  Mei Li\n\nA NEWER SECTION\n------\n[x]  ->  y`)).toEqual({ key: [['[Student]', 'Mei Li']], skipped: [] });
+  });
+});
+
 describe('keyFromEntries', () => {
   it('turns the pasted-text key entries into label to name', () => {
     const r = keyFromEntries([{ label: '[Student]', real_name: 'Mei Li' }]);

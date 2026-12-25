@@ -19,6 +19,13 @@ const KEY_PROBLEMS = {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** "4", "4 and 5", "4, 5, 9 and 3 more" */
+function lineList(lines: number[]): string {
+  const shown = lines.slice(0, 20).map(String);
+  if (lines.length > shown.length) shown.push(`${lines.length - shown.length} more`);
+  return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+}
+
 function summaryOf(result: RestoreResult): string {
   const total = result.replaced.reduce((sum, r) => sum + r.count, 0);
   if (total === 0) return 'No labels were turned back into names.';
@@ -56,7 +63,7 @@ export default function RestoreNames() {
   // Came from a finished de-identify run (files or pasted text)? Go back to it.
   const hasResults = useStore((s) => s.deidentifyResults !== null || s.pasteOutput !== null);
 
-  const [nameKey, setNameKey] = useState<{ key: NameKey; conflicts: string[] } | null>(null);
+  const [nameKey, setNameKey] = useState<{ key: NameKey; conflicts: string[]; skippedLines: number[] } | null>(null);
   const [keyText, setKeyText] = useState('');
   const [keyError, setKeyError] = useState('');
   const [namesShown, setNamesShown] = useState(false);
@@ -85,7 +92,7 @@ export default function RestoreNames() {
     clearResult();
     setNamesShown(false);
     if (parsed.ok) {
-      setNameKey({ key: parsed.key, conflicts: parsed.conflicts });
+      setNameKey({ key: parsed.key, conflicts: parsed.conflicts, skippedLines: parsed.skippedLines });
       setKeyError('');
       setKeyText('');
     } else {
@@ -155,6 +162,7 @@ export default function RestoreNames() {
   const summary = result ? summaryOf(result) : '';
   const toCheck = result && result.checkThese.length + result.looseMentions.length + result.unknownLabels.length > 0;
   const count = nameKey?.key.size ?? 0;
+  const skipped = nameKey?.skippedLines ?? [];
 
   return (
     <div className="space-y-5">
@@ -170,8 +178,17 @@ export default function RestoreNames() {
           <>
             <p className="flex items-center gap-2 text-sm text-ink">
               <Lock size={16} aria-hidden="true" className="shrink-0" />
-              <span>Name key loaded: it holds {plural(count, 'name')}.</span>
+              <span>
+                Name key loaded: it holds {plural(count, 'name')}
+                {skipped.length > 0 && `, but ${plural(skipped.length, 'line')} could not be read`}.
+              </span>
             </p>
+            {skipped.length > 0 && (
+              <Alert tone="warning" title={`${plural(skipped.length, 'line')} in this key could not be read`}>
+                {skipped.length === 1 ? 'Line' : 'Lines'} {lineList(skipped)}. A name may be missing, or cut
+                short on the line above. Open the key file and check it, or use the original key.
+              </Alert>
+            )}
             {nameKey.conflicts.length > 0 && (
               <Alert tone="warning" title="Some labels will be left as they are">
                 The key gives more than one name for {nameKey.conflicts.join(', ')}.

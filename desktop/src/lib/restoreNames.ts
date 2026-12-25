@@ -9,7 +9,8 @@
 export type NameKey = Map<string, string>;
 
 export type KeyResult =
-  | { ok: true; key: NameKey; conflicts: string[] }
+  /** `skippedLines`: line numbers, from 1, that hold something unreadable. */
+  | { ok: true; key: NameKey; conflicts: string[]; skippedLines: number[] }
   | { ok: false; reason: 'empty' | 'not_a_key' | 'no_names' };
 
 export interface Replaced { label: string; name: string; count: number }
@@ -39,6 +40,15 @@ const TABLE_HEADING = /^LABEL\s*->\s*REAL NAME$/i;
 // "Copy key").
 const ROW = /^(\[[^[\]]{1,80}\])\s*(?:->|=)\s*(\S.*)$/;
 
+// "[Label] ->" with the name missing.
+const NAMELESS_ROW = /^\[[^[\]]{1,80}\]\s*(?:->|=)$/;
+const RULE = /^-+$/;
+// The sections after the table. Any other line with a rule under it ends the
+// table too, so a section added later is not read as names.
+const SECTION = /^(?:NAMES SHARED BY MORE THAN ONE PERSON|WHICH FILE CAME FROM WHICH|END OF KEY)$/i;
+// "Copy key" puts these straight after the names (PseudonymMap.ambiguity_notes).
+const NOTE = /^(?:- )?".*" is shared by /;
+
 // Labels the engine uses for things that have no single answer
 // (pseudonym_map.CATEGORY_LABELS, the fallbacks and the shared surname), in the
 // case the engine writes them.
@@ -67,7 +77,7 @@ function compact(inner: string): string {
   return fold(inner).replace(/ ?[#-]? ?(?=\d+$)/, '');
 }
 
-function buildKey(rows: [string, string][]): KeyResult {
+function buildKey(rows: [string, string][], skippedLines: number[] = []): KeyResult {
   const key: NameKey = new Map();
   const conflicts = new Set<string>();
   for (const [label, name] of rows) {
@@ -78,7 +88,7 @@ function buildKey(rows: [string, string][]): KeyResult {
   }
   conflicts.forEach((label) => key.delete(label));
   if (key.size === 0 && conflicts.size === 0) return { ok: false, reason: 'no_names' };
-  return { ok: true, key, conflicts: [...conflicts] };
+  return { ok: true, key, conflicts: [...conflicts], skippedLines };
 }
 
 export function parseKeyFile(text: string): KeyResult {
@@ -87,15 +97,27 @@ export function parseKeyFile(text: string): KeyResult {
 
   const heading = lines.findIndex((l) => TABLE_HEADING.test(l));
   const rows: [string, string][] = [];
-  // With the heading, only its table counts: the later sections also hold "->".
+  const skipped: number[] = [];
+  // With the heading, every line of its table should be a name. Without it, only
+  // a line that follows a name with no gap is known to belong to the table.
+  let inTable = heading >= 0;
   for (let i = heading + 1; i < lines.length; i++) {
-    const row = ROW.exec(lines[i]);
-    if (row) rows.push([row[1], row[2]]);
-    else if (heading >= 0 && lines[i] !== '' && !/^-+$/.test(lines[i])) break;
+    const line = lines[i];
+    const row = ROW.exec(line);
+    if (row) {
+      rows.push([row[1], row[2]]);
+      inTable = true;
+    } else if (SECTION.test(line) || (rows.length > 0 && line !== '' && !RULE.test(line) && RULE.test(lines[i + 1] ?? ''))) {
+      break;
+    } else if (line === '') {
+      inTable = heading >= 0;
+    } else if (!RULE.test(line) && !NOTE.test(line) && (inTable || NAMELESS_ROW.test(line))) {
+      skipped.push(i + 1);
+    }
   }
 
   if (rows.length === 0 && heading < 0) return { ok: false, reason: 'not_a_key' };
-  return buildKey(rows);
+  return buildKey(rows, skipped);
 }
 
 export function keyFromEntries(entries: { label: string; real_name: string }[]): KeyResult {
