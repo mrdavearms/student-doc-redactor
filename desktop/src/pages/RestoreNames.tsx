@@ -88,7 +88,18 @@ export default function RestoreNames() {
     setCopyError('');
   };
 
+  // The read in progress, if any. Whatever sets or drops the key ends it, so a
+  // slow file can never replace a later choice or undo "Start again".
+  const reading = useRef<FileReader | null>(null);
+  const stopReading = () => {
+    const reader = reading.current;
+    reading.current = null;
+    reader?.abort();
+  };
+  useEffect(() => stopReading, []);
+
   const applyKey = (parsed: KeyResult) => {
+    stopReading();
     clearResult();
     setNamesShown(false);
     if (parsed.ok) {
@@ -103,6 +114,7 @@ export default function RestoreNames() {
 
   const chooseFile = (file: File | undefined) => {
     if (!file) return;
+    stopReading();
     const fail = (message: string) => {
       setNameKey(null);
       clearResult();
@@ -110,12 +122,22 @@ export default function RestoreNames() {
     };
     if (file.size > MAX_KEY_BYTES) return fail('That file is too big to be a name key.');
     const reader = new FileReader();
-    reader.onload = () => applyKey(parseKeyFile(String(reader.result)));
-    reader.onerror = () => fail('That file could not be read. Try choosing it again, or paste its text below.');
+    reading.current = reader;
+    reader.onload = () => {
+      if (reading.current !== reader) return;
+      reading.current = null;
+      applyKey(parseKeyFile(String(reader.result)));
+    };
+    reader.onerror = () => {
+      if (reading.current !== reader) return;
+      reading.current = null;
+      fail('That file could not be read. Try choosing it again, or paste its text below.');
+    };
     reader.readAsText(file);
   };
 
   const dropKey = () => {
+    stopReading();
     setNameKey(null);
     setKeyError('');
     setNamesShown(false);
