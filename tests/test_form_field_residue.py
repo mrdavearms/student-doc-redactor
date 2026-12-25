@@ -343,3 +343,63 @@ def test_the_redacted_form_keeps_its_look(tmp_path):
     _redact(tmp_path)
     with fitz.open(str(tmp_path / "out.pdf")) as doc:
         assert doc[0].get_pixmap().samples == before
+
+
+class TestAFullNameWrittenInAnotherOrder:
+    """Only the full name is selected; the field has it surname first."""
+
+    FULL = "Zachary Quillfeather"
+
+    @pytest.mark.parametrize("value", [
+        "Quillfeather, Zachary",
+        "QUILLFEATHER,ZACHARY",
+        "Quillfeather/zachary",
+        "Quillfeather\nZachary James",
+        "Zachary James Quillfeather",
+        "Mother of Quillfeather; first name Zachary",
+        "Quillfeather's, Zachary",
+    ])
+    def test_the_field_goes(self, tmp_path, value):
+        _form(tmp_path / "in.pdf", [("A", "x"), ("Score", "85")],
+              lambda doc, w: doc.xref_set_key(w[0], "V", fitz.get_pdf_str(value)))
+        # The check objects to what the removal takes, so neither can drift.
+        assert not _verify(tmp_path / "in.pdf", [self.FULL])[0]
+        values, raw = _redact(tmp_path, [self.FULL])
+        assert values == ["85"]
+        assert b"quillfeather" not in raw.lower()
+
+    @pytest.mark.parametrize("value", [
+        "Zachary", "Quillfeather, Mary", "Zacharys Quillfeather", "Quillfeathers, Zachary"])
+    def test_one_of_the_words_alone_is_left(self, tmp_path, value):
+        _form(tmp_path / "in.pdf", [("A", value)])
+        assert _redact(tmp_path, [self.FULL])[0] == [value]
+
+    def test_the_words_must_share_a_field(self, tmp_path):
+        _form(tmp_path / "in.pdf", [("First", "Zachary"), ("Last", "Quillfeather")])
+        assert _redact(tmp_path, [self.FULL])[0] == ["Zachary", "Quillfeather"]
+
+    @pytest.mark.parametrize("selected, value", [
+        ("Zachary James Quillfeather", "Quillfeather, Zachary James"),
+        ("Zachary James Quillfeather", "Quillfeather, James Zachary"),
+        ("Pat O'Brien", "O\u2019Brien, Pat"),
+        ("Mei Li", "LI, Mei"),
+        ("Zo\u00eb Smith-Jones", "Smith-Jones, Zoe\u0308"),
+        ("J. Quillfeather", "Quillfeather, J."),
+    ])
+    def test_other_shapes_of_name(self, tmp_path, selected, value):
+        _form(tmp_path / "in.pdf", [("A", "x")],
+              lambda doc, w: doc.xref_set_key(w[0], "V", fitz.get_pdf_str(value)))
+        assert _redact(tmp_path, [selected])[0] == []
+
+    def test_a_long_answer(self, tmp_path):
+        """Too long to try every pair in, so words near each other are tried."""
+        words = [f"word{i}" for i in range(400)]
+        words[200:200] = ["Quillfeather,", "Zachary"]
+        _form(tmp_path / "in.pdf", [("A", " ".join(words)), ("B", " ".join(words[:200]))])
+        assert _redact(tmp_path, [self.FULL])[0] == [" ".join(words[:200])]
+
+    def test_page_text_is_not_judged_this_way(self, tmp_path):
+        """The rule is for form fields: on the page it would fail good files."""
+        _form(tmp_path / "in.pdf", [("A", "x")],
+              lambda doc, w: doc[0].insert_text((72, 400), "Quillfeather, Zachary"))
+        assert _redact(tmp_path, [self.FULL])[0] == ["x"]
