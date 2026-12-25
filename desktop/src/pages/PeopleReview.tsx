@@ -43,6 +43,9 @@ export default function PeopleReview() {
   // only shown when they still match what is typed, never against old labels.
   const [labelsFor, setLabelsFor] = useState<Record<string, string>>({});
   const [checking, setChecking] = useState(false);
+  // Why a typed role could not be checked. Moving on would let a role the
+  // engine refuses turn into "Other person" without anyone being told.
+  const [checkFailed, setCheckFailed] = useState<string | null>(null);
   const skipKey = useRef('');
 
   const requestBody = useCallback(() => {
@@ -254,6 +257,7 @@ export default function PeopleReview() {
           person_roles: effectiveRoleMap(people ?? [], chosen, ignoredPeople),
           person_custom_labels: custom,
         });
+        setCheckFailed(null);
         setLabels(res.labels);
         setLabelsFor(custom);
         const refused = typed.find((p) => roleRefusal(custom[p.full_name], res.labels[p.full_name]));
@@ -261,7 +265,14 @@ export default function PeopleReview() {
           document.getElementById(inputId(refused))?.focus();
           return;
         }
-      } catch { /* preview only: the run itself applies the same check */ } finally {
+      } catch (e) {
+        if (!stillHere()) return;
+        if (/no cached detection data/i.test((e as Error)?.message ?? '')) {
+          useStore.getState().setDetectionParamsKey('');
+        }
+        setCheckFailed(friendlyError(e));
+        return;
+      } finally {
         setChecking(false);
       }
       if (!stillHere()) return;
@@ -285,7 +296,11 @@ export default function PeopleReview() {
       <div className="space-y-5 [&_input]:scroll-mb-28 [&_select]:scroll-mb-28">
         <Alert tone="info" role="note" title="About the labels">
           <ul className="mt-1 list-disc space-y-1 pl-4">
-            <li>A label never contains any part of a name, not even initials.</li>
+            <li>The app’s own labels never contain any part of a name, not even initials.</li>
+            <li>
+              A role you type is checked, and refused if it contains a name the app knows. The app
+              cannot recognise every name, so never type a name or initials in a role.
+            </li>
             <li>
               Knowing that someone is a teacher rather than a paediatrician helps an AI tool
               read their comments properly.
@@ -332,6 +347,7 @@ export default function PeopleReview() {
                         value={value}
                         onChange={(e) => {
                           const v = e.target.value;
+                          setCheckFailed(null);
                           if (v === IGNORE) {
                             setPersonIgnored(p.full_name, true);
                             setCustomOpen({ ...customOpen, [p.full_name]: false });
@@ -363,6 +379,7 @@ export default function PeopleReview() {
                           placeholder="For example, Speech pathologist"
                           defaultValue={personCustomLabels[p.full_name] ?? ''}
                           maxLength={MAX_ROLE_LENGTH}
+                          onChange={() => setCheckFailed(null)}
                           onKeyDown={(e) => { if (e.key === 'Enter') commitCustomRole(p, e.currentTarget.value); }}
                           onBlur={(e) => commitCustomRole(p, e.target.value)}
                         />
@@ -389,6 +406,14 @@ export default function PeopleReview() {
 
       <LiveRegion message={status} />
       <div className="sticky bottom-0 z-10 -mx-4 mt-5 flex flex-wrap items-center justify-between gap-3 rounded-t-card border border-line bg-surface px-4 py-3">
+        {checkFailed !== null && (
+          <Alert tone="danger" className="basis-full" title="The role you typed could not be checked">
+            <p>{checkFailed} You can try again, or choose a role from the list instead.</p>
+            <Button variant="secondary" size="sm" className="mt-2" loading={checking} onClick={handleContinue}>
+              Check again
+            </Button>
+          </Alert>
+        )}
         <p aria-hidden="true" className="min-w-0 flex-1 basis-48 text-sm font-semibold text-ink">{status}</p>
         <div className="flex gap-2">
           <Button variant="secondary" onClick={() => navigateTo('document_review')}>

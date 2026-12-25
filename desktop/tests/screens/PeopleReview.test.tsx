@@ -54,7 +54,7 @@ describe('PeopleReview', () => {
     const { container } = render(<PeopleReview />);
     await role('Kim Vo');
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Kim Vo', 'Grace Young']);
-    expect(screen.getByText(/never contains any part of a name/)).toBeInTheDocument();
+    expect(screen.getByText(/own labels never contain any part of a name/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -120,6 +120,53 @@ describe('PeopleReview', () => {
     fireEvent.click(screen.getByRole('button', { name: /Continue to summary/ }));
     await waitFor(() => expect(state().currentScreen).toBe('final_confirmation'));
     expect(state().personCustomLabels['Kim Vo']).toBe('Tutor');
+  });
+
+  it('stays put when the role could not be checked, and tries again', async () => {
+    const { container } = render(<PeopleReview />);
+    await userEvent.selectOptions(await role('Kim Vo'), '__custom__');
+    vi.mocked(api.deidentifyLabels).mockRejectedValue(new Error('boom'));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Role in your words for Kim Vo' }), 'Grace’s tutor');
+    await userEvent.click(screen.getByRole('button', { name: /Continue to summary/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/The role you typed could not be checked/);
+    expect(state().currentScreen).toBe('people_review');
+    expect(await axeViolations(container)).toEqual([]);
+
+    expect(screen.getByRole('button', { name: /Continue to summary/ })).toHaveFocus();
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(screen.getByRole('button', { name: 'Check again' })).toHaveFocus();
+
+    // Working again: the refusal is seen, not swallowed.
+    vi.mocked(api.deidentifyLabels).mockImplementation(async (b) => ({ labels: labelsFrom(b) }));
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/contains someone’s name/);
+    expect(state().currentScreen).toBe('people_review');
+    const box = screen.getByRole('textbox', { name: 'Role in your words for Kim Vo' });
+    await userEvent.clear(box);
+    await userEvent.type(box, 'Tutor');
+    await userEvent.click(screen.getByRole('button', { name: /Continue to summary/ }));
+    await waitFor(() => expect(state().currentScreen).toBe('final_confirmation'));
+  });
+
+  it('asks for a fresh scan when the engine no longer holds this one (rule 41)', async () => {
+    render(<PeopleReview />);
+    await userEvent.selectOptions(await role('Kim Vo'), '__custom__');
+    state().setDetectionParamsKey('fp');
+    vi.mocked(api.deidentifyLabels).mockRejectedValue(new Error('no cached detection data'));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Role in your words for Kim Vo' }), 'Tutor');
+    await userEvent.click(screen.getByRole('button', { name: /Continue to summary/ }));
+    await screen.findByRole('alert');
+    expect(state().detectionParamsKey).toBe('');
+    expect(state().currentScreen).toBe('people_review');
+  });
+
+  it('promises only what the app can check about labels', async () => {
+    render(<PeopleReview />);
+    await role('Kim Vo');
+    const note = screen.getByRole('note');
+    expect(note).not.toHaveTextContent(/A label never contains/);
+    expect(note).toHaveTextContent(/The app’s own labels never contain any part of a name/);
+    expect(note).toHaveTextContent(/cannot recognise every name.*never type a name or initials/);
   });
 
   it('can ignore someone and change back', async () => {
