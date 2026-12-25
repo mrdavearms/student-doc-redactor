@@ -1059,7 +1059,11 @@ class PDFRedactor:
                 for w in page.widgets():
                     if w.field_name == name:
                         xref = w.xref  # capture before deletion
-                        page.delete_widget(w)
+                        # Not page.delete_widget(w): it also builds the NEXT
+                        # widget, which holds a second handle on the source PDF
+                        # that doc.close() does not release. On Windows that
+                        # left the teacher's original locked after the run.
+                        page.delete_annot(w._annot)
                         self._clear_inherited_field_values(page.parent, xref, redacted_texts)
                         break
             except Exception:
