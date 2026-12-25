@@ -10,13 +10,13 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Dict, List, Optional, Set, Tuple
 
-from src.core.pii_detector import PIIDetector, PIIMatch
+from src.core.filename_pii import strip_names_from_filename
+from src.core.pii_detector import PIIMatch
 from src.core.redactor import (
     PDFRedactor,
     RedactionItem,
     folder_holds,
     is_same_file,
-    strip_pii_from_filename,
 )
 from src.core.logger import RedactionLogger, LogEntry
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
@@ -146,28 +146,12 @@ class RedactionService:
         # 2. Initialise logger
         logger = RedactionLogger(request.folder_path, request.student_name)
 
-        # 2b. Build name variations for filename stripping
-        # Use PIIDetector to get student name variations, then append parent/family/org names
-        _detector = PIIDetector(
-            request.student_name,
-            request.parent_names,
-            request.family_names,
-            organisation_names=request.organisation_names,
-        )
-        name_variations = list(_detector.name_variations)
-        # Nicknames are redacted in the document, so strip them from the
-        # filename as well: "Joe Bloggs Report.pdf" for student Joseph.
-        name_variations.extend(getattr(_detector, '_nickname_variations', []))
-        for name in request.parent_names + request.family_names:
-            if len(name) >= 3 and name not in name_variations:
-                name_variations.append(name)
-        # Include organisation name variations (full name + words ≥3 chars)
-        for org in request.organisation_names:
-            if org and org not in name_variations:
-                name_variations.append(org)
-            for word in org.split():
-                if len(word) >= 3 and word not in name_variations:
-                    name_variations.append(word)
+        # 2b. How to take the names out of an output filename
+        def safe_stem(doc: Path) -> str:
+            return strip_names_from_filename(
+                doc.stem, request.student_name, request.parent_names,
+                request.family_names, request.organisation_names,
+            )
 
         # 2c. Resolve a user-chosen output filename, if any. Only honoured for a
         # single document — see RedactionRequest.custom_output_filename.
@@ -205,7 +189,7 @@ class RedactionService:
                 user_selections=request.user_selections,
                 redacted_folder=redacted_folder,
                 logger=logger,
-                name_variations=name_variations,
+                safe_stem=safe_stem(doc),
                 redact_header_footer=request.redact_header_footer,
                 output_filename_override=filename_override,
                 claimed_names=claimed_names,
@@ -290,7 +274,7 @@ class RedactionService:
         user_selections: Dict[str, bool],
         redacted_folder: Path,
         logger: RedactionLogger,
-        name_variations: List[str] = None,
+        safe_stem: str = "document",
         redact_header_footer: bool = False,
         output_filename_override: Optional[str] = None,
         claimed_names: Optional[Set[str]] = None,
@@ -356,8 +340,7 @@ class RedactionService:
             # them about replacing an existing file — so no collision guard.
             output_filename = output_filename_override
         else:
-            # Compute safe output filename (strips PII from stem)
-            safe_stem = strip_pii_from_filename(doc.stem, name_variations or [])
+            # safe_stem already has the names taken out
             output_filename = f"{safe_stem}_redacted.pdf"
 
             # Collision guard: another document may strip to the same name,
