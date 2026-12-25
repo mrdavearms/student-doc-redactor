@@ -31,7 +31,7 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 ## Wave 3
 
 - G Review screen: DOING
-- H Finish screens: DOING
+- H Finish screens: DONE, merged 192f9db (on the merge: desktop 544 passed, lint 0 errors, build ok). Not checked in the real app: single-file Save As, Open folder and delete buttons, a real set-aside file, the shell acting on the run flag. Polish: the verdict line and the first 'Before you share' item repeat each other. Engine follow-ups given to E2
 
 ## Wave 4
 
