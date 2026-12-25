@@ -133,6 +133,7 @@ class TestSecondRunKeepsTheFirst:
         assert results.log_path is not None
         assert (tmp_path / "redaction_log.txt").read_text(encoding="utf-8").count("END OF LOG") == 2
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
     @pytest.mark.parametrize("mode", [0o600, 0o640])
     def test_the_logs_permissions_are_kept(self, tmp_path, mode):
         _, path = self._save(tmp_path, "first.pdf")

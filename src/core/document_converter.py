@@ -404,6 +404,9 @@ class DocumentConverter:
             else:
                 results['skipped_files'].append(
                     {'name': entry.name, 'reason': _skip_reason(entry)})
+        # Path ordering ignores case on Windows and not on macOS; sort by the
+        # name itself so the list reads the same on both.
+        results['skipped_files'].sort(key=lambda s: s['name'])
 
         # Process Word files. Each conversion gets its own sub-folder:
         # LibreOffice names the output after the source stem, so "Report.doc"
