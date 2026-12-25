@@ -90,7 +90,7 @@ describe('FinalConfirmation', () => {
     vi.spyOn(api, 'redact').mockRejectedValue(new RunInProgressError());
     const { container } = render(<FinalConfirmation />);
     await userEvent.click(screen.getByRole('button', { name: 'Black out and save' }));
-    expect(await screen.findByText(/still working on the previous documents/)).toBeInTheDocument();
+    expect(await screen.findByText(/still finishing the last run/)).toBeInTheDocument();
     expect(flags()).toEqual([true, false]);
     expect(await axeViolations(container)).toEqual([]);
   });

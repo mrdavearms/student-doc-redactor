@@ -10,8 +10,9 @@ import { pagesPhrase } from './reviewGroups';
 export type CheckState = 'complete' | 'unread' | 'unconfirmed';
 
 export function checkState(doc: Pick<DocumentPII, 'unread_pages' | 'not_fully_checked'>): CheckState {
-  if (doc.not_fully_checked || (doc.unread_pages?.length ?? 0) > 0) return 'unread';
-  if (doc.unread_pages === undefined || doc.not_fully_checked === undefined) return 'unconfirmed';
+  if (doc.not_fully_checked === true || (Array.isArray(doc.unread_pages) && doc.unread_pages.length > 0)) return 'unread';
+  // Missing, null or the wrong type: the engine did not say.
+  if (!Array.isArray(doc.unread_pages) || typeof doc.not_fully_checked !== 'boolean') return 'unconfirmed';
   return 'complete';
 }
 

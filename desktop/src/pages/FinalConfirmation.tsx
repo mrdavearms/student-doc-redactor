@@ -10,7 +10,7 @@ import { holdSensitive } from '../lib/pasteResult';
 import HelpTip from '../components/HelpTip';
 import RedactionProgress from '../components/RedactionProgress';
 import CancelledRun, { type CancelOutcome } from '../components/CancelledRun';
-import { filesNeverOpened } from '../lib/finishNotChecked';
+import { filesNeverOpened, leftOutCount } from '../lib/finishNotChecked';
 import { Alert, Button, Card, Dialog, PageHeader, cn } from '../components/ui';
 import { whileRunInProgress } from '../lib/finishRun';
 import { pagesText } from '../lib/finishVerdict';
@@ -320,8 +320,8 @@ export default function FinalConfirmation() {
         deidentify={isDeidentify}
         selectedCommonWord={detectionResults.documents.some((d) =>
           d.matches.some((m, i) => m.common_word && userSelections[`${d.path}_${i}`]))}
-        neverOpened={conversionResults
-          ? filesNeverOpened(conversionResults, detectionResults) : null}
+        neverOpened={filesNeverOpened(conversionResults, detectionResults)}
+        leftOut={leftOutCount(conversionResults, detectionResults)}
         onDone={() => {
           setCancelled(false);
           setCancelOutcome(null);

@@ -2,9 +2,11 @@
 import type {
   ConversionResults, DeidentifyDocumentResult, DetectionResults, DocumentResult,
 } from '../types';
+import { preparationProblem } from './conversionReason';
 import { friendlyDocumentError, verificationCouldNotRun } from './errorMessage';
 import { pagesText } from './finishVerdict';
 import { isUnchecked } from './finishDocuments';
+import { tidyDocument } from './finishReply';
 import { basename } from './paths';
 
 export interface NotCheckedFile {
@@ -20,31 +22,45 @@ export interface NotCheckedFile {
 const OWN_FOLDER = /^(redacted|deidentified)(_\d+)?$/i;
 const OWN_FILE = /^(redaction_log\.txt|deidentification_log\.txt|DO-NOT-UPLOAD-name-key.*\.txt)$/i;
 
+const items = <T>(v: T[] | null | undefined): T[] => (Array.isArray(v) ? v : []);
+
+/** How many files never reached the run, or `null` when a list is missing. */
+export function leftOutCount(
+  conversion: ConversionResults | null,
+  detection: DetectionResults | null,
+): number | null {
+  const lists = [
+    conversion?.password_protected, conversion?.failed_conversions, conversion?.skipped_files,
+    detection?.failed_documents,
+  ];
+  return lists.every(Array.isArray) ? filesNeverOpened(conversion, detection).length : null;
+}
+
 /** Files in the chosen place that never reached the run. */
 export function filesNeverOpened(
   conversion: ConversionResults | null,
   detection: DetectionResults | null,
 ): NotCheckedFile[] {
   const out: NotCheckedFile[] = [];
-  for (const path of conversion?.password_protected ?? []) {
+  for (const path of items(conversion?.password_protected)) {
     out.push({
       id: `pw:${path}`, name: basename(path), reason: 'It has a password.',
       action: 'Remove the password, then run it again.',
     });
   }
-  for (const f of conversion?.failed_conversions ?? []) {
+  for (const f of items(conversion?.failed_conversions)) {
     out.push({
-      id: `conv:${f.path}`, name: basename(f.path), reason: friendlyDocumentError(f.reason),
+      id: `conv:${f.path}`, name: basename(f.path), reason: preparationProblem(f.reason).plain,
       action: 'Open it, save it again as a PDF, then run that copy.',
     });
   }
-  for (const f of detection?.failed_documents ?? []) {
+  for (const f of items(detection?.failed_documents)) {
     out.push({
       id: `scan:${f.path}`, name: f.filename, reason: friendlyDocumentError(f.reason),
       action: 'Check that it opens, then run it again.',
     });
   }
-  for (const f of conversion?.skipped_files ?? []) {
+  for (const f of items(conversion?.skipped_files)) {
     // Hidden files and Word's lock files are not documents.
     if (f.reason === 'hidden_or_lock') continue;
     if (f.reason === 'subfolder') {
@@ -68,7 +84,7 @@ export function filesNeverOpened(
 export function documentsNotChecked(
   documents: (DocumentResult | DeidentifyDocumentResult)[],
 ): NotCheckedFile[] {
-  return documents.flatMap((d, i): NotCheckedFile[] => {
+  return documents.map(tidyDocument).flatMap((d, i): NotCheckedFile[] => {
     const id = `run:${i}:${d.document_name}`;
     const name = d.document_name;
     if (d.verification_failures.length > 0 || d.quarantine_path) {

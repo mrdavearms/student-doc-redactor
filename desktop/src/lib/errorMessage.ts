@@ -9,7 +9,7 @@ const PATTERNS: Array<[RegExp, string]> = [
   // error full of file paths, and it means the checker never ran, not that it
   // found anything.
   [/OCR verification error[\s\S]*(dyld|librar|\.dylib|\.dll|tesseract is not installed)/i, CHECKER_COULD_NOT_RUN],
-  [/run_in_progress/i, 'The app is still working on the previous documents. Wait for it to finish.'],
+  [/run_in_progress/i, 'The app is still finishing the last run. Wait for it to finish, then try again.'],
   [/not part of this session/i,
     "The app can only open folders it has used since it started. Open the folder yourself from Finder or File Explorer."],
   [/preview not available/i, "That page can't be previewed here. Open the file from its folder instead."],

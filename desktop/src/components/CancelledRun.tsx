@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import { friendlyDocumentError, friendlyError } from '../lib/errorMessage';
 import { documentVerdict, isConfirmedChecked, runVerdict } from '../lib/finishDocuments';
+import { tidyRun } from '../lib/finishReply';
 import { documentsNotChecked, type NotCheckedFile } from '../lib/finishNotChecked';
 import FailedDocumentsNotice from './FailedDocumentsNotice';
 import { BeforeYouShare, VerdictLine } from './FinishParts';
@@ -37,11 +38,12 @@ function List({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-export default function CancelledRun({ outcome, outputFolder, deidentify, selectedCommonWord, neverOpened, onDone }: {
+export default function CancelledRun({ outcome, outputFolder, deidentify, selectedCommonWord, neverOpened, leftOut, onDone }: {
   outcome: CancelOutcome | null;
   selectedCommonWord: boolean;
-  /** Files that never reached the run; `null` if not known. */
-  neverOpened: NotCheckedFile[] | null;
+  /** Files that never reached the run, and how many: `null` if not known. */
+  neverOpened: NotCheckedFile[];
+  leftOut: number | null;
   outputFolder: string;
   deidentify: boolean;
   onDone: () => void;
@@ -51,13 +53,13 @@ export default function CancelledRun({ outcome, outputFolder, deidentify, select
   const [problem, setProblem] = useState('');
   const folder = useOpenFolder();
 
-  const run = outcome?.kind === 'results' ? outcome.results : null;
+  const run = outcome?.kind === 'results' ? tidyRun(outcome.results) : null;
   const documents: (DocumentResult | DeidentifyDocumentResult)[] = run?.document_results ?? [];
   // The same judgement and the same list as the completion screens.
   const verdict = run && documents.length > 0
-    ? runVerdict(run, { notLookedAt: neverOpened?.length ?? null, cancelled: true })
+    ? runVerdict(run, { notLookedAt: leftOut, cancelled: true })
     : null;
-  const count = neverOpened?.length ?? 0;
+  const count = neverOpened.length;
   const items = !run || !verdict ? [] : 'redacted_folder' in run
     ? redactShareItems(run, { selectedCommonWord, neverOpened: count })
     : deidentifyShareItems(run, { neverOpened: count, needsReview: verdict.tone !== 'success' });
@@ -120,7 +122,7 @@ export default function CancelledRun({ outcome, outputFolder, deidentify, select
 
       {verdict && <VerdictLine verdict={verdict} />}
       <BeforeYouShare items={items} />
-      {run && <FailedDocumentsNotice files={[...documentsNotChecked(documents), ...(neverOpened ?? [])]} />}
+      {run && <FailedDocumentsNotice files={[...documentsNotChecked(documents), ...neverOpened]} />}
 
       {outcome?.kind === 'error' && (
         <List title="Written, not confirmed" items={files.map((f) => `${basename(f)}${gone(f)}`)} />

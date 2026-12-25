@@ -10,6 +10,7 @@ export interface DependencyRow {
 }
 
 export function dependencyRows(deps: DependencyStatus): DependencyRow[] {
+  const why = deps.tesseract_message ? ` What the app was told: ${deps.tesseract_message}.` : '';
   const rows: DependencyRow[] = [
     {
       id: 'word',
@@ -25,7 +26,7 @@ export function dependencyRows(deps: DependencyStatus): DependencyRow[] {
       ready: deps.tesseract_ok,
       detail: deps.tesseract_ok
         ? 'Words on scanned pages and in pictures can be read.'
-        : 'Scanned pages and pictures cannot be read until this works. Names on them will not be found.',
+        : `Scanned pages and pictures cannot be read until this works. Names on them will not be found.${why}`,
     },
   ];
   // Older replies leave this out. Say nothing rather than guess.

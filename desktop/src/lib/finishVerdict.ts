@@ -30,6 +30,11 @@ export interface VerdictDocument {
   /** An older, unchecked file is still in the folder under a trusted name.
    *  `undefined` means a redaction result did not say. */
   staleOutput: boolean | undefined;
+  /** An earlier copy, not made by this run, is beside the new one.
+   *  `undefined` means the engine did not say. */
+  earlierOutput: boolean | undefined;
+  /** Part of the engine's answer was missing or unreadable. */
+  incomplete: boolean;
 }
 
 export interface VerdictFacts {
@@ -44,6 +49,10 @@ export interface VerdictFacts {
   verificationFailureCount: number;
   /** Already resolved: anything but an explicit `false` from the engine is true. */
   outputHoldsOriginals: boolean;
+  /** The run as a whole reported scanned pages. */
+  scannedPagesReported: boolean;
+  /** Part of the engine's answer about the run was missing or unreadable. */
+  incomplete: boolean;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -92,6 +101,8 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   if (facts.cancelled) gaps.push('the run was stopped early');
   const missing = facts.expectedCount - docs.length;
   if (missing > 0) gaps.push(`${plural(missing, 'document')} ${missing === 1 ? 'has' : 'have'} no result`);
+  // More results than the run says it had: the two cannot both be right.
+  if (missing < 0) gaps.push('the counts from this run do not agree, so check the files yourself');
   for (const d of docs) {
     if (d.unreadPages?.length) gaps.push(`${d.name}: ${pagesText(d.unreadPages)} could not be read`);
     else if (d.notFullyChecked === true) gaps.push(`${d.name} was not fully checked`);
@@ -107,6 +118,17 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   if (unsure.length) {
     gaps.push(`the app could not confirm that no older file is left in the folder (${listed(unsure.map((d) => d.name))})`);
   }
+  const earlier = docs.filter((d) => d.earlierOutput === true);
+  if (earlier.length) {
+    gaps.push(`an earlier copy that this run did not make is also in the folder (${listed(earlier.map((d) => d.name))})`);
+  }
+  const earlierUnsure = docs.filter((d) => d.earlierOutput === undefined);
+  if (earlierUnsure.length) {
+    gaps.push(`the app could not confirm that no earlier copy is in the folder (${listed(earlierUnsure.map((d) => d.name))})`);
+  }
+  const partial = docs.filter((d) => d.incomplete);
+  if (partial.length) gaps.push(`the app could not confirm the whole result for ${listed(partial.map((d) => d.name))}`);
+  else if (facts.incomplete) gaps.push('the app could not confirm the whole result of this run');
   const expectedClean = docs.filter((d) => d.success && d.notFullyChecked === false).length;
   if (!gaps.length && (facts.cleanCount === undefined || facts.cleanCount !== expectedClean)) {
     gaps.push('the counts from this run do not agree, so check the files yourself');
@@ -123,6 +145,7 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   if (untouched.length) look.push(`nothing was removed from ${listed(untouched.map((d) => d.name))}`);
   const scanned = docs.filter((d) => d.scanned);
   if (scanned.length) look.push(`read the scanned pages in ${listed(scanned.map((d) => d.name))}`);
+  else if (facts.scannedPagesReported) look.push('read the scanned pages');
   if (facts.outputHoldsOriginals) look.push('the output folder also holds your originals');
   if (!docs.length) look.push('no documents were processed');
   if (look.length) {
@@ -139,22 +162,31 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
 }
 
 export interface PasteFacts {
-  /** Items the engine could not confirm were removed. */
-  leftovers: number;
+  /** Items the engine could not confirm were removed; `null` if it did not say. */
+  leftovers: number | null;
   /** Words that still look like names; `null` if that result is not to hand. */
   possibleNames: number | null;
-  replacements: number;
+  replacements: number | null;
 }
 
+const known = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+
 export function pasteVerdict({ leftovers, possibleNames, replacements }: PasteFacts): Verdict {
-  if (leftovers > 0) {
+  if (known(leftovers) && leftovers > 0) {
     return {
       tone: 'danger',
       title: 'Do not share this text yet',
       detail: `${plural(leftovers, 'item')} may still be visible.`,
     };
   }
-  if (possibleNames === null) {
+  if (!known(leftovers) || !known(replacements)) {
+    return {
+      tone: 'warning',
+      title: 'Checked, with gaps',
+      detail: 'The app could not confirm that everything was removed. Read the text before you share it.',
+    };
+  }
+  if (!known(possibleNames)) {
     return {
       tone: 'warning',
       title: 'Checked, with gaps',

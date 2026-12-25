@@ -4,9 +4,10 @@ import type { DocumentResult } from '../types';
 import { basename } from '../lib/paths';
 import { friendlyDocumentError } from '../lib/errorMessage';
 import {
-  hasStaleOutput, isConfirmedChecked, isUnchecked, scanMessages, staleWarning, unreadMessages,
+  earlierOutput, earlierWarning, hasStaleOutput, isConfirmedChecked, isUnchecked, scanMessages, staleWarning, unreadMessages,
 } from '../lib/finishDocuments';
 import { pagesText } from '../lib/finishVerdict';
+import { countsInPlainWords } from '../lib/reviewGroups';
 import { Alert, Badge, type BadgeTone } from './ui';
 
 interface DocumentCardProps {
@@ -32,6 +33,7 @@ function statusOf(d: DocumentResult): Status {
   if (hasStaleOutput(d)) return { tone: 'danger', label: 'Older file present', Icon: OctagonAlert, ink: 'text-danger' };
   if (isUnchecked(d)) return { tone: 'warning', label: 'Not fully checked', Icon: TriangleAlert, ink: 'text-warning' };
   if (!isConfirmedChecked(d)) return { tone: 'warning', label: 'Not confirmed', Icon: CircleHelp, ink: 'text-warning' };
+  if (earlierOutput(d)) return { tone: 'warning', label: 'Earlier copy present', Icon: TriangleAlert, ink: 'text-warning' };
   if (scanMessages(d).length > 0) return { tone: 'warning', label: 'Read the scanned pages', Icon: TriangleAlert, ink: 'text-warning' };
   if (d.items_redacted === 0) return { tone: 'warning', label: 'Nothing removed', Icon: TriangleAlert, ink: 'text-warning' };
   return { tone: 'success', label: 'Checked', Icon: CircleCheck, ink: 'text-success' };
@@ -49,7 +51,7 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
   const unread = unreadMessages(result);
   const scans = scanMessages(result);
   const status = statusOf(result);
-  const categoryEntries = Object.entries(categoryCounts).sort(([, a], [, b]) => b - a);
+  const categoryEntries = countsInPlainWords(categoryCounts);
 
   return (
     <div className="rounded-card border border-line bg-surface">
@@ -77,6 +79,12 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
       {hasStaleOutput(result) && (
         <Alert tone="danger" role="group" className="mx-3 mb-3">
           <p className="break-words">{staleWarning(result)}</p>
+        </Alert>
+      )}
+
+      {result.success && earlierOutput(result) && (
+        <Alert tone="warning" role="group" className="mx-3 mb-3">
+          <p className="break-words">{earlierWarning(result)}</p>
         </Alert>
       )}
 

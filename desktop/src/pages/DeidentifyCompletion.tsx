@@ -5,9 +5,11 @@ import { api } from '../api';
 import { friendlyError } from '../lib/errorMessage';
 import { basename } from '../lib/paths';
 import {
-  hasStaleOutput, isConfirmedChecked, isUnchecked, runVerdict, scanMessages, staleWarning,
+  earlierOutput, earlierWarning, hasStaleOutput, isConfirmedChecked, isUnchecked, runVerdict, scanMessages, staleWarning,
 } from '../lib/finishDocuments';
-import { documentsNotChecked, filesNeverOpened } from '../lib/finishNotChecked';
+import { useStillHere } from '../hooks/useStillHere';
+import { tidyRun } from '../lib/finishReply';
+import { documentsNotChecked, filesNeverOpened, leftOutCount } from '../lib/finishNotChecked';
 import FailedDocumentsNotice from '../components/FailedDocumentsNotice';
 import { BeforeYouShare, LogPanel, OutputActions, VerdictLine } from '../components/FinishParts';
 import { DeleteFlagged } from '../components/FinishNotices';
@@ -16,7 +18,13 @@ import { Badge, Button, Card, LiveRegion, PageHeader } from '../components/ui';
 import type { DeidentifyDocumentResult } from '../types';
 
 export default function DeidentifyCompletion() {
-  const { deidentifyResults, detectionResults, conversionResults, reset, setError } = useStore();
+  const { reset, setError } = useStore();
+  const stillHere = useStillHere();
+  // Taken once, when the screen opens: see Completion.
+  const [{ deidentifyResults, detectionResults, conversionResults }] = useState(() => {
+    const s = useStore.getState();
+    return { ...s, deidentifyResults: s.deidentifyResults && tidyRun(s.deidentifyResults) };
+  });
   // Output text lives in COMPONENT state only (rule 24's principle): it is
   // de-identified, but the store should not accumulate document bodies.
   const [previews, setPreviews] = useState<Record<string, string>>({});
@@ -31,9 +39,8 @@ export default function DeidentifyCompletion() {
   const quarantined = r.document_results
     .map((d) => d.quarantine_path)
     .filter((p): p is string => Boolean(p));
-  const listKnown = conversionResults !== null && detectionResults !== null;
   const neverOpened = filesNeverOpened(conversionResults, detectionResults);
-  const verdict = runVerdict(r, { notLookedAt: listKnown ? neverOpened.length : null });
+  const verdict = runVerdict(r, { notLookedAt: leftOutCount(conversionResults, detectionResults) });
   const items = deidentifyShareItems(r, {
     neverOpened: neverOpened.length,
     needsReview: verdict.tone !== 'success',
@@ -54,7 +61,7 @@ export default function DeidentifyCompletion() {
       setCopied(path);
       setTimeout(() => setCopied((c) => (c === path ? null : c)), 2000);
     } catch (e) {
-      setError(friendlyError(e));
+      if (stillHere()) setError(friendlyError(e));
     }
   };
 
@@ -66,6 +73,7 @@ export default function DeidentifyCompletion() {
   const badge = (d: DeidentifyDocumentResult) => {
     if (hasStaleOutput(d)) return <Badge tone="danger">Older file present</Badge>;
     if (!d.success) return <Badge tone="danger">Needs review</Badge>;
+    if (earlierOutput(d) && !isUnchecked(d)) return <Badge tone="warning">Earlier copy present</Badge>;
     const clean = isConfirmedChecked(d) && scanMessages(d).length === 0
       && d.items_replaced > 0 && (d.leftover_name_warnings?.length ?? 0) === 0;
     return clean
@@ -116,7 +124,7 @@ export default function DeidentifyCompletion() {
                         aria-expanded={Boolean(openPreview[d.output_path])}
                         onClick={async () => {
                           const open = !openPreview[d.output_path!];
-                          if (open) await fetchText(d.output_path!).catch((e) => setError(friendlyError(e)));
+                          if (open) await fetchText(d.output_path!).catch((e) => { if (stillHere()) setError(friendlyError(e)); });
                           setOpenPreview((prev) => ({ ...prev, [d.output_path!]: open }));
                         }}
                       >
@@ -129,6 +137,9 @@ export default function DeidentifyCompletion() {
                 </div>
                 {hasStaleOutput(d) && (
                   <p className="text-sm font-semibold text-danger">{staleWarning(d)}</p>
+                )}
+                {d.success && earlierOutput(d) && (
+                  <p className="text-sm text-warning">{earlierWarning(d)}</p>
                 )}
                 {d.output_path && openPreview[d.output_path] && previews[d.output_path] && (
                   <pre
