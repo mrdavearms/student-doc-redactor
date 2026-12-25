@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Sidebar from './Sidebar';
-import { LiveRegion, Progress } from './ui';
+import { Button, LiveRegion, Progress } from './ui';
 import { useStore } from '../store';
 import type { UpdateState } from '../hooks/useUpdater';
 
@@ -27,6 +27,30 @@ export default function Layout({ children, updateState, onCheckForUpdates }: Lay
   useLayoutEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [currentScreen]);
+
+  const navigateTo = useStore((s) => s.navigateTo);
+  const setLoading = useStore((s) => s.setLoading);
+  const coverRef = useRef<HTMLDivElement>(null);
+  // Preparing and scanning stop when their screen closes, so they can be left.
+  // Anything else covered here has to finish.
+  const canCancel = currentScreen === 'conversion_status' || currentScreen === 'text_scan';
+
+  // The page goes inert under the cover, which would drop keyboard focus.
+  // Hold it on the cover, then give it back if the same control is still there.
+  useEffect(() => {
+    if (!loading) return;
+    const before = document.activeElement;
+    coverRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (before instanceof HTMLElement && before !== document.body && before.isConnected) {
+        requestAnimationFrame(() => {
+          const lost = !document.activeElement || document.activeElement === document.body
+            || !document.activeElement.isConnected;
+          if (lost && before.isConnected) before.focus({ preventScroll: true });
+        });
+      }
+    };
+  }, [loading]);
 
   // Moved by hand, not by the link's hash: the page stays at the same URL.
   const skipToMain = (e: React.MouseEvent) => {
@@ -55,20 +79,35 @@ export default function Layout({ children, updateState, onCheckForUpdates }: Lay
         {/* Loading overlay */}
         <AnimatePresence>
           {loading && (
+            // Fixed to the window, not to the page: a long page scrolls, and a
+            // cover that scrolled with it left the buttons below it bare.
             <motion.div
+              ref={coverRef}
+              tabIndex={-1}
+              data-testid="busy-cover"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="absolute inset-0 z-50 flex items-center justify-center bg-paper/90"
+              className="fixed inset-y-0 left-64 right-0 z-50 flex items-center justify-center bg-paper/90 focus:outline-none"
             >
               <div className="w-full max-w-xs px-6 text-center">
                 <Progress label={loadingMessage || 'Working'} />
+                {canCancel && (
+                  <Button variant="secondary" size="sm" className="mt-4" onClick={() => {
+                    navigateTo('folder_selection');
+                    setLoading(false);
+                  }}>
+                    Cancel and go back
+                  </Button>
+                )}
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Page content with animated transitions */}
+        {/* Page content with animated transitions. Nothing in it can be
+            reached, by mouse, keyboard or screen reader, while covered. */}
+        <div inert={loading} aria-hidden={loading || undefined}>
         <AnimatePresence mode="wait">
           <motion.div
             key={currentScreen}
@@ -82,6 +121,7 @@ export default function Layout({ children, updateState, onCheckForUpdates }: Lay
             {children}
           </motion.div>
         </AnimatePresence>
+        </div>
 
         <LiveRegion message={loading ? loadingMessage : ''} />
       </main>
