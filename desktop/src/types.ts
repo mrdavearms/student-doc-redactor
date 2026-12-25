@@ -9,7 +9,8 @@ export type Screen =
   | 'no_pii_found'
   | 'people_review'
   | 'final_confirmation'
-  | 'completion';
+  | 'completion'
+  | 'restore_names';
 
 /** What the user picked to clean: one document, a whole folder, or pasted text */
 export type InputMode = 'file' | 'folder' | 'paste';
