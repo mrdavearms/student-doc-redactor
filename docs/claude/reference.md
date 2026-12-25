@@ -7,7 +7,6 @@ key-files map, the dependency list or the known-gaps history.
 
 | File | Purpose |
 |------|---------|
-| `app.py` | Streamlit entry point, CSS, screen router |
 | `src/core/pii_orchestrator.py` | **Main detection entry point** — merges all engines |
 | `src/core/pii_detector.py` | Regex engine + `PIIMatch` dataclass definition |
 | `src/core/presidio_recognizers.py` | 6 custom Australian Presidio recognizers |
@@ -23,8 +22,6 @@ key-files map, the dependency list or the known-gaps history.
 | `src/core/document_converter.py` | LibreOffice Word → PDF conversion |
 | `src/core/binary_resolver.py` | Cross-platform Tesseract/LibreOffice path resolution |
 | `src/core/logger.py` | Audit log generation and save |
-| `src/core/session_state.py` | All `st.session_state` keys and `navigate_to()` |
-| `src/ui/screens.py` | All Streamlit screens (largest file) |
 | `src/services/conversion_service.py` | Framework-agnostic conversion business logic |
 | `src/services/detection_service.py` | Framework-agnostic PII detection business logic |
 | `src/services/redaction_service.py` | Framework-agnostic redaction orchestration + custom output path |
@@ -78,18 +75,16 @@ key-files map, the dependency list or the known-gaps history.
 
 ### Python (two requirements files)
 
-**`requirements.txt`** (Streamlit app):
-- `streamlit>=1.31.0` — UI framework
-- `pymupdf>=1.23.0` — PDF redaction (`import fitz`)
-- `pytesseract>=0.3.10` — OCR
-- `Pillow>=10.2.0` — Image handling for OCR verification
-- `python-docx>=1.1.0` — Word file handling
-- `presidio-analyzer>=2.2.0` — Microsoft NER framework
-- `spacy>=3.7.0` — NLP backend for Presidio
+**`requirements-desktop.txt`** (what the app ships, installed with `constraints-desktop.txt`):
+- `pymupdf` — PDF redaction (`import fitz`)
+- `pytesseract` — OCR
+- `Pillow` — Image handling for OCR verification
+- `python-docx` — Word file handling
+- `presidio-analyzer` — Microsoft NER framework
+- `spacy` — NLP backend for Presidio
+- `fastapi` + `uvicorn[standard]` — API layer
 
-**`requirements-desktop.txt`** (Desktop app — no Streamlit, adds FastAPI):
-- All of the above minus Streamlit, plus:
-- `fastapi>=0.110.0` + `uvicorn[standard]>=0.27.0` — API layer
+**`requirements.txt`** (development): everything above, plus `pytest` and `httpx`.
 
 ### Desktop (package.json)
 - `react` + `react-dom` — UI framework
@@ -125,7 +120,7 @@ key-files map, the dependency list or the known-gaps history.
 - **OCR redaction quality**: Depends entirely on scan quality. Low-DPI or blurry scans may cause missed words.
 - **`docs/legacy/`**: Contains 6 legacy markdown files moved from root during cleanup. Outdated — README.md is the authoritative user documentation.
 - **`docs/plans/`**: Contains implementation plans from each development phase. Reference only.
-- **Dependency advisories**: On 24 October 2026 (v1.9.5) both audits were taken to **0**: Electron 43.8.1 → **43.8.3** (backported Chromium/V8/PDFium security fixes), `npm audit fix` (vite 7.3.7 and build-time brace-expansion, follow-redirects, zod), and vitest 3 → **5** (no config change). The bundled Python went to 0 pip-audit advisories at the same time — see rule #81's pins. After `npm install electron@…`, check `node_modules/electron/dist/version` exists: npm's install-script approval left the Electron binary undownloaded once, fixed with `node node_modules/electron/install.js`. On 20 October 2026 the count had drifted from 0 to 26 against an unchanged lockfile. Electron 43.3.0 → **43.8.1** (four shipped advisories, fixed in the same major) and a plain `npm audit fix` (which also lifted electron-updater's js-yaml to 4.3.2 and electron-builder to 26.17.0; the signature was re-checked) left **12, all build- or test-time**: electron-builder's download helpers, whose only offered "fix" is a downgrade to 26.5.0, and vitest/tinypool, which needs vitest 5. Neither ships. Before that, `npm audit` was at **0 vulnerabilities** as of 11 August 2026. The last one — `electron` GHSA-9f4c-93c8-jc8g — was closed by moving the runtime 40.10.6 → **43.3.0** per `docs/plans/2026-08-08-electron-major-upgrade.md`, which is now done and records what was verified. The advisory was never exploitable here (no iframes/webview, local-file loading only, `contextIsolation` on, popups and off-app navigation already denied); the real driver was that Electron 40 is off the supported line and receives no Chromium fixes. **Still do NOT run `npm audit fix --force`** — it makes runtime-major decisions as a side effect with no test pass.
+- **Dependency advisories**: Counts go stale: on 25 December 2026 `npm audit` reported **18** (2 moderate in shipped dependencies), so run it rather than trusting a number here. History: on 24 October 2026 (v1.9.5) both audits were taken to **0**: Electron 43.8.1 → **43.8.3** (backported Chromium/V8/PDFium security fixes), `npm audit fix` (vite 7.3.7 and build-time brace-expansion, follow-redirects, zod), and vitest 3 → **5** (no config change). The bundled Python went to 0 pip-audit advisories at the same time — see rule #81's pins. After `npm install electron@…`, check `node_modules/electron/dist/version` exists: npm's install-script approval left the Electron binary undownloaded once, fixed with `node node_modules/electron/install.js`. On 20 October 2026 the count had drifted from 0 to 26 against an unchanged lockfile. Electron 43.3.0 → **43.8.1** (four shipped advisories, fixed in the same major) and a plain `npm audit fix` (which also lifted electron-updater's js-yaml to 4.3.2 and electron-builder to 26.17.0; the signature was re-checked) left **12, all build- or test-time**: electron-builder's download helpers, whose only offered "fix" is a downgrade to 26.5.0, and vitest/tinypool, which needs vitest 5. Neither ships. Before that, `npm audit` was at **0 vulnerabilities** as of 11 August 2026. The last one — `electron` GHSA-9f4c-93c8-jc8g — was closed by moving the runtime 40.10.6 → **43.3.0** per `docs/plans/2026-08-08-electron-major-upgrade.md`, which is now done and records what was verified. The advisory was never exploitable here (no iframes/webview, local-file loading only, `contextIsolation` on, popups and off-app navigation already denied); the real driver was that Electron 40 is off the supported line and receives no Chromium fixes. **Still do NOT run `npm audit fix --force`** — it makes runtime-major decisions as a side effect with no test pass.
 
   Triage rule for this repo, because most advisories here are noise: `dependencies` in `desktop/package.json` ship, and so does **electron** (a devDependency only by convention — electron-builder bundles the runtime). Everything reached solely through `electron-builder`, `@electron/get`, vite or tailwind is **build-time only and never enters the `.dmg`/`.exe`**. The August sweep was 14 Dependabot alerts of which 12 were build-time; check the dependency path before treating a number as urgent.
 

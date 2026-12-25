@@ -17,7 +17,7 @@ Electron main.cjs
 React (Vite)
 ├── App.tsx           → screen router (switch on currentScreen)
 ├── Layout.tsx        → sidebar + animated page transitions (AnimatePresence)
-├── store.ts          → Zustand single store (mirrors Streamlit session_state)
+├── store.ts          → Zustand single store (all wizard state)
 ├── api.ts            → fetch wrapper for all backend endpoints
 ├── pages/            → 12 page components (setup, mode choice, the workflow steps, 3 completion variants, no-PII branch)
 └── components/       → reusable UI components
@@ -59,8 +59,6 @@ The `setup` screen checks for LibreOffice and Tesseract on first launch, with in
 
 In the desktop app, `App.tsx` switches on `currentScreen` from the Zustand store. Layout wraps children in `<AnimatePresence mode="wait">` with `key={currentScreen}` for animated transitions.
 
-Streamlit shares the same 5 workflow steps (no setup or mode screen — de-identify mode is desktop-only). `app.py` routes based on `st.session_state.current_screen`.
-
 ### 23. Desktop: `<Walkthrough />` must NOT be inside Layout's animated children
 
 Layout wraps children in `<motion.div key={currentScreen}>` inside `<AnimatePresence mode="wait">`. When the screen changes, React unmounts/remounts the entire children block. Any component rendered inside this area will remount on every screen change. The Walkthrough component (first-run onboarding) must live in Sidebar (which is outside the animated area and never remounts) — NOT in App.tsx children. The first-run check uses `localStorage` with key `walkthrough_dismissed`.
@@ -98,7 +96,7 @@ The frontend skips re-detection when the fingerprint matches, which is only safe
 
 ### 54. People-review answers die with any selection change
 
-`personRoles` / `personCustomLabels` / `ignoredPeople` / `peopleReviewed` are only meaningful for the exact set of people the current selections produce. `document_review` sits BEFORE `people_review`, so the user can always go back and deselect the very person they just classified. Every selection mutation — `toggleSelection`, `selectAll`, `deselectAll`, `addManualMatch` — clears them, as do `setDetectionResults` and `setWorkflowMode`. Same class of staleness rule #41 guards for `detectionParamsKey`; they are deliberately NOT part of that fingerprint.
+`personRoles` / `personCustomLabels` / `ignoredPeople` are only meaningful for the exact set of people the current selections produce. `document_review` sits BEFORE `people_review`, so the user can always go back and deselect the very person they just classified. Every selection mutation — `toggleSelection`, `selectAll`, `deselectAll`, `addManualMatch` — clears them, as do `setDetectionResults` and `setWorkflowMode`. Same class of staleness rule #41 guards for `detectionParamsKey`; they are deliberately NOT part of that fingerprint.
 
 The people list itself is **response-only**: it carries real names by construction and must never be written to disk or into the audit log.
 
@@ -155,7 +153,7 @@ The row padding (`py-2`), connector margin (`my-0`), list gap (`space-y-0.5`) an
 
 ## Zustand Store Keys (Desktop)
 
-Single store in `desktop/src/store.ts`. `setDetectionResults` auto-initialises all selections to `true`.
+Single store in `desktop/src/store.ts`. `setDetectionResults` writes an explicit default for every match (`buildDefaultSelections` in `lib/categories.ts`): all `true` in redact mode; in de-identify mode some low-precision `(NER)` categories start `false`.
 
 | Key | Type | Purpose |
 |-----|------|---------|
@@ -183,7 +181,6 @@ Single store in `desktop/src/store.ts`. `setDetectionResults` auto-initialises a
 | `personRoles` | Record<string,string> | Confirmed role per discovered person — dies with any selection change |
 | `personCustomLabels` | Record<string,string> | User-typed role text, sanitised backend-side |
 | `ignoredPeople` | string[] | Names marked "not a person"; text still replaced via category fallback |
-| `peopleReviewed` | boolean | Whether the user has been through the Who's who screen |
 | `isProcessing` | boolean | A redact/de-identify request is in flight — hides the pathway-change link |
 | `loading` | boolean | Generic loading overlay active |
 | `loadingMessage` | string | Loading overlay text |

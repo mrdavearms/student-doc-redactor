@@ -6,23 +6,20 @@
 
 A local Mac and Windows app that redacts PII from student assessment PDFs and Word documents. Built for Australian teachers and school psychologists. All processing is local — no internet, no cloud services at runtime.
 
-Two frontends exist:
-- **Desktop app** (primary): Electron + React + Vite + Tailwind v4, communicating with a FastAPI backend via HTTP. This is the user-facing product.
-- **Streamlit app** (legacy): The original prototype in `app.py`. Still functional but no longer the focus.
+One frontend: the **desktop app**, Electron + React + Vite + Tailwind v4, talking to a FastAPI backend over HTTP. (The original Streamlit prototype, `app.py` and `src/ui/`, was removed in December 2026.)
 
 - **Repo**: https://github.com/mrdavearms/student-doc-redactor — the only maintained remote. A `gitlab` remote (`davearmswork/bulk-redaction-tool`) is still configured in git but is **abandoned and drifted**; do not push to it, and do not offer to re-sync it.
 - **Branches**: `test` (development) → `main` (stable). Always push to `test` first, then to `main`.
 - **Run (desktop)**: `cd desktop && npm run dev:electron` (starts Vite + Electron + auto-spawns backend)
 - **Run (backend only)**: `./venv/bin/python3.13 -m uvicorn backend.main:app --port 8765`
-- **Run (Streamlit)**: `source venv/bin/activate && streamlit run app.py`
 - **Test**: `venv/bin/python3.13 -m pytest tests/ -v` (runtime varies by machine and by whether Tesseract is installed)
   Note: `venv/bin/pytest` has a broken shebang pointing to a non-existent `venv_new/` path — always use `venv/bin/python3.13 -m pytest` directly.
-- **Test (desktop)**: `cd desktop && npm test` (vitest). Covers **pure modules only**: `api.ts`, `store.ts`, `types.ts`, the `src/lib/` helpers, and the pure `electron/*.cjs` modules that `main.cjs` imports. Note the macOS updater's **I/O half** (`macUpdateInstaller.cjs` — download, checksum, mount, staging) has no unit tests; it is covered by `cd desktop && npm run verify:mac-updater` (macOS only, not part of `npm test` because it needs `hdiutil`/`ditto` and one network call — see `desktop/scripts/mac-updater-checks/README.md`). There is no **React-component** harness, so verify React changes via `npm run build` (tsc) + `npm run lint`. Electron **main-process** code is testable only where the logic has been extracted into a pure CJS module that `main.cjs` imports — `navigation.cjs` is the worked example, and `navigation.test.ts` imports it directly. Prefer that split over adding logic inline to `main.cjs`, which stays unit-testable only via `node --check electron/main.cjs`.
+- **Test (desktop)**: `cd desktop && npm test` (vitest). Covers the pure modules (`api.ts`, `store.ts`, `types.ts`, the `src/lib/` helpers, and the pure `electron/*.cjs` modules that `main.cjs` imports) and the screens. Note the macOS updater's **I/O half** (`macUpdateInstaller.cjs` — download, checksum, mount, staging) has no unit tests; it is covered by `cd desktop && npm run verify:mac-updater` (macOS only, not part of `npm test` because it needs `hdiutil`/`ditto` and one network call — see `desktop/scripts/mac-updater-checks/README.md`). **Screen and component tests** live in `desktop/tests/screens` (`*.test.tsx`); each starts with a `// @vitest-environment jsdom` line, and `desktop/tests/helpers` has the setup and the axe accessibility scan. Also run `npm run build` (tsc) + `npm run lint` after React changes. Electron **main-process** code is testable only where the logic has been extracted into a pure CJS module that `main.cjs` imports — `navigation.cjs` is the worked example, and `navigation.test.ts` imports it directly. Prefer that split over adding logic inline to `main.cjs`, which stays unit-testable only via `node --check electron/main.cjs`.
 - **Stale desktop deps**: if `npm test`/`npm run build` errors with `vitest: command not found` or `Cannot find module 'vitest/config'`, run `cd desktop && npm install` first.
 - **Build DMG (Mac)**: `cd desktop && npm run dist:mac`
 - **Build installer (Windows)**: `cd desktop && npm run dist:win`
 - **Build + publish to GitHub**: `cd desktop && npm run dist:publish` (CI only — requires `GH_TOKEN`)
-- **Python**: 3.13+ (required for spaCy compatibility)
+- **Python**: 3.13+ (required for spaCy compatibility). `requirements.txt` is the development set (runtime packages plus pytest and httpx); `requirements-desktop.txt` is what ships.
 
 ---
 
@@ -206,13 +203,18 @@ default output folder, rule #50's same-folder check) is passed separately.
 
 ## CI/CD — GitHub Actions
 
-`.github/workflows/release.yml` — triggered by pushing a `v*` tag:
+`.github/workflows/release.yml` — triggered by pushing a `v*` tag. Nothing is published unless the `test` job passes (engine tests with Tesseract, desktop tests and lint): `create-release` needs both it and `verify-version`. Permissions are read-only except on the jobs that create or upload to the release, and every action in every workflow is pinned to a commit SHA.
+
+Two other workflows publish nothing: `ci.yml` (tests on every branch push) and `windows-test-build.yml` (manual; builds the Windows installer as a workflow artifact for hand-testing; keep its steps in step with `build-windows`).
+
+The release jobs:
 
 1. **verify-version** (ubuntu-latest): Hard-fails in seconds if `desktop/package.json` ≠ tag
-2. **create-release** (ubuntu-latest): Creates the GitHub Release for the tag, once — see the race note below
-3. **build-mac** (macos-latest): Bundles Python + Tesseract, builds `.dmg` via electron-builder
-4. **build-windows** (windows-latest): Bundles Python + Tesseract, builds `.exe` via electron-builder
-5. **release-notes** (runs after both builds): Auto-generates teacher-friendly release notes with download links, setup guidance, categorised changelog, and collapsed auto-updater files
+2. **test** (macos-latest): Engine tests with Tesseract, then desktop tests and lint
+3. **create-release** (ubuntu-latest): Creates the GitHub Release for the tag, once — see the race note below
+4. **build-mac** (macos-latest): Bundles Python + Tesseract, builds `.dmg` via electron-builder
+5. **build-windows** (windows-latest): Bundles Python + Tesseract, builds `.exe` via electron-builder
+6. **release-notes** (runs after both builds): Auto-generates teacher-friendly release notes with download links, setup guidance, categorised changelog, and collapsed auto-updater files
 
 electron-builder uses `--publish always` to upload assets into that release. `build.publish.releaseType` is `"release"`, so nothing is ever a draft; the `release-notes` job overwrites the placeholder body and re-asserts `--draft=false`, so the release **publishes automatically** — no manual step required.
 
@@ -228,7 +230,7 @@ electron-builder uses `--publish always` to upload assets into that release. `bu
 
 - **Do NOT push tags to trigger builds unless code is merged to `main` first.** Triggered by `git tag vX.Y.Z && git push origin vX.Y.Z`.
 - **Pushing a `v*` tag via Bash requires bypass permissions** — the tool's classifier blocks tag pushes that trigger public releases.
-- **Branch pushes trigger NO CI** — only `v*` tags run a workflow. Pushing `test`/`main` is free; only release tags consume GitHub Actions minutes (no Cloud Build exists for this repo).
+- **Branch pushes run tests only** — `ci.yml` runs them on every branch push. The repo is public, so those minutes are free, and it publishes nothing. Only `v*` tags release (no Cloud Build exists for this repo).
 - **The Mac bundle step fails the build if Tesseract is not self-contained** (rule #72). `bundle-python-mac.sh` still takes Tesseract from `brew install tesseract` on the runner; the workflow step is unchanged, but a red "Bundle Python + Tesseract (Mac)" step now means a Homebrew path would have shipped.
 - **Version-sync before tagging:** bump `desktop/package.json` AND both `version` fields in `desktop/package-lock.json` to match the tag. electron-builder names/publishes artifacts from the `package.json` version while `release-notes` derives the version from the tag — a mismatch puts artifacts on the wrong release and breaks the download links (existing users keep being told they're up to date). The `verify-version` CI job now hard-fails the release in seconds if `desktop/package.json` ≠ tag, before any build runs; `cd desktop && npm ci` still guards package.json↔lockfile drift.
 - **Changelog auto-generates from commit subjects** since the previous tag — use conventional-commit style (`fix(scope): subject`) so release notes read cleanly.
