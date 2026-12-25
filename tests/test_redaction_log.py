@@ -146,3 +146,32 @@ class TestSecondRunKeepsTheFirst:
         self._save(tmp_path, "third.pdf")
         assert [m for _, m in seen] == [0o600, 0o600]
         assert seen[0][0] != seen[1][0]
+
+    LOGS = [("REDACTION", "redaction_log.txt"),
+            ("DE-IDENTIFICATION", "deidentification_log.txt")]
+
+    @pytest.mark.parametrize("operation, filename", LOGS)
+    def test_no_log_is_ever_written_through_a_link(self, tmp_path, operation, filename):
+        other = tmp_path / "elsewhere.txt"
+        other.write_text("someone else's file", encoding="utf-8")
+        folder = tmp_path / "docs"
+        folder.mkdir()
+        try:
+            (folder / filename).symlink_to(other)
+        except OSError:
+            pytest.skip("this account may not create symlinks")
+        logger = RedactionLogger(folder, "[Student]", operation=operation)
+        path = logger.save_log(filename)
+        assert other.read_text(encoding="utf-8") == "someone else's file"
+        assert path.is_file() and not path.is_symlink()
+        assert path.read_text(encoding="utf-8") == logger.generate_log()
+
+    @pytest.mark.parametrize("operation, filename", LOGS)
+    def test_a_first_log_has_the_bytes_a_text_file_would(self, tmp_path, operation, filename):
+        logger = RedactionLogger(tmp_path, "Zo\u00eb", operation=operation)
+        logger.add_flagged_file("a.pdf", "x")
+        path = logger.save_log(filename)
+        plain = tmp_path / "plain.txt"
+        with open(plain, "w", encoding="utf-8") as f:
+            f.write(logger.generate_log())
+        assert path.read_bytes() == plain.read_bytes()
