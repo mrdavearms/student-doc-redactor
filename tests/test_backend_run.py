@@ -136,12 +136,11 @@ class TestNothingDisturbsARun:
             "/api/pii/detect": {"pdf_paths": [str(doc)], **names},
             "/api/text/detect": {"text": TEXT, **names},
             "/api/pii/manual": {"doc_path": str(doc), "text": "Joe", "page_num": 1},
-            "/api/detection/discard": None,
         }
 
     @pytest.mark.parametrize("route", [
         "/api/folder/process", "/api/file/process", "/api/pii/detect", "/api/text/detect",
-        "/api/pii/manual", "/api/detection/discard"])
+        "/api/pii/manual"])
     def test_it_is_refused_while_a_run_is_going(self, busy, monkeypatch, route):
         converted = []
         monkeypatch.setattr(main, "clear_conversions", lambda: converted.append(1))
@@ -224,6 +223,109 @@ class TestNothingDisturbsARun:
         assert answers[0].json() == {"detail": "run_in_progress"}
         assert _progress() == IDLE
         assert _run(route, tmp_path, doc).status_code == 200
+
+
+class TestStartingOverDuringARun:
+    """
+    The run still reads the text and the converted copies, so they cannot go
+    at once. They must go when it ends, whether or not the app asks again.
+    """
+
+    @pytest.fixture
+    def folder(self, tmp_path, monkeypatch):
+        """A prepared folder, with a stand-in for a converted Word file."""
+        monkeypatch.setattr(main, "_processable", set())
+        doc = _pdf(tmp_path / "report.pdf")
+        client.post("/api/folder/process", json={"folder_path": str(tmp_path)})
+        _seed(doc)
+        main._allow_preview(doc)
+        main._detection_unprocessed = [(doc, "x")]
+        return doc
+
+    @pytest.fixture
+    def conversions(self, monkeypatch):
+        """Whether a run was still going at each purge."""
+        purged = []
+        monkeypatch.setattr(main, "clear_conversions",
+                            lambda: purged.append(main._run_state.running))
+        return purged
+
+    def _discard_during(self, monkeypatch, route, then=lambda: None):
+        real, answers = SERVICE[route].execute, []
+
+        def execute(self, request, **kw):
+            answers.append(client.post("/api/detection/discard"))
+            # Still there: the run is reading it.
+            assert main._detection_cache and main._processable
+            then()
+            return real(self, request, **kw)
+        monkeypatch.setattr(SERVICE[route], "execute", execute)
+        return answers
+
+    def _assert_purged(self, conversions):
+        assert main._detection_cache == {}
+        assert main._previewable == set() and main._processable == set()
+        assert main._conversion_unprocessed is None and main._detection_unprocessed == []
+        assert conversions == [True]    # once, before anything new could start
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_everything_goes_when_the_run_ends(self, folder, conversions, monkeypatch, route):
+        answers = self._discard_during(monkeypatch, route)
+        r = _run(route, folder.parent, folder)
+        assert r.status_code == 200 and r.json()["document_results"][0]["success"]
+        assert answers[0].status_code == 200
+        assert answers[0].json() == {"discarded": 0, "pending": True}
+        self._assert_purged(conversions)
+        assert not main._run_state.wrote(r.json()["document_results"][0]["output_path"])
+        assert _progress() == IDLE
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_a_run_that_crashes_purges_too(self, folder, conversions, monkeypatch, route):
+        def crash():
+            raise RuntimeError("boom")
+        self._discard_during(monkeypatch, route, then=crash)
+        assert _run(route, folder.parent, folder).status_code == 500
+        self._assert_purged(conversions)
+        assert _progress() == IDLE
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_a_cancelled_run_purges_too(self, folder, conversions, monkeypatch, route):
+        self._discard_during(
+            monkeypatch, route, then=lambda: client.post("/api/redact/cancel"))
+        assert _run(route, folder.parent, folder).json()["cancelled"] is True
+        self._assert_purged(conversions)
+
+    def test_a_purge_that_fails_does_not_hold_the_lock(self, folder, monkeypatch):
+        def broken():
+            raise OSError("in use")
+        monkeypatch.setattr(main, "clear_conversions", broken)
+        self._discard_during(monkeypatch, "/api/redact")
+        assert _run("/api/redact", folder.parent, folder).status_code == 200
+        assert main._detection_cache == {}
+        assert _progress() == IDLE
+
+    def test_the_next_session_is_left_alone(self, folder, conversions, monkeypatch):
+        self._discard_during(monkeypatch, "/api/redact")
+        _run("/api/redact", folder.parent, folder)
+        monkeypatch.undo()
+        assert client.post("/api/folder/process", json={
+            "folder_path": str(folder.parent)}).status_code == 200
+        prepared = main._conversion_unprocessed
+        _seed(folder)
+        r = _run("/api/redact", folder.parent, folder)
+        assert r.status_code == 200
+        # The old request was used up by the first run.
+        assert str(folder) in main._detection_cache
+        assert main._conversion_unprocessed is prepared is not None
+
+    def test_a_scan_already_going_cannot_bring_the_old_text_back(
+            self, folder, conversions, monkeypatch):
+        """Scan, then a run, then start over; the scan ends last."""
+        generation = main._begin_detection()
+        self._discard_during(monkeypatch, "/api/redact")
+        _run("/api/redact", folder.parent, folder)
+        assert main._publish_detection(generation, {str(folder): {"matches": []}}) is False
+        assert main._detection_cache == {}
 
 
 class TestProgress:

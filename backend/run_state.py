@@ -6,10 +6,11 @@ Progress holds numbers and fixed words only, never a file name.
 """
 
 import os
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional, Set
+from typing import Callable, Optional, Set
 
 
 class RunInProgress(Exception):
@@ -40,6 +41,8 @@ class RunState:
         self._outputs: Set[str] = set()
         # How many requests are replacing what a run reads (changing_inputs).
         self._changes = 0
+        # Asked for during a run, done as it ends (at_end).
+        self._at_end: Optional[Callable[[], None]] = None
 
     @contextmanager
     def run(self, document_count: int):
@@ -54,9 +57,39 @@ class RunState:
                                   "document_count": document_count}
             yield self
         finally:
+            try:
+                self._finish()
+            finally:
+                self._run_lock.release()
+
+    def _finish(self) -> None:
+        """
+        Go idle, after anything at_end() was given. It is done while this still
+        counts as running, so it cannot touch what a newer session prepares.
+        """
+        while True:
             with self._state_lock:
-                self._progress = dict(_IDLE)
-            self._run_lock.release()
+                todo, self._at_end = self._at_end, None
+                if todo is None:
+                    self._progress = dict(_IDLE)
+                    return
+                self._outputs = set()
+            try:
+                todo()
+            except Exception as e:  # noqa: BLE001 - the app must not stay "running"
+                # The type only: the message can quote a path.
+                print(f"Clean-up after the run failed ({type(e).__name__})", file=sys.stderr)
+
+    def at_end(self, todo: Callable[[], None]) -> bool:
+        """
+        Have `todo` done, and the run's file list dropped, as the current run
+        ends, however it ends. False, and nothing recorded, if none is going.
+        """
+        with self._state_lock:
+            if not self._progress["running"]:
+                return False
+            self._at_end = todo
+            return True
 
     @contextmanager
     def changing_inputs(self):

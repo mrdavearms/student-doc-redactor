@@ -158,6 +158,13 @@ class DetectionResultsResponse(BaseModel):
     failed_documents: List[FailedDocument] = []
 
 
+class DiscardResponse(BaseModel):
+    discarded: int
+    # True: a run is still reading the data, which goes as soon as it ends.
+    # Left out otherwise.
+    pending: Optional[bool] = None
+
+
 class AddManualPIIRequest(BaseModel):
     doc_path: str
     text: str

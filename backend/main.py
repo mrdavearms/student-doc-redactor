@@ -52,6 +52,7 @@ from backend.run_state import RunInProgress, RunState, path_key
 from backend.schemas import (
     ConversionResultsResponse,
     DependencyStatusResponse,
+    DiscardResponse,
     DeidentifyDocumentResultResponse,
     DeidentifyRequestBody,
     DeidentifyResultsResponse,
@@ -742,7 +743,8 @@ def add_manual_pii(req: AddManualPIIRequest):
     )
 
 
-@app.post("/api/detection/discard")
+@app.post("/api/detection/discard", response_model=DiscardResponse,
+          response_model_exclude_none=True)
 def discard_detection():
     """
     Forget the last run: the extracted document text and everything detected
@@ -763,23 +765,36 @@ def discard_detection():
     scan the renderer abandoned is still running, and would otherwise publish
     itself back into the cache after the clear.
 
-    409 while a run is going, which still reads all of this: call it again
-    once the run has ended.
+    A run in progress still reads all of this, so then it goes as the run
+    ends, without being asked again: the converted PDFs and the text must not
+    stay behind because a screen has moved on (rule 66). The answer says
+    `pending`, and nothing new can be prepared before it is done.
     """
+    while True:
+        try:
+            with _run_state.changing_inputs():
+                discarded = len(_detection_cache)
+                _forget_everything()
+                return DiscardResponse(discarded=discarded)
+        except RunInProgress:
+            _begin_detection()
+            if _run_state.at_end(_forget_everything):
+                return DiscardResponse(discarded=0, pending=True)
+            # The run ended in between, so it can be done now.
+
+
+def _forget_everything() -> None:
     global _conversion_unprocessed, _detection_unprocessed
-    with _not_during_a_run():
-        _begin_detection()
-        discarded = len(_detection_cache)
-        _conversion_unprocessed = None
-        _detection_unprocessed = []
-        _run_state.forget_outputs()
-        _detection_cache.clear()
-        _previewable.clear()
-        _processable.clear()
-        # The converted PDFs of Word files are unredacted copies; starting over
-        # means they are no longer needed (rule 66).
-        clear_conversions()
-        return {"discarded": discarded}
+    _begin_detection()
+    _conversion_unprocessed = None
+    _detection_unprocessed = []
+    _run_state.forget_outputs()
+    _detection_cache.clear()
+    _previewable.clear()
+    _processable.clear()
+    # The converted PDFs of Word files are unredacted copies; starting over
+    # means they are no longer needed (rule 66).
+    clear_conversions()
 
 
 # ── Redaction ─────────────────────────────────────────────────────────────

@@ -214,8 +214,10 @@ export const api = {
   discardText: () =>
     request<{ discarded: boolean }>('/api/text/discard', { method: 'POST' }),
 
+  /** `pending`: a run is still reading the data, and the engine drops it as
+   *  soon as that run ends. No need to ask again. */
   discardDetection: () =>
-    request<{ discarded: number }>('/api/detection/discard', { method: 'POST' }),
+    request<{ discarded: number; pending?: boolean }>('/api/detection/discard', { method: 'POST' }),
 
   redact: (params: {
     folder_path: string;
