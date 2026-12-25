@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
 import Layout from './components/Layout';
+import { Alert, Button, Progress } from './components/ui';
 import UpdateBanner from './components/UpdateBanner';
 import UpdateCard from './components/UpdateCard';
 import { useStore } from './store';
@@ -101,9 +101,9 @@ function App() {
   // check can take several seconds on first launch (the language model loads
   // behind it), and a blank window for that long reads as a crash.
   const startingUp = (
-    <div className="flex flex-col items-center justify-center py-24 text-slate-400">
-      <RefreshCw size={24} className="animate-spin text-primary-500" />
-      <p className="mt-3 text-sm">Starting up…</p>
+    <div className="mx-auto max-w-xs py-24 text-center">
+      <Progress label="Starting up…" />
+      <p className="mt-3 text-sm text-muted">The first start can take a little while.</p>
     </div>
   );
 
@@ -129,35 +129,32 @@ function App() {
       )}
 
       {!backendReachable && (
-        <div className="mb-4 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
-          <p className="text-sm text-amber-800">
-            The redaction engine isn&apos;t responding. Please wait a moment, or restart the app if this persists.{' '}
-            <button
-              onClick={() => reportFault("The redaction engine isn't responding.")}
-              className="underline text-amber-700 hover:text-amber-900"
-            >
-              Report this problem
-            </button>
-          </p>
-        </div>
+        <Alert tone="warning" className="mb-4" title="The redaction engine isn't responding">
+          <p>Please wait a moment, or restart the app if this keeps happening.</p>
+          <Button
+            variant="quiet"
+            size="sm"
+            className="-ml-3"
+            onClick={() => reportFault("The redaction engine isn't responding.")}
+          >
+            Report this problem
+          </Button>
+        </Alert>
       )}
 
-      {/* Global error toast */}
+      {/* Global error message */}
       {error && (
-        <div className="mb-4 bg-red-50 border border-red-200 rounded-lg px-4 py-3 flex items-start justify-between">
-          <p className="text-sm text-red-700">{error}</p>
-          <span className="flex items-center gap-3 ml-4 shrink-0">
-            <button
-              onClick={() => reportFault(error)}
-              className="text-xs text-red-500 hover:text-red-700 underline"
-            >
+        <Alert tone="danger" className="mb-4">
+          <p>{error}</p>
+          <div className="-ml-3 flex gap-2">
+            <Button variant="quiet" size="sm" onClick={() => reportFault(error)}>
               Report this problem
-            </button>
-            <button onClick={() => setError(null)} className="text-red-400 hover:text-red-600 text-xs">
+            </Button>
+            <Button variant="quiet" size="sm" onClick={() => setError(null)}>
               Dismiss
-            </button>
-          </span>
-        </div>
+            </Button>
+          </div>
+        </Alert>
       )}
       {depsChecked ? renderScreen() : startingUp}
     </Layout>

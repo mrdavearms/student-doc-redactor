@@ -139,6 +139,10 @@ export interface DocumentResult {
    *  `unread_pages` were never read. Not a clean result. */
   not_fully_checked?: boolean;
   unread_pages?: number[];
+  /** This document failed, and an older file not made by this run is still
+   *  there under the chosen name. */
+  stale_output_exists?: boolean;
+  stale_output_warning?: string | null;
 }
 
 /** How far the current run has got. `page` is null when it is not known. */
