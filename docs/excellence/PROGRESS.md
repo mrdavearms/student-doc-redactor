@@ -28,6 +28,8 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 - B2 Fixes from the independent review of B: DOING. Findings: quit could install an older or gutted staged app; a failing install repeats and re-downloads; two swap scripts at once can destroy the app; kill between the two renames leaves no app; exit hang discards the update; swap ignores other running copies; spellcheck switched off after window creation; dev copy can sweep a live temp folder; no tests on main.cjs wiring. Reviewer scripts: scratchpad `review-b/`
 
+- E2 Engine follow-ups: DOING (de-identify stale-output fields; earlier run's output unflagged in folder mode; 409 on routes that disturb a run; 'Surname, First' form fields; Tesseract version timeout; verify_e2e extensions)
+
 ## Wave 3
 
 - G Review screen: DOING
@@ -35,9 +37,9 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 ## Wave 4
 
-- I Names back from AI: TODO
-- J Speed: TODO
-- K Australian identifiers: TODO
+- I Names back from AI: TODO (starts after G merges, because it needs the store and App routes)
+- J Speed: DOING (includes `scripts/bench.py` and per-page progress callback)
+- K Australian identifiers: DOING
 
 ## Finish
 
