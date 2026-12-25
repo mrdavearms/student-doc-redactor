@@ -3,6 +3,7 @@ Redaction Logger
 Generates detailed audit logs of all redaction operations.
 """
 
+import os
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Optional
@@ -134,7 +135,11 @@ class RedactionLogger:
 
     def save_log(self, filename: str = "redaction_log.txt") -> Path:
         """
-        Save the log to a file
+        Save the log to a file.
+
+        The redact log keeps earlier runs: this run goes on top, so the file
+        always opens with the PRIVATE line (rule 50). De-identification's log
+        still holds one run.
 
         Args:
             filename: Name of log file
@@ -144,6 +149,20 @@ class RedactionLogger:
         """
         log_path = self.folder_path / filename
         log_content = self.generate_log()
+
+        if self.operation == "REDACTION" and log_path.exists():
+            # Bytes, so an old log in any encoding is carried over untouched.
+            # Written beside it and swapped in, so a failure part-way leaves
+            # the earlier record as it was.
+            data = log_content.encode('utf-8') + b"\n\n\n" + log_path.read_bytes()
+            partial = log_path.with_name(f".{log_path.stem}.partial.txt")
+            try:
+                partial.write_bytes(data)
+                os.replace(partial, log_path)
+            except OSError:
+                partial.unlink(missing_ok=True)
+                raise
+            return log_path
 
         with open(log_path, 'w', encoding='utf-8') as f:
             f.write(log_content)

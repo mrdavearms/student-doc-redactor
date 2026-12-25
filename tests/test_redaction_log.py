@@ -48,3 +48,51 @@ class TestFilesNeverProcessed:
             unprocessed_files=[("locked.pdf", "Password protected")],
         ), should_cancel=lambda: True).log_content
         assert "locked.pdf: NOT CHECKED" in service_log
+
+
+class TestSecondRunKeepsTheFirst:
+
+    def _save(self, folder, name):
+        logger = RedactionLogger(folder, "Billy Bob")
+        logger.add_flagged_file(name, "x")
+        return logger, logger.save_log()
+
+    def test_both_runs_are_there_newest_first(self, tmp_path):
+        self._save(tmp_path, "first.pdf")
+        logger, path = self._save(tmp_path, "second.pdf")
+        text = path.read_text(encoding="utf-8")
+        assert path.name == "redaction_log.txt"
+        assert text.startswith(PRIVATE)
+        assert text.index("second.pdf") < text.index("first.pdf")
+        assert text.count("END OF LOG") == 2
+        assert "first.pdf" not in logger.generate_log()   # the screen shows this run only
+
+    def test_a_log_in_another_encoding_survives_byte_for_byte(self, tmp_path):
+        old = b"REDACTION LOG \xff\xfe Zo\xeb"
+        (tmp_path / "redaction_log.txt").write_bytes(old)
+        _, path = self._save(tmp_path, "second.pdf")
+        data = path.read_bytes()
+        assert data.startswith(PRIVATE.encode()) and data.endswith(old)
+
+    def test_a_failed_save_keeps_the_old_log(self, tmp_path, monkeypatch):
+        _, path = self._save(tmp_path, "first.pdf")
+        before = path.read_bytes()
+
+        def refuse(src, dst):
+            raise PermissionError("locked")
+
+        monkeypatch.setattr(os, "replace", refuse)
+        with pytest.raises(OSError):
+            self._save(tmp_path, "second.pdf")
+        assert path.read_bytes() == before
+        assert [p.name for p in tmp_path.iterdir()] == ["redaction_log.txt"]
+
+    def test_the_deidentify_log_is_unchanged(self, tmp_path):
+        """One run per file, as before (rule 43)."""
+        for name in ("first", "second"):
+            logger = RedactionLogger(tmp_path, "[Student]",
+                                     operation="DE-IDENTIFICATION", verb="de-identified")
+            logger.add_flagged_file(name, "x")
+            path = logger.save_log("deidentification_log.txt")
+        assert path.read_text(encoding="utf-8") == logger.generate_log()
+        assert "first" not in path.read_text(encoding="utf-8")
