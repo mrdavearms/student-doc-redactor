@@ -4,6 +4,7 @@ Extracts text from PDFs using native text layer and OCR fallback.
 """
 
 import os
+import threading
 import unicodedata
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -121,6 +122,31 @@ def ocr_in_order(jobs: Iterable[Tuple[object, Image.Image]],
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+# As long as the dependency check waits (conversion_service).
+TESSERACT_CHECK_SECONDS = 15
+
+
+def tesseract_answers(ask_version: Callable[[], object]) -> bool:
+    """
+    Whether Tesseract gives its version in time. pytesseract puts no limit on
+    that question, so one that hangs would stall the caller for ever. No answer
+    counts as no Tesseract, and callers already treat that as "not read".
+    """
+    answered = []
+
+    def ask():
+        try:
+            ask_version()
+            answered.append(True)
+        except BaseException:   # pytesseract raises SystemExit on a bad version
+            pass
+
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(TESSERACT_CHECK_SECONDS)
+    return bool(answered)
+
+
 def _normalise_text(text: str) -> str:
     """NFKC normalise and replace smart quotes with ASCII equivalents."""
     text = unicodedata.normalize('NFKC', text)
@@ -149,11 +175,7 @@ class TextExtractor:
 
     def _check_tesseract(self) -> bool:
         """Check if Tesseract is installed and accessible"""
-        try:
-            pytesseract.get_tesseract_version()
-            return True
-        except Exception:
-            return False
+        return tesseract_answers(lambda: pytesseract.get_tesseract_version())
 
     def extract_text_from_pdf(self, pdf_path: Path) -> Dict:
         """

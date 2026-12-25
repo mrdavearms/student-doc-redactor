@@ -21,7 +21,8 @@ import pytesseract
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
 import form_fields
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
-from text_extractor import OCR_TIMEOUT_SECONDS, ocr_in_order, ocr_workers, render_page
+from text_extractor import (OCR_TIMEOUT_SECONDS, ocr_in_order, ocr_workers, render_page,
+                            tesseract_answers)
 
 
 def is_same_file(a: Path, b: Path) -> bool:
@@ -1038,11 +1039,8 @@ class PDFRedactor:
     def _check_tesseract(self) -> bool:
         """Whether Tesseract is installed and accessible (memoised per instance)."""
         if self._tesseract_ok is None:
-            try:
-                pytesseract.get_tesseract_version()
-                self._tesseract_ok = True
-            except Exception:
-                self._tesseract_ok = False
+            self._tesseract_ok = tesseract_answers(
+                lambda: pytesseract.get_tesseract_version())
         return self._tesseract_ok
 
     def _fuzzy_word_match(self, ocr_clean: str, pii_lower: str) -> bool:
