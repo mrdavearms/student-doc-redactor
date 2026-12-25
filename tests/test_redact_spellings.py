@@ -76,3 +76,47 @@ class TestHyphenOrSpace:
         make_image_only_pdf(pdf, text_png(f"Report for Ann {written} today."))
         result = _run(tmp_path, pdf, [selected])
         assert result.success, result.verification_failures
+
+
+@needs_tesseract
+@pytest.mark.parametrize("first,second", [
+    ("The report was written for Quentin", "Zorro Fenwick and then sent home."),
+    ("The report was for Quentin Zorro", "Fenwick and then it was sent home."),
+], ids=["after the first word", "after the second word"])
+@pytest.mark.parametrize("selected", ["Quentin Zorro Fenwick", "Quentin Zorro-Fenwick"])
+def test_a_name_that_wraps_on_a_scan_goes_completely(tmp_path, first, second, selected):
+    """One box from the first word to the last misses the word that starts the
+    second line, and blacks out ordinary words between them."""
+    import fitz
+    import pytesseract
+    from redactor import RedactionItem, render_page
+    from security_fixtures import make_image_only_pdf
+    page_doc = fitz.open()
+    page = page_doc.new_page()
+    for y, line in ((100, first), (124, second), (148, "The class read quietly all morning.")):
+        page.insert_text((60, y), line, fontsize=14)
+    src, out = tmp_path / "scan.pdf", tmp_path / "out.pdf"
+    make_image_only_pdf(src, page.get_pixmap(dpi=200).tobytes("png"))
+    ok, message = PDFRedactor().redact_pdf(src, out, [RedactionItem(1, selected)])
+    assert ok, message
+    with fitz.open(str(out)) as doc:
+        text = pytesseract.image_to_string(render_page(doc[0], 300))
+    for part in ("Quentin", "Zorro", "Fenwick"):
+        assert part.lower() not in text.lower(), text
+    assert "report was" in text and "sent home" in text and "read quietly" in text
+
+
+def test_every_word_of_a_wrapped_name_is_covered():
+    """The same without Tesseract, by the pixels."""
+    from PIL import Image, ImageDraw
+    from redactor import RedactionItem
+    img = Image.new("RGB", (600, 120), "white")
+    words = [("for", (10, 10, 60, 30)), ("Quentin", (500, 10, 580, 30)),
+             ("Zorro", (10, 50, 80, 70)), ("Fenwick", (100, 50, 190, 70)),
+             ("home", (300, 50, 360, 70))]
+    PDFRedactor()._match_and_redact_ocr_words(
+        ImageDraw.Draw(img), words, [RedactionItem(1, "Quentin Zorro Fenwick")])
+    black = {w: img.crop(box).getcolors() == [((box[2] - box[0]) * (box[3] - box[1]), (0, 0, 0))]
+             for w, box in words}
+    assert black == {"for": False, "Quentin": True, "Zorro": True, "Fenwick": True, "home": False}
+    assert img.getpixel((330, 60)) == (255, 255, 255)

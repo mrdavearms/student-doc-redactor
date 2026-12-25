@@ -1049,6 +1049,24 @@ class PDFRedactor:
         """See module-level fuzzy_word_match()."""
         return fuzzy_word_match(ocr_clean, pii_lower)
 
+    @staticmethod
+    def _cover_words(draw: 'ImageDraw.ImageDraw', boxes: list, padding: int) -> None:
+        """
+        Black out consecutive words, gaps included: one rectangle for each line
+        they are on. A single box from the first word to the last misses the
+        start of the second line when a name wraps.
+        """
+        lines: List[list] = []
+        for x0, y0, x1, y1 in boxes:
+            line = lines[-1] if lines else None
+            if line and x0 >= line[0] and line[1] <= (y0 + y1) / 2 <= line[3]:
+                line[:] = [line[0], min(line[1], y0), max(line[2], x1), max(line[3], y1)]
+            else:
+                lines.append([x0, y0, x1, y1])
+        for x0, y0, x1, y1 in lines:
+            draw.rectangle(
+                [x0 - padding, y0 - padding, x1 + padding, y1 + padding], fill="black")
+
     def _match_and_redact_ocr_words(
         self,
         draw: 'ImageDraw.ImageDraw',
@@ -1136,31 +1154,19 @@ class PDFRedactor:
                             match = False
                             break
                     if match:
-                        first_bbox = ocr_words[start_idx][1]
-                        last_bbox = ocr_words[start_idx + len(pii_words) - 1][1]
-                        x0 = min(first_bbox[0], last_bbox[0])
-                        y0 = min(first_bbox[1], last_bbox[1])
-                        x1 = max(first_bbox[2], last_bbox[2])
-                        y1 = max(first_bbox[3], last_bbox[3])
-                        draw.rectangle(
-                            [x0 - padding, y0 - padding, x1 + padding, y1 + padding],
-                            fill="black",
-                        )
+                        indexes = range(start_idx, start_idx + len(pii_words))
+                        self._cover_words(draw, [ocr_words[i][1] for i in indexes], padding)
                         redacted_count += 1
-                        drawn.update(range(start_idx, start_idx + len(pii_words)))
+                        drawn.update(indexes)
 
             # "Smith-Jones" for "Smith Jones" and the reverse, and a comma
             # inside an address: the verifiers read these as the same text.
             if len([t for t in re.split(_PII_SEP + r"+", _fold_text(pii_text)) if t]) > 1:
                 for start, end in _name_spans(pii_text, readings):
-                    words = set(owner[start:end]) - drawn
-                    for index in words:
-                        x0, y0, x1, y1 = ocr_words[index][1]
-                        draw.rectangle(
-                            [x0 - padding, y0 - padding, x1 + padding, y1 + padding],
-                            fill="black",
-                        )
-                    if words:
+                    words = set(owner[start:end])
+                    if not words <= drawn:
+                        self._cover_words(
+                            draw, [ocr_words[i][1] for i in sorted(words)], padding)
                         redacted_count += 1
                         drawn |= words
 
