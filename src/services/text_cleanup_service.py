@@ -9,8 +9,8 @@ gets strings back and decides whether they are ever saved.
 from typing import List, Tuple
 
 from src.core.pseudonym_map import is_person_category
-from src.core.text_deidentifier import (
-    deidentify_text, labels_carrying_names, verify_deidentified)
+from src.core.text_deidentifier import deidentify_text, verify_deidentified
+from src.services.label_check import labels_naming_someone
 
 BLOCK_CHAR = '█'
 BLOCK_WIDTH = 6
@@ -90,5 +90,5 @@ def deidentify_paste(text: str, selected_matches: List, pmap) -> Tuple[str, int,
     leftovers = verify_deidentified(cleaned, selected_texts, labels=labels)
     names = [t for t, m in zip(selected_texts, replaced)
              if is_person_category(getattr(m, 'category', ''))]
-    leftovers += labels_carrying_names(pmap.custom_labels(), names)
+    leftovers += labels_naming_someone(pmap, names)
     return cleaned, count, leftovers

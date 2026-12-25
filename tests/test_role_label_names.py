@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from pseudonym_map import DEFAULT_ROLE, ROLE_LABELS, PseudonymMap
-from src.core.text_deidentifier import labels_carrying_names
+from role_labels import labels_carrying_names
 
 
 def _map(student, parents=(), family=()):
@@ -144,3 +144,71 @@ def test_a_part_shared_with_someone_who_is_not_ignored_stays_theirs(tmp_path):
                        ["Anna Baker"], "Anna Baker spoke. Tom Baker left. Baker wrote.")
     assert "[name] spoke. [Other person] left. [Other person] wrote." in " ".join(out.split())
     assert "Tom Baker" in key and "Anna" not in key
+
+
+# ── Names that are also ordinary words (security review) ────────────────
+
+@pytest.mark.parametrize("role", [
+    "Grace mum", "Lee aide", "Smith neighbour", "Young carer", "Hazel aunt", "Ruby mum",
+    "Mum of Daisy", "Frank driver", "Mark teacher", "Faith nurse", "Hope aide", "Bill helper",
+    "Will uncle", "Rose nan", "Baker family", "Dean coach", "Foster aide", "Aide of Foster",
+    "An mum", "Lo aide", "Mum of My"])
+def test_a_name_that_is_also_an_ordinary_word_is_refused(role):
+    for text in (role, role.lower()):
+        assert _map("Billy Bob").assign_role("Dana Fenwick", "other", text) == "[Other person]"
+
+
+def test_no_role_word_is_a_known_given_name():
+    """The vocabulary itself must not let a name through."""
+    from common_words import _ADDITIONS
+    from nickname_map import NICKNAME_MAP
+    from role_labels import ROLE_WORDS
+    names = set(NICKNAME_MAP) | {n for nicks in NICKNAME_MAP.values() for n in nicks}
+    assert not ROLE_WORDS & (names | set(_ADDITIONS.split()))
+
+
+def test_an_ignored_name_cannot_come_back_as_a_role():
+    from pseudonym_map import IgnoredPeople
+    pmap = _map("Billy Bob")
+    pmap.ignored = IgnoredPeople(["Anna Baker", "Speech Pathologist"])
+    for role in ("Anna's mum", "Annas aide", "Bakers aunt", "AB aide", "Baker"):
+        assert pmap.sanitise_custom_role(role) is None, role
+    # Marked "not a person" because it is a job, so it names nobody.
+    assert pmap.sanitise_custom_role("Speech pathologist") == "Speech pathologist"
+
+
+def _two_documents(tmp_path, monkeypatch, label, student="Zorro Quill", **kw):
+    """Mei Li is only in the first document, Dana's label only in the second."""
+    from tests.deid_helpers import person, pdf, run
+    _bypass(monkeypatch, label)
+    first = pdf(tmp_path / "a.pdf", ["Mei Li came to class."])
+    second = pdf(tmp_path / "b.pdf", ["Dana Fenwick rang today."])
+    third = pdf(tmp_path / "c.pdf", ["Omar Tennyson rang today."])
+    return run(tmp_path, {first: [person("Mei Li")], second: [person("Dana Fenwick")],
+                          third: [person("Omar Tennyson")]},
+               student=student, person_roles={"Dana Fenwick": "other"},
+               person_custom_labels={"Dana Fenwick": label}, **kw)
+
+
+@pytest.mark.parametrize("label, kw", [
+    ("Meis mum", {}),                                     # selected in another document
+    ("Quills aide", {}),                                  # the student, never selected
+    ("Tilleys aunt", {"parent_names": ["Ambrose Tilley"]}),
+    ("Orlas aunt", {"family_names": ["Orla Vance"]}),
+    ("Hughs aunt", {"ignored_people": ["Hugh Marlow"]}),
+    ("Priya Sharma", {}),                                 # nobody the app was told about
+])
+def test_a_label_naming_anyone_in_the_run_sets_its_document_aside(
+        tmp_path, monkeypatch, label, kw):
+    results = _two_documents(tmp_path, monkeypatch, label, **kw)
+    first, second, third = results.document_results
+    assert second.success is False and second.quarantine_path and second.output_path is None
+    assert first.success and third.success
+    assert label not in results.log_content and "[name]" in results.log_content
+
+
+def test_an_innocent_label_sets_nothing_aside(tmp_path, monkeypatch):
+    results = _two_documents(tmp_path, monkeypatch, "Speech pathologist",
+                             ignored_people=["Speech Pathologist"])
+    assert all(r.success for r in results.document_results)
+    assert "[Speech pathologist]" in results.log_content

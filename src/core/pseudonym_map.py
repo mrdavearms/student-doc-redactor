@@ -15,7 +15,8 @@ from typing import Dict, List, Optional, Set, Tuple
 from document_text import normalise
 from pii_detector import generate_name_variations
 from redactor import _pii_visible_in_text
-from role_labels import has_unknown_word, holds_initials, holds_name_part
+from role_labels import (
+    has_unknown_word, holds_initials, holds_name_part, without_role_words)
 
 
 # Structured PII maps straight to a generic token: once the value is gone there
@@ -215,6 +216,8 @@ class IgnoredPeople:
     """
 
     def __init__(self, names: Optional[List[str]]):
+        # For the label check: a job marked "not a person" names nobody.
+        self.names = [n for n in map(without_role_words, names or []) if n]
         self._forms: Set[str] = set()
         self._phrases: List[List[str]] = []
         for name in names or []:
@@ -650,7 +653,7 @@ class PseudonymMap:
             for variation in owner.variations:
                 if len(variation) >= 2 and _pii_visible_in_text(variation, cleaned, any_case=True):
                     return None
-        people = [o.full_name for o in self._owners if not o.is_org]
+        people = [o.full_name for o in self._owners if not o.is_org] + self.ignored.names
         if holds_name_part(cleaned, people) or holds_initials(cleaned, people):
             return None
         organisations = [v for o in self._owners if o.is_org for v in o.variations
@@ -675,6 +678,21 @@ class PseudonymMap:
                 custom_label=owner.custom_label, source=source,
             ))
         return out
+
+    def known_names(self) -> List[str]:
+        """
+        Every written form of the people a label must not name: those entered,
+        those found (a job found as a person aside) and those marked ignored.
+        """
+        names = list(self.ignored.names)
+        for owner in self._owners:
+            if owner.is_org:
+                continue
+            forms = [owner.full_name, *owner.variations]
+            if owner.priority == _PRIORITY_PERSON:
+                forms = [without_role_words(f) for f in forms]
+            names += [f for f in forms if f]
+        return names
 
     def custom_labels(self) -> List[str]:
         """The role texts a person typed that are in use, for verification."""

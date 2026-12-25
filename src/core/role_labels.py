@@ -7,8 +7,8 @@ role that names no one. Two questions are kept apart:
 
 - holds_name_part: does it hold a name the app knows, in any of the ways people
   write one ("Meis mum", "OBriens aide", "Willie")?
-- has_unknown_word: does it hold a word that is neither ordinary English nor a
-  known role word? It may be a name nobody has told the app about.
+- has_unknown_word: does it hold a word outside the role vocabulary? It may be
+  a name nobody has told the app about.
 """
 
 import re
@@ -19,20 +19,60 @@ from common_words import COMMON_WORDS
 from nickname_map import NICKNAME_MAP, REVERSE_NICKNAME_MAP
 from pii_detector import _normalise_text
 
-# Role words that are not in COMMON_WORDS (which has none under three letters).
+# Every word a typed role may use. Written out by hand, not taken from
+# COMMON_WORDS: that list holds names that are also words ("Grace", "Young",
+# "Smith"), so "Grace mum" would pass. Never add a word that is also a name.
 ROLE_WORDS = frozenset("""
-    aide aides audiologist babysitter carer carers chaplain colleague coordinator
-    counsellor consultant dietitian fosterer grandma grandpa granny guardian
-    interpreter kinder kindergarten librarian mentor midwife mum mums nan nana nanna
-    neighbour neuropsychologist occupational optometrist orthodontist orthoptist
-    osteopath paediatric paediatrician pathologist pediatrician physio
-    physiotherapist planner podiatrist pop psychiatrist psychologist receptionist
-    reviewer sibling stepbrother stepdad stepfather stepmother stepmum stepsister
-    therapist tutor wellbeing welfare neurologist cardiologist chiropractor
-    coworker caseworker caregiver cousin aunt aunty auntie uncle dad mother father
-    gp ot ndis ea es ap lo it pe hr cso mch camhs dffh orange door
-    a an at by for in no of on or the to and with my his her its
+    aunt aunty auntie babysitter brother carer carers caregiver child children cousin
+    dad daughter family father fosterer godfather godmother godparent grandad
+    granddad granddaughter grandfather grandma grandmother grandpa grandparent
+    grandparents grandson granny guardian guardians half husband kin kinship mother mum
+    mummy mums nan nana nanna nanny nephew niece parent parents partner pop relative
+    sibling siblings sister son spouse step stepbrother stepdad stepdaughter stepfather
+    stepmother stepmum stepsister stepson twin uncle wife
+
+    acquaintance classmate classmates flatmate friend friends housemate neighbour
+    neighbours peer peers roommate teammate boyfriend girlfriend
+
+    adviser advisor advocate agent aide aides analyst assessor assistant audiologist
+    boss caseworker chair chaplain cleaner clinician coach colleague colleagues
+    consultant contact contractor coordinator counsellor coworker dentist deputy dietician
+    dietitian director doctor driver educator employee employer examiner expert
+    facilitator instructor interpreter interviewer inspector landlord lawyer
+    lead leader learner librarian magistrate manager member mentor midwife minister nurse
+    nutritionist officer official operator optometrist orthodontist orthoptist orthotist
+    osteopath owner paediatrician paramedic pathologist pediatrician person pharmacist
+    physician physio physiotherapist planner podiatrist police practitioner principal
+    professional professor provider psychiatrist psychologist receptionist registrar
+    representative researcher reviewer secretary social specialist staff student students
+    supervisor supporter surgeon teacher teachers technician therapist trainee trainer
+    translator treasurer tutor volunteer witness worker workers
+
+    after afternoon allied before behaviour behavioural behavioral boarding boys
+    bus campus canteen care case centre classroom clinic clinical club community
+    council crossing cultural curriculum daycare department development
+    developmental disability district early education educational emergency english
+    environment exam excursion external first aid girls health hearing high home hospital
+    inclusion inclusive integration intervention kinder kindergarten kitchen
+    language learning legal level library literacy local main maths mathematics medical
+    mental middle mobility music numeracy nursing occupational office outside
+    paediatric pediatric play playground preschool primary private program project
+    protection psychology public reading regional relief representative respite room
+    school science second secondary senior service services speech special sport sports
+    substitute support swimming team therapy transition transport treating visiting
+    vision visual welfare wellbeing woodwork year youth
+
+    acting adult casual class current elder eldest emergency former full older
+    other new next old past previous same temporary time part unknown usual younger
+    youngest
+
+    gp ot ndis ea es ap pe hr cso mch camhs dffh sso tafe vce
+
+    and at by for from in of on or the who with her his its our their
 """.split())
+
+# "Foster" is also a surname, so it counts only in front of one of these.
+_FOSTERED = r"(?:brother|care|carer|child|dad|family|father|mother|mum|parent|sister)s?"
 
 # Whose something may be: "Child's aunt". Any other "X's" may be a person.
 _POSSESSORS = frozenset("""
@@ -74,8 +114,14 @@ def _stems(word: str) -> Set[str]:
     return out
 
 
+def _is_role_word(word: str) -> bool:
+    return (word in ROLE_WORDS
+            or bool(re.fullmatch(r"[a-z]{3,}(ologist|therapist)s?", word)))
+
+
 def _is_ordinary(word: str) -> bool:
-    return word in COMMON_WORDS or word in ROLE_WORDS
+    """Only for telling "Annual" from Ann. It says nothing about who is named."""
+    return word in COMMON_WORDS or _is_role_word(word)
 
 
 def _written_forms(label: str) -> Set[str]:
@@ -143,15 +189,24 @@ def has_unknown_word(label: str) -> bool:
     Whether any word might be a name the app has not been told about. Any case,
     because the first letter of a label is made a capital anyway.
     """
-    for chunk in _normalise_text(label).split():
+    label = re.sub(rf"\bfoster (?={_FOSTERED}\b)", '', _normalise_text(label), flags=re.IGNORECASE)
+    for chunk in label.split():
         owner = re.fullmatch(r"(.+?)'s?", chunk)
         if owner and _plain(owner.group(1)).lower() not in _POSSESSORS:
             return True
         for word in _words(owner.group(1) if owner else chunk):
-            word = word.lower()
-            if not _is_ordinary(word) and not re.fullmatch(r"\w{3,}(ologist|therapist)s?", word):
+            if not _is_role_word(word.lower()):
                 return True
     return False
+
+
+def without_role_words(name: str) -> str:
+    """
+    A name less its role words. "Speech Pathologist", picked up as a person, is
+    a job, and must not stop anyone being given that role.
+    """
+    return ' '.join(w for w in name.split()
+                    if not all(_is_role_word(p.lower()) for p in _words(w)))
 
 
 def labels_carrying_names(labels: Iterable[str], selected_names: Iterable[str]) -> List[str]:

@@ -33,6 +33,7 @@ from src.core.pseudonym_map import (
 )
 from src.core.role_suggester import suggest_role
 from src.core.pii_orchestrator import find_person_entities
+from src.services.label_check import labels_naming_someone, uses_label
 from src.core.redactor import (
     FOOTER_ZONE_FRACTION,
     HEADER_ZONE_FRACTION,
@@ -42,7 +43,6 @@ from src.core.redactor import (
 from src.core.text_deidentifier import (
     deidentify_text,
     fuzzy_leftovers,
-    labels_carrying_names,
     strip_labels,
     verify_deidentified,
 )
@@ -339,6 +339,12 @@ class DeidentificationService:
         # file and [Teacher 5] in the next.
         pmap, selected_by_doc = self.build_map(request)
 
+        # Once for the run: a label in one document may name somebody who is
+        # only in another.
+        named_labels = labels_naming_someone(pmap, [
+            m.text for matches in selected_by_doc.values() for m in matches
+            if is_person_category(getattr(m, 'category', ''))
+            and pmap.should_replace(m.text, m.category)])
 
         filename_override = None
         if request.custom_output_filename and len(request.documents) == 1:
@@ -377,6 +383,7 @@ class DeidentificationService:
                     deselected_texts=deselected_texts,
                     text_data=request.detected_pii.get(doc, {}).get('text_data', {}),
                     pmap=pmap,
+                    named_labels=named_labels,
                     output_folder=output_folder,
                     logger=logger,
                     safe_stem=self._safe_stem(doc, request),
@@ -715,6 +722,7 @@ class DeidentificationService:
         claimed_names: Optional[Set[str]] = None,
         on_phase=None,
         on_output=None,
+        named_labels: Optional[List[str]] = None,
     ) -> DeidentifyDocumentResult:
         on_phase = on_phase or (lambda phase, page=None, page_count=None: None)
         on_output = on_output or (lambda path: None)
@@ -873,14 +881,11 @@ class DeidentificationService:
         # Only now do cell separators become visible table dividers.
         full_output = full_output.replace(_CELL_SEP, ' | ')
 
-        named_labels = labels_carrying_names(
-            pmap.custom_labels(),
-            [m.text for m in replaced_matches if is_person_category(m.category)])
-
-        def log_label(match) -> str:
+        def named_label(match) -> Optional[str]:
             label = pmap.label_for(match.text, match.category)
-            return ('[name]' if any(label.startswith(f'[{bad}') for bad in named_labels)
-                    else label)
+            return next((n for n in named_labels or [] if uses_label(label, n)), None)
+
+        used_named_labels = sorted({n for n in map(named_label, replaced_matches) if n})
 
         for match in replaced_matches:
             logger.add_entry(LogEntry(
@@ -892,12 +897,13 @@ class DeidentificationService:
                 line_num=match.line_num,
                 # The LABEL, never the real value: this log sits alongside the
                 # documents and must not become a second copy of the key file.
-                text=log_label(match),
+                text=('[name]' if named_label(match)
+                      else pmap.label_for(match.text, match.category)),
                 category=match.category,
                 confidence=match.confidence,
             ))
 
-        if leftovers or named_labels:
+        if leftovers or used_named_labels:
             quarantine = output_folder / f"{PurePath(output_filename).stem}.UNVERIFIED.txt"
             try:
                 self._save_output(quarantine, full_output, total_replacements, on_output)
@@ -915,7 +921,7 @@ class DeidentificationService:
                 f"Possible remaining reference to \"{item}\"" for item in leftovers
             ] + [
                 f"The role \"{label}\" seems to contain a name. Go back and choose "
-                f"a role that names no one." for label in named_labels
+                f"a role that names no one." for label in used_named_labels
             ]
             logger.add_flagged_file(
                 quarantine.name,
