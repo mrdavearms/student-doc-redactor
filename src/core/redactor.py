@@ -4,14 +4,16 @@ Permanently redacts PII from PDFs by removing underlying text and adding black b
 Supports both text-layer redaction and OCR-based image redaction for scanned pages.
 """
 
+import hashlib
 import io
 import os
 import re
 import unicodedata
+from contextlib import closing
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple
+from typing import Callable, Iterator, List, Dict, Optional, Tuple
 from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
@@ -19,7 +21,7 @@ import pytesseract
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
 import form_fields
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
-from text_extractor import OCR_TIMEOUT_SECONDS
+from text_extractor import OCR_TIMEOUT_SECONDS, ocr_in_order, ocr_workers, render_page
 
 
 def is_same_file(a: Path, b: Path) -> bool:
@@ -283,6 +285,92 @@ def _field_holds(texts: List[str], strings: List[str]) -> bool:
                for t in texts for h in haystacks)
 
 
+def _ocr_words(img: Image.Image) -> list:
+    """Every word Tesseract reads, as (text, (x0, y0, x1, y1)) in pixels."""
+    ocr_data = pytesseract.image_to_data(
+        img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
+    ocr_words = []
+    for i in range(len(ocr_data['text'])):
+        word = ocr_data['text'][i].strip()
+        if not word:
+            continue
+        x = ocr_data['left'][i]
+        y = ocr_data['top'][i]
+        w = ocr_data['width'][i]
+        h = ocr_data['height'][i]
+        ocr_words.append((word, (x, y, x + w, y + h)))
+    return ocr_words
+
+
+def _ocr_text(img: Image.Image) -> str:
+    return pytesseract.image_to_string(img, timeout=OCR_TIMEOUT_SECONDS)
+
+
+OnPage = Optional[Callable[[int, int], None]]
+
+
+def _report_page(on_page: OnPage, page_num: int, page_count: int) -> None:
+    """Progress is for show: a callback that fails must not fail the document."""
+    if on_page is not None:
+        try:
+            on_page(page_num, page_count)
+        except Exception:
+            pass
+
+
+class _ReadAhead:
+    """
+    OCR of the pictures redaction is about to ask for, done side by side.
+
+    Redaction changes the document as it goes, so an early answer is a guess
+    about a picture that may have changed since. It is used only if the picture
+    asked about is pixel for pixel the one that was read; otherwise the caller
+    reads it there and then, as if this class did not exist.
+
+    fetch(key) returns a picture and runs on the calling thread.
+    """
+
+    def __init__(self, keys: list, fetch: Callable[[object], Image.Image], on_close=None):
+        self._keys = set(keys)
+        self._digests: Dict[object, Optional[bytes]] = {}
+        self._ready: dict = {}
+        self._on_close = on_close
+        self._answers = ocr_in_order(self._jobs(keys, fetch), _ocr_words)
+
+    @staticmethod
+    def _digest(img: Image.Image) -> bytes:
+        return hashlib.sha256(f"{img.mode} {img.size}".encode() + img.tobytes()).digest()
+
+    def _jobs(self, keys, fetch) -> Iterator[Tuple[object, Image.Image]]:
+        for key in keys:
+            try:
+                image = fetch(key)
+                self._digests[key] = self._digest(image)
+            except Exception:
+                self._digests[key] = None   # the caller will meet it itself
+                continue
+            yield key, image
+
+    def words(self, key, img: Image.Image) -> list:
+        if key in self._keys:
+            # Keys are asked for in the order given; skipped ones are dropped.
+            while key not in self._ready and self._digests.get(key, b"") is not None:
+                found = next(self._answers, None)
+                if found is None:
+                    break
+                self._ready = {found[0]: found[1]}
+            answer = self._ready.pop(key, None)
+            if answer is not None and self._digests[key] == self._digest(img):
+                return answer.result()
+        return _ocr_words(img)
+
+    def close(self) -> None:
+        self._answers.close()
+        if self._on_close is not None:
+            self._on_close()
+            self._on_close = None
+
+
 class PDFRedactor:
     """Handles permanent redaction of PDF documents"""
 
@@ -291,7 +379,7 @@ class PDFRedactor:
         # `tesseract --version` (~57ms), and Stage 2 asks once per page.
         self._tesseract_ok = None
 
-    def redact_pdf(self, input_pdf: Path, output_pdf: Path, redaction_items: List[RedactionItem], redact_header_footer: bool = False) -> Tuple[bool, str]:
+    def redact_pdf(self, input_pdf: Path, output_pdf: Path, redaction_items: List[RedactionItem], redact_header_footer: bool = False, on_page: OnPage = None) -> Tuple[bool, str]:
         """
         Create a redacted copy of a PDF
 
@@ -299,11 +387,14 @@ class PDFRedactor:
             input_pdf: Path to source PDF
             output_pdf: Path to save redacted PDF
             redaction_items: List of items to redact
+            on_page: Called with (page number from 1, page count) as each page
+                is started
 
         Returns:
             Tuple of (success, message)
         """
         doc = None
+        ahead = None
         try:
             doc = fitz.open(str(input_pdf))
 
@@ -338,8 +429,12 @@ class PDFRedactor:
             image_redacted_count = 0
             all_redacted_texts = set(item.text for item in redaction_items)
             ocr_handled_pages = set()
+            # Not after zone blanking: it has already redrawn the scanned pages.
+            if not redact_header_footer:
+                ahead = self._scanned_pages_ahead(input_pdf, pages_with_items)
             for page in (doc if redaction_items else []):
                 page_num = page.number + 1
+                _report_page(on_page, page_num, len(doc))
 
                 if self._is_image_only_page(page):
                     # Image-only pages with no detections are covered by the
@@ -348,7 +443,7 @@ class PDFRedactor:
                     if page_num not in pages_with_items:
                         continue
                     # Image-only page: render → OCR → draw black rects on image → replace page
-                    ocr_hits = self._redact_ocr_page(page, redaction_items)
+                    ocr_hits = self._redact_ocr_page(page, redaction_items, ahead)
                     ocr_redacted_count += ocr_hits
                     # This page's whole content was just rendered and OCR'd at
                     # 300 DPI — Stage 2 would only re-OCR the same pixels.
@@ -377,6 +472,9 @@ class PDFRedactor:
                     ]
                     self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
                     self._blank_image_band(page, redacted_rects)
+            if ahead is not None:
+                ahead.close()
+                ahead = None
 
             # ── Stage 2: Embedded-image OCR scan ──
             # Runs on EVERY page with the full document-level item list, so an
@@ -386,12 +484,17 @@ class PDFRedactor:
             # letterheads are read once per document rather than once per page.
             if redaction_items:
                 ocr_cache: dict = {}
+                ahead = self._embedded_images_ahead(doc, ocr_handled_pages)
+                started = {"ahead": ahead} if ahead is not None else {}
                 for page in doc:
                     if page.number in ocr_handled_pages:
                         continue
                     image_redacted_count += self._redact_embedded_images(
-                        page, redaction_items, ocr_cache=ocr_cache
+                        page, redaction_items, ocr_cache=ocr_cache, **started
                     )
+                if ahead is not None:
+                    ahead.close()
+                    ahead = None
 
             # ── Stage 4: Signature image detection ──
             # Runs on EVERY page, not just pages with detected PII.
@@ -445,8 +548,63 @@ class PDFRedactor:
                 pass
             return False, f"Error during redaction: {str(e)}"
         finally:
+            if ahead is not None:
+                ahead.close()
             if doc is not None:
                 doc.close()
+
+    def _scanned_pages_ahead(self, input_pdf: Path, page_nums: set) -> Optional[_ReadAhead]:
+        """
+        Start on the scanned pages _redact_ocr_page will want. None if there is
+        nothing to gain. Reads through its own handle on the source, so drawing
+        a page early cannot touch the document being redacted.
+        """
+        if ocr_workers() < 2 or len(page_nums) < 2 or not self._check_tesseract():
+            return None
+        reader = None
+        try:
+            reader = fitz.open(str(input_pdf))
+            scanned = [page.number + 1 for page in reader
+                       if page.number + 1 in page_nums and self._is_image_only_page(page)]
+            if len(scanned) > 1:
+                self._resolve_tesseract()
+                return _ReadAhead(scanned, lambda n: render_page(reader[n - 1], RENDER_DPI),
+                                  on_close=reader.close)
+        except Exception:
+            pass   # only a head start: the real pass reports what is wrong
+        if reader is not None:
+            reader.close()
+        return None
+
+    def _embedded_images_ahead(self, doc: fitz.Document, skip_pages: set) -> Optional[_ReadAhead]:
+        """The same for the images _redact_embedded_images will want."""
+        if ocr_workers() < 2:
+            return None
+        try:
+            xrefs = list(dict.fromkeys(
+                img[0] for page in doc if page.number not in skip_pages
+                for img in page.get_images(full=True)))
+            if len(xrefs) < 2 or not self._check_tesseract():
+                return None
+            self._resolve_tesseract()
+        except Exception:
+            return None
+        return _ReadAhead(xrefs, lambda xref: Image.open(
+            io.BytesIO(doc.extract_image(xref)['image'])).convert("RGB"))
+
+    @staticmethod
+    def _resolve_tesseract() -> None:
+        """Point pytesseract at the same Tesseract TextExtractor uses."""
+        try:
+            from binary_resolver import resolve_tesseract, resolve_tessdata
+            tesseract_path = resolve_tesseract()
+            if tesseract_path:
+                pytesseract.pytesseract.tesseract_cmd = tesseract_path
+            tessdata_path = resolve_tessdata()
+            if tessdata_path:
+                os.environ.setdefault("TESSDATA_PREFIX", tessdata_path)
+        except ImportError:
+            pass  # binary_resolver not available — use system defaults
 
     def _blank_image_band(self, page: fitz.Page, redacted_rects: List[fitz.Rect]):
         """
@@ -770,7 +928,8 @@ class PDFRedactor:
 
         return redacted_count
 
-    def _redact_embedded_images(self, page: fitz.Page, items: list, ocr_cache: dict = None) -> int:
+    def _redact_embedded_images(self, page: fitz.Page, items: list, ocr_cache: dict = None,
+                                ahead: Optional[_ReadAhead] = None) -> int:
         """
         Scan each embedded image on a page with OCR and black out any PII found.
 
@@ -785,16 +944,7 @@ class PDFRedactor:
         if not self._check_tesseract():
             return 0
 
-        try:
-            from binary_resolver import resolve_tesseract, resolve_tessdata
-            tesseract_path = resolve_tesseract()
-            if tesseract_path:
-                pytesseract.pytesseract.tesseract_cmd = tesseract_path
-            tessdata_path = resolve_tessdata()
-            if tessdata_path:
-                os.environ.setdefault("TESSDATA_PREFIX", tessdata_path)
-        except ImportError:
-            pass
+        self._resolve_tesseract()
 
         doc = page.parent
         total_redacted = 0
@@ -819,18 +969,8 @@ class PDFRedactor:
             if ocr_cache is not None and xref in ocr_cache:
                 ocr_words = ocr_cache[xref]
             else:
-                ocr_data = pytesseract.image_to_data(
-                    pil_img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
-                ocr_words = []
-                for i in range(len(ocr_data['text'])):
-                    word = ocr_data['text'][i].strip()
-                    if not word:
-                        continue
-                    x = ocr_data['left'][i]
-                    y = ocr_data['top'][i]
-                    w = ocr_data['width'][i]
-                    h = ocr_data['height'][i]
-                    ocr_words.append((word, (x, y, x + w, y + h)))
+                ocr_words = (ahead.words(xref, pil_img) if ahead is not None
+                             else _ocr_words(pil_img))
                 if ocr_cache is not None:
                     ocr_cache[xref] = ocr_words
 
@@ -956,7 +1096,8 @@ class PDFRedactor:
 
         return True
 
-    def _redact_ocr_page(self, page: fitz.Page, items: List['RedactionItem']) -> int:
+    def _redact_ocr_page(self, page: fitz.Page, items: List['RedactionItem'],
+                         ahead: Optional[_ReadAhead] = None) -> int:
         """
         Redact PII on an image-only page using OCR to locate words.
 
@@ -971,6 +1112,7 @@ class PDFRedactor:
         Args:
             page: PyMuPDF page object (image-only — no text layer).
             items: RedactionItems to locate and cover.
+            ahead: OCR already under way for this document's scanned pages.
 
         Returns:
             Number of PII word-groups successfully redacted via OCR.
@@ -984,38 +1126,14 @@ class PDFRedactor:
                 f"image-only page {page.number + 1}"
             )
 
-        # Resolve Tesseract paths using the same binary_resolver as TextExtractor
-        try:
-            from binary_resolver import resolve_tesseract, resolve_tessdata
-            tesseract_path = resolve_tesseract()
-            if tesseract_path:
-                pytesseract.pytesseract.tesseract_cmd = tesseract_path
-            tessdata_path = resolve_tessdata()
-            if tessdata_path:
-                os.environ.setdefault("TESSDATA_PREFIX", tessdata_path)
-        except ImportError:
-            pass  # binary_resolver not available — use system defaults
+        self._resolve_tesseract()
 
         # Render page at 300 DPI for high-quality OCR
-        dpi = RENDER_DPI
-        pix = page.get_pixmap(dpi=dpi)
-        img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+        img = render_page(page, RENDER_DPI)
 
         # OCR with word-level bounding boxes
-        ocr_data = pytesseract.image_to_data(
-            img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
-
-        # Build list of (word_text, pixel_bbox) from OCR output
-        ocr_words = []
-        for i in range(len(ocr_data['text'])):
-            word = ocr_data['text'][i].strip()
-            if not word:
-                continue
-            x = ocr_data['left'][i]
-            y = ocr_data['top'][i]
-            w = ocr_data['width'][i]
-            h = ocr_data['height'][i]
-            ocr_words.append((word, (x, y, x + w, y + h)))
+        ocr_words = (ahead.words(page.number + 1, img) if ahead is not None
+                     else _ocr_words(img))
 
         if not ocr_words:
             return 0
@@ -1288,7 +1406,8 @@ class PDFRedactor:
         except Exception:
             pass
 
-    def verify_redaction_ocr(self, pdf_path: Path, redacted_texts: List[str]) -> Tuple[bool, List[str]]:
+    def verify_redaction_ocr(self, pdf_path: Path, redacted_texts: List[str],
+                             on_page: OnPage = None) -> Tuple[bool, List[str]]:
         """
         Verify redaction by rendering pages as images, OCR-ing them,
         and checking that no redacted strings remain visible.
@@ -1296,6 +1415,8 @@ class PDFRedactor:
         Args:
             pdf_path: Path to the redacted PDF
             redacted_texts: List of text strings that should have been redacted
+            on_page: Called with (page number from 1, page count) as each page
+                is checked
 
         Returns:
             Tuple of (all_clean, list_of_failure_messages)
@@ -1309,22 +1430,18 @@ class PDFRedactor:
         try:
             doc = fitz.open(str(pdf_path))
 
-            for page_idx in range(len(doc)):
-                page = doc[page_idx]
+            pages = ((page.number + 1, render_page(page, RENDER_DPI)) for page in doc)
+            with closing(ocr_in_order(pages, _ocr_text)) as answers:
+                for page_num, answer in answers:
+                    _report_page(on_page, page_num, len(doc))
+                    ocr_text = answer.result()
 
-                # Render page at 300 DPI for reliable OCR
-                pix = page.get_pixmap(dpi=RENDER_DPI)
-                img = Image.open(io.BytesIO(pix.tobytes("png")))
-
-                # OCR the rendered image
-                ocr_text = pytesseract.image_to_string(img, timeout=OCR_TIMEOUT_SECONDS)
-
-                # Check each redacted string (whole-word — see _pii_visible_in_text)
-                for text in redacted_texts:
-                    if len(text.strip()) >= 2 and _pii_visible_in_text(text, ocr_text):
-                        failures.append(
-                            f"Page {page_idx + 1}: '{text}' still visible after redaction"
-                        )
+                    # Check each redacted string (whole-word — see _pii_visible_in_text)
+                    for text in redacted_texts:
+                        if len(text.strip()) >= 2 and _pii_visible_in_text(text, ocr_text):
+                            failures.append(
+                                f"Page {page_num}: '{text}' still visible after redaction"
+                            )
 
         except Exception as e:
             failures.append(f"OCR verification error: {str(e)}")
@@ -1334,7 +1451,8 @@ class PDFRedactor:
 
         return (len(failures) == 0, failures)
 
-    def verify_no_hidden_residue(self, pdf_path: Path, redacted_texts: List[str]) -> Tuple[bool, List[str]]:
+    def verify_no_hidden_residue(self, pdf_path: Path, redacted_texts: List[str],
+                                 on_page: OnPage = None) -> Tuple[bool, List[str]]:
         """
         Check the layers a page render cannot show.
 
@@ -1360,6 +1478,7 @@ class PDFRedactor:
                     f"{doc.embfile_count()} embedded file(s) still attached"
                 )
             for page in doc:
+                _report_page(on_page, page.number + 1, len(doc))
                 if any(a.type[0] in _EMBEDDING_ANNOT_TYPES for a in page.annots()):
                     failures.append(
                         f"Page {page.number + 1}: file attachment or media annotation still present"
@@ -1385,18 +1504,18 @@ class PDFRedactor:
         failures = []
         try:
             skip = self._images_the_render_shows(doc)
-            for xref in range(1, doc.xref_length()):
-                if doc.xref_get_key(xref, "Subtype")[1] != "/Image":
-                    continue
-                if xref in skip:
-                    continue
-                ocr_text = pytesseract.image_to_string(
-                    self._image_for_ocr(doc, xref), timeout=OCR_TIMEOUT_SECONDS)
-                for text in texts:
-                    if _pii_visible_in_text(text, ocr_text):
-                        failures.append(
-                            f"Stored image {xref}: '{text}' still readable in the image data"
-                        )
+            images = ((xref, self._image_for_ocr(doc, xref))
+                      for xref in range(1, doc.xref_length())
+                      if doc.xref_get_key(xref, "Subtype")[1] == "/Image"
+                      and xref not in skip)
+            with closing(ocr_in_order(images, _ocr_text)) as answers:
+                for xref, answer in answers:
+                    ocr_text = answer.result()
+                    for text in texts:
+                        if _pii_visible_in_text(text, ocr_text):
+                            failures.append(
+                                f"Stored image {xref}: '{text}' still readable in the image data"
+                            )
         except Exception as e:
             # Fail closed: an image nobody could read may still hold the name.
             failures.append(f"Stored-image check could not run: {str(e)}")
