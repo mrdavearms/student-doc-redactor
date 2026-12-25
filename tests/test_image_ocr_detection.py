@@ -30,7 +30,7 @@ BODY = ("Billy Bob has made steady progress this semester in literacy and numera
 
 def _png(lines, font_size=34):
     font = ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial.ttf', font_size) \
-        if os.path.exists('/System/Library/Fonts/Supplemental/Arial.ttf') else ImageFont.load_default()
+        if os.path.exists('/System/Library/Fonts/Supplemental/Arial.ttf') else ImageFont.load_default(size=font_size)
     img = Image.new('RGB', (1000, 30 + 55 * len(lines)), 'white')
     draw = ImageDraw.Draw(img)
     for i, line in enumerate(lines):
