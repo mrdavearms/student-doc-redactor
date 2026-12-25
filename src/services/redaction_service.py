@@ -64,6 +64,15 @@ class DocumentResult:
     # unique: Report.docx (converted to Report.pdf) and Report.pdf in one
     # folder share a name, so the UI keys on this instead.
     source_path: Optional[Path] = None
+    # Pages (1-based) the scan could not read, so nothing on them was offered
+    # for review. `success` still means "a verified file was written";
+    # fully_successful is the one to call a clean result.
+    unread_pages: List[int] = field(default_factory=list)
+    not_fully_checked: bool = False
+
+    @property
+    def fully_successful(self) -> bool:
+        return self.success and not self.not_fully_checked
 
 
 @dataclass
@@ -91,7 +100,8 @@ class RedactionResults:
 
     @property
     def successfully_redacted(self) -> int:
-        return sum(1 for r in self.document_results if r.success)
+        """Clean results only: a document with unread pages is not one."""
+        return sum(1 for r in self.document_results if r.fully_successful)
 
     @property
     def verification_failures(self) -> List[Tuple[str, str]]:
@@ -304,6 +314,18 @@ class RedactionService:
             items_redacted=len(selected_matches),
             source_path=doc,
         )
+
+        # A page nobody could read may hold a name nobody was shown.
+        result.unread_pages = list(
+            doc_data.get('text_data', {}).get('unread_pages', []))
+        if result.unread_pages:
+            result.not_fully_checked = True
+            numbers = ", ".join(str(n) for n in result.unread_pages)
+            plural = "s" if len(result.unread_pages) > 1 else ""
+            message = (f"page{plural} {numbers} could not be read, so names there "
+                       f"may not have been found. Check by eye before sharing.")
+            logger.add_flagged_file(doc.name, f"NOT FULLY CHECKED: {message}")
+            result.ocr_warnings.append(f"Not fully checked: {message}")
 
         # Also warn with no item on a scanned page: a lowercase misread of a
         # common-word name is exactly what detection skips (case_rules).
