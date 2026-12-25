@@ -177,6 +177,19 @@ def _remove_legacy_temp_dir(folder: Path) -> None:
     shutil.rmtree(folder / '.temp_converted', ignore_errors=True)
 
 
+# Files Windows itself leaves in a folder. macOS's start with a full stop.
+_SYSTEM_FILES = {'thumbs.db', 'desktop.ini'}
+
+
+def _skip_reason(entry: Path) -> str:
+    """Why process_folder did not look at this entry."""
+    if entry.name.startswith(('.', '~$')) or entry.name.lower() in _SYSTEM_FILES:
+        return 'hidden_or_lock'
+    if entry.is_dir():
+        return 'subfolder'
+    return 'unsupported_type'
+
+
 def _libreoffice_install_hint() -> str:
     """Return a platform-appropriate install instruction for LibreOffice."""
     system = platform.system()
@@ -314,7 +327,8 @@ class DocumentConverter:
             'pdf_files': [],
             'converted_files': [],
             'failed_conversions': [],
-            'password_protected': []
+            'password_protected': [],
+            'skipped_files': []
         }
 
         suffix = file_path.suffix.lower()
@@ -351,14 +365,18 @@ class DocumentConverter:
                 'pdf_files': List[Path],  # Original PDFs
                 'converted_files': List[Path],  # Converted PDFs
                 'failed_conversions': List[Tuple[Path, str]],  # Failed files with reason
-                'password_protected': List[Path]  # Password-protected PDFs
+                'password_protected': List[Path],  # Password-protected PDFs
+                # Everything else in the folder, so nothing is passed over
+                # silently: [{'name': str, 'reason': str}]
+                'skipped_files': List[Dict]
             }
         """
         results = {
             'pdf_files': [],
             'converted_files': [],
             'failed_conversions': [],
-            'password_protected': []
+            'password_protected': [],
+            'skipped_files': []
         }
 
         _remove_legacy_temp_dir(folder_path)
@@ -375,10 +393,17 @@ class DocumentConverter:
         # modes agree.
         # "~$Report.docx" is the lock file Word keeps beside an open document,
         # on both platforms; it is not a document and LibreOffice cannot open it.
-        entries = sorted(p for p in folder_path.iterdir()
-                         if p.is_file() and not p.name.startswith('~$'))
-        word_files = [p for p in entries if p.suffix.lower() in ('.doc', '.docx')]
-        pdf_files = [p for p in entries if p.suffix.lower() == '.pdf']
+        word_files, pdf_files = [], []
+        for entry in sorted(folder_path.iterdir()):
+            suffix = entry.suffix.lower()
+            document = entry.is_file() and not entry.name.startswith('~$')
+            if document and suffix in ('.doc', '.docx'):
+                word_files.append(entry)
+            elif document and suffix == '.pdf':
+                pdf_files.append(entry)
+            else:
+                results['skipped_files'].append(
+                    {'name': entry.name, 'reason': _skip_reason(entry)})
 
         # Process Word files. Each conversion gets its own sub-folder:
         # LibreOffice names the output after the source stem, so "Report.doc"

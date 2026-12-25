@@ -90,3 +90,42 @@ class TestRealCause:
             pdf.chmod(0o600)
         assert status == "unreadable"
         assert "could not be opened" in message
+
+
+class TestSkippedFiles:
+
+    def test_everything_not_looked_at_is_listed_with_a_reason(self, tmp_path):
+        _pdf(tmp_path / "report.pdf")
+        (tmp_path / "notes.txt").write_text("x")
+        (tmp_path / "photo.JPG").write_bytes(b"x")
+        (tmp_path / "no extension").write_bytes(b"x")
+        (tmp_path / "~$Report.docx").write_bytes(b"x")
+        (tmp_path / ".DS_Store").write_bytes(b"x")
+        (tmp_path / "Thumbs.db").write_bytes(b"x")
+        (tmp_path / "Term 2").mkdir()
+        (tmp_path / ".hidden").mkdir()
+
+        raw = DocumentConverter().process_folder(tmp_path)
+
+        assert raw["skipped_files"] == [
+            {"name": ".DS_Store", "reason": "hidden_or_lock"},
+            {"name": ".hidden", "reason": "hidden_or_lock"},
+            {"name": "Term 2", "reason": "subfolder"},
+            {"name": "Thumbs.db", "reason": "hidden_or_lock"},
+            {"name": "no extension", "reason": "unsupported_type"},
+            {"name": "notes.txt", "reason": "unsupported_type"},
+            {"name": "photo.JPG", "reason": "unsupported_type"},
+            {"name": "~$Report.docx", "reason": "hidden_or_lock"},
+        ]
+        assert [p.name for p in raw["pdf_files"]] == ["report.pdf"]
+
+    def test_nothing_is_both_processed_and_skipped(self, tmp_path):
+        """A dot-file PDF has always been processed; it must not be listed too."""
+        _pdf(tmp_path / ".hidden report.pdf")
+        raw = DocumentConverter().process_folder(tmp_path)
+        assert len(raw["pdf_files"]) == 1
+        assert raw["skipped_files"] == []
+
+    def test_one_file_mode_has_the_key_too(self, tmp_path):
+        raw = DocumentConverter().process_file(_pdf(tmp_path / "a.pdf"))
+        assert raw["skipped_files"] == []
