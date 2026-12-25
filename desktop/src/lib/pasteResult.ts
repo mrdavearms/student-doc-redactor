@@ -28,6 +28,11 @@ export function peekSensitive(): Sensitive {
   return held ?? { key_entries: [], ambiguity_notes: [], leftover_name_warnings: [] };
 }
 
+/** False once the holder has been cleared: "no names found" is then unknown. */
+export function hasSensitive(): boolean {
+  return held !== null;
+}
+
 export function clearSensitive() {
   held = null;
 }
