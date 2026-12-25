@@ -5,7 +5,7 @@ import { act, screen, waitFor } from '@testing-library/react';
 import { api } from '../../src/api';
 import { useStore } from '../../src/store';
 import {
-  at, conversion, goTo, mockEngine, press, readyFolder, redacted, renderApp, settle, type,
+  at, conversion, goTo, mockEngine, press, readyFolder, renderApp, settle, type,
 } from '../helpers/app';
 
 let engine: ReturnType<typeof mockEngine>;
@@ -210,7 +210,7 @@ describe('starting again on the same folder', () => {
     expect(engine.confirm).not.toHaveBeenCalled(); // no choices to lose
   });
 
-  it('asks before replacing review choices, and keeps them if told nothing changed', async () => {
+  it('asks before replacing review choices, and Cancel never carries the old review forward', async () => {
     await reviewedThenStartAgain();
     act(() => useStore.getState().toggleSelection('/s/a.pdf_0'));
     await backTo('folder_selection');
@@ -219,11 +219,15 @@ describe('starting again on the same folder', () => {
     await press(/Find personal/);
     await settle();
     expect(engine.confirm).toHaveBeenCalledOnce();
-    expect(engine.confirm.mock.calls[0][0]).toMatch(/changed/i);
+    expect(engine.confirm.mock.calls[0][0]).toMatch(/read again/i);
     expect(engine.detect).toHaveBeenCalledOnce();
-    expect(at()).toBe('document_review');
-    expect(useStore.getState().userSelections['/s/a.pdf_0']).toBe(false);
-    engine.redact.mockImplementation(async (r) => redacted(r.documents));
+    // The files were prepared again, so the old review may be about other
+    // content. Cancel stays here; it does not reuse that review.
+    expect(at()).toBe('conversion_status');
+    engine.confirm.mockReturnValue(true);
+    await press(/Find personal/);
+    await settle();
+    expect(engine.detect).toHaveBeenCalledTimes(2);
   });
 
   it('goes back one step and forward again without a new search', async () => {

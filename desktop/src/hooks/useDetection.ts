@@ -44,7 +44,7 @@ export type DetectionOutcome = 'ran' | 'reused' | 'declined' | 'failed' | 'abort
 export function useDetection() {
   const abortRef = useRef<AbortController | null>(null);
   const {
-    setDetectionResults, setDetectionParamsKey, keepDetectionForCurrentFiles,
+    setDetectionResults, setDetectionParamsKey,
     setLoading, setError, navigateTo,
   } = useStore();
 
@@ -121,16 +121,13 @@ export function useDetection() {
           d.matches.some((m) => m.source === 'manual'));
       if (hasReviewWork && sameInputs) {
         // Same file names and same student, but the files were prepared again.
-        // Their content may differ, and only the user can say.
+        // Their content may differ and the app cannot tell, so the old review
+        // is never carried forward: OK reads them again, Cancel stays here.
         const readAgain = confirm(
-          'Have any of these documents changed since you reviewed them? ' +
-          'Press OK to read them again. This will reset your review choices and remove any items you added by hand. ' +
-          'Press Cancel only if nothing has changed, to keep your review.'
+          'These documents were prepared again, so the app needs to read again and look for personal information. ' +
+          'This will reset your review choices and remove any items you added by hand. Continue?'
         );
-        if (!readAgain) {
-          keepDetectionForCurrentFiles();
-          return reuse();
-        }
+        if (!readAgain) return 'declined';
       } else if (hasReviewWork) {
         const proceed = confirm(
           'Your details have changed, so the app needs to look for personal information again. ' +
