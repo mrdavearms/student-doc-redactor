@@ -88,6 +88,22 @@ export default function RestoreNames() {
     setCopyError('');
   };
 
+  // Loading or dropping a key swaps the controls in step 1, which would leave
+  // focus on nothing. Someone already typing elsewhere is left alone.
+  const [keyMessage, setKeyMessage] = useState('');
+  const keyCard = useRef<HTMLDivElement>(null);
+  const otherKey = useRef<HTMLButtonElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const refocus = useRef(false);
+  const keepFocusInKeyCard = () => {
+    const active = document.activeElement;
+    refocus.current = !active || active === document.body || Boolean(keyCard.current?.contains(active));
+  };
+  useEffect(() => {
+    if (refocus.current) (nameKey ? otherKey : fileInput).current?.focus();
+    refocus.current = false;
+  }, [nameKey]);
+
   // The read in progress, if any. Whatever sets or drops the key ends it, so a
   // slow file can never replace a later choice or undo "Start again".
   const reading = useRef<FileReader | null>(null);
@@ -103,10 +119,15 @@ export default function RestoreNames() {
     clearResult();
     setNamesShown(false);
     if (parsed.ok) {
+      const unread = parsed.skippedLines.length;
+      keepFocusInKeyCard();
+      setKeyMessage(`Key added, with ${plural(parsed.key.size, 'name')}.${
+        unread > 0 ? ` ${plural(unread, 'line')} could not be read.` : ''}`);
       setNameKey({ key: parsed.key, conflicts: parsed.conflicts, skippedLines: parsed.skippedLines });
       setKeyError('');
       setKeyText('');
     } else {
+      setKeyMessage('');
       setNameKey(null);
       setKeyError(KEY_PROBLEMS[parsed.reason]);
     }
@@ -116,6 +137,7 @@ export default function RestoreNames() {
     if (!file) return;
     stopReading();
     const fail = (message: string) => {
+      setKeyMessage('');
       setNameKey(null);
       clearResult();
       setKeyError(message);
@@ -138,6 +160,8 @@ export default function RestoreNames() {
 
   const dropKey = () => {
     stopReading();
+    keepFocusInKeyCard();
+    setKeyMessage(nameKey ? 'Key removed.' : '');
     setNameKey(null);
     setKeyError('');
     setNamesShown(false);
@@ -193,7 +217,7 @@ export default function RestoreNames() {
         lead="An AI tool’s answer is full of labels such as [Student]. Add the name key and the answer, and the labels become real names again. It all happens on this computer."
       />
 
-      <Card as="section" aria-labelledby="key-h" className="space-y-4">
+      <Card as="section" ref={keyCard} aria-labelledby="key-h" className="space-y-4">
         <h2 id="key-h" className="text-lg font-semibold text-ink">1. The name key</h2>
 
         {nameKey ? (
@@ -230,7 +254,7 @@ export default function RestoreNames() {
                 </ul>
               )}
             </details>
-            <Button variant="secondary" size="sm" onClick={dropKey}>Use a different key</Button>
+            <Button ref={otherKey} variant="secondary" size="sm" onClick={dropKey}>Use a different key</Button>
           </>
         ) : (
           <>
@@ -246,6 +270,7 @@ export default function RestoreNames() {
               error={keyError}
             >
               <TextInput
+                ref={fileInput}
                 type="file"
                 accept=".txt,text/plain"
                 className="py-2"
@@ -369,7 +394,11 @@ export default function RestoreNames() {
         </Button>
       </div>
 
-      <LiveRegion message={copied ? 'Answer copied.' : `${summary}${toCheck ? ' Some labels need checking.' : ''}`} />
+      <LiveRegion
+        message={copied ? 'Answer copied.'
+          : result ? `${summary}${toCheck ? ' Some labels need checking.' : ''}`
+            : keyMessage}
+      />
     </div>
   );
 }
