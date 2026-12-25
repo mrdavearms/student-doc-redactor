@@ -418,6 +418,39 @@ class TestResidueVerifier:
         assert ocr.call_count == 2
         assert clean is False
 
+    @pytest.mark.parametrize("how", ["clip path", "form bounding box"])
+    def test_clipped_image_on_image_only_page_still_checked(self, tmp_path, how):
+        """A clip hides part of the picture from the render while every pixel
+        stays in the file, so the render check cannot stand in for reading it."""
+        pdf = tmp_path / "clipped.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        doc = fitz.open(str(pdf))
+        page = doc[0]
+        content = page.get_contents()[0]
+        draw = doc.xref_stream(content)
+        if how == "clip path":
+            doc.update_stream(content, b"q 0 0 100 100 re W n " + draw + b" Q")
+        else:
+            xref, name = page.get_images(full=True)[0][0], page.get_images(full=True)[0][7]
+            form = doc.get_new_xref()
+            doc.update_object(form, "<</Type/XObject/Subtype/Form/BBox[0 0 100 100]"
+                                    f"/Resources<</XObject<</{name} {xref} 0 R>>>>>>")
+            doc.update_stream(form, draw)
+            doc.xref_set_key(page.xref, "Resources", f"<</XObject<</Fm0 {form} 0 R>>>>")
+            doc.update_stream(content, b"/Fm0 Do")
+        doc.saveIncr()
+        doc.close()
+        # Precondition: the name's place on the rendered page is blank.
+        with fitz.open(str(pdf)) as doc:
+            shown = doc[0].get_pixmap(clip=fitz.Rect(60, 420, 400, 470))
+            assert set(shown.samples) == {255}
+
+        with patch("redactor.pytesseract.image_to_string", return_value="Joe Bloggs") as ocr:
+            clean, failures = PDFRedactor().verify_no_hidden_residue(pdf, ["Joe Bloggs"])
+        assert ocr.call_count == 1
+        assert clean is False
+        assert failures and "image" in failures[0]
+
     def test_flags_partial_glyphs_outside_hidden_box(self, tmp_path):
         """The drawn name is taller than its 12pt hidden-text line, so the
         text-layer redaction blanks only the top of the glyphs. If what is

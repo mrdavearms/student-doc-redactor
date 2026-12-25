@@ -1324,11 +1324,12 @@ class PDFRedactor:
         """Images whose every pixel the 300 DPI page render shows, unhidden.
 
         That is the sole image on a page with no text layer and no vector
-        drawings, drawn once, at about page size, wholly on the page: a
+        drawings or clips, drawn once, at about page size, wholly on the page: a
         scanned page, and every page _replace_page_with_image rebuilt.
         Anything else is still read: on a text-layer page the image can sit
         under a black box (the hidden residue this check exists for), a
-        second image or a drawing can cover it, and a small or off-page
+        second image or a drawing can cover it, a clip (a clip path, or the
+        bounding box of a form it is nested in) can cut it, and a small or off-page
         placement shows less than the stored pixels hold. An image also
         used by any other page is read too.
         """
@@ -1337,7 +1338,10 @@ class PDFRedactor:
             images = {img[0] for img in page.get_images(full=True)}
             xref = next(iter(images)) if len(images) == 1 else None
             shown = False
-            if xref is not None and not page.get_text("words") and not page.get_drawings():
+            # extended=True reports clips as well as drawings; a plain
+            # get_drawings() leaves them out.
+            if (xref is not None and not page.get_text("words")
+                    and not page.get_drawings(extended=True)):
                 rects = page.get_image_rects(xref)
                 box = page.cropbox
                 if len(rects) == 1:
