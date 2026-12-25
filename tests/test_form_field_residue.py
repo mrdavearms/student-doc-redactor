@@ -391,12 +391,53 @@ class TestAFullNameWrittenInAnotherOrder:
               lambda doc, w: doc.xref_set_key(w[0], "V", fitz.get_pdf_str(value)))
         assert _redact(tmp_path, [selected])[0] == []
 
-    def test_a_long_answer(self, tmp_path):
-        """Too long to try every pair in, so words near each other are tried."""
-        words = [f"word{i}" for i in range(400)]
-        words[200:200] = ["Quillfeather,", "Zachary"]
-        _form(tmp_path / "in.pdf", [("A", " ".join(words)), ("B", " ".join(words[:200]))])
-        assert _redact(tmp_path, [self.FULL])[0] == [" ".join(words[:200])]
+    def test_a_word_given_twice_must_be_there_twice(self, tmp_path):
+        _form(tmp_path / "in.pdf", [("A", "Mohamed, Mohamed Ali"), ("B", "Mohamed Ali")])
+        assert _redact(tmp_path, ["Mohamed Ali Mohamed"])[0] == ["Mohamed Ali"]
+
+    def test_a_five_word_name(self, tmp_path):
+        full = "Maria Elena de Santos Quillfeather"
+        _form(tmp_path / "in.pdf", [("A", "de Santos Quillfeather, Maria Elena"),
+                                    ("B", "Santos Quillfeather, Maria Elena")])
+        assert _redact(tmp_path, [full])[0] == ["Santos Quillfeather, Maria Elena"]
+
+    def test_a_very_long_answer_with_the_words_far_apart(self, tmp_path):
+        words = [f"word{i}" for i in range(5000)]
+        with_both = " ".join(["Quillfeather", *words, "Zachary"])
+        with_one = " ".join(["Quillfeather", *words])
+        _form(tmp_path / "in.pdf", [("A", with_both), ("B", with_one)])
+        assert _redact(tmp_path, [self.FULL])[0] == [with_one]
+
+    @pytest.mark.parametrize("key", ["T", "TU", "TM"])
+    def test_a_field_name_or_tooltip(self, tmp_path, key):
+        _form(tmp_path / "in.pdf", [("A", "85")],
+              lambda doc, w: doc.xref_set_key(w[0], key, "(Quillfeather, Zachary)"))
+        assert not _verify(tmp_path / "in.pdf", [self.FULL])[0]
+        values, raw = _redact(tmp_path, [self.FULL])
+        assert values == ["85"] and b"Quillfeather" not in raw
+
+    def test_what_the_box_draws(self, tmp_path):
+        """The value is harmless and the stored picture is not."""
+        def edit(doc, w):
+            ap = int(doc.xref_get_key(w[0], "AP/N")[1].split()[0])
+            doc.update_stream(ap, doc.xref_stream(ap).replace(b"HOLD", b"Quillfeather, Zachary"))
+            doc.xref_set_key(w[0], "V", "(85)")
+        _form(tmp_path / "in.pdf", [("A", "HOLD"), ("B", "ok")], edit)
+        with fitz.open(str(tmp_path / "in.pdf")) as doc:
+            field = next(f for f in form_fields.read_form(doc).values() if "85" in f.values)
+            assert any("Quillfeather, Zachary" in v for v in field.values)
+        assert not _verify(tmp_path / "in.pdf", [self.FULL])[0]
+        assert _redact(tmp_path, [self.FULL])[0] == ["ok"]
+
+    def test_words_are_not_joined_across_a_value_and_a_label(self, tmp_path):
+        _form(tmp_path / "in.pdf", [("Zachary", "Quillfeather")])
+        assert _redact(tmp_path, [self.FULL])[0] == ["Quillfeather"]
+
+    @pytest.mark.parametrize("selected, value", [
+        ("Smith-Jones", "Jones, Smith"), ("12/03/2015", "03/12/2015")])
+    def test_one_word_is_not_taken_apart(self, tmp_path, selected, value):
+        _form(tmp_path / "in.pdf", [("A", value)])
+        assert _redact(tmp_path, [selected])[0] == [value]
 
     def test_page_text_is_not_judged_this_way(self, tmp_path):
         """The rule is for form fields: on the page it would fail good files."""

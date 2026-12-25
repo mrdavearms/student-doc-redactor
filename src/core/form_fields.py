@@ -14,10 +14,8 @@ has_inline_fields(), and an object that cannot be read at all raises.
 
 import html
 import re
-import unicodedata
+from collections import Counter
 from dataclasses import dataclass
-from itertools import combinations, permutations
-from math import perm
 from typing import Dict, Iterator, List, Set, Tuple
 
 import fitz
@@ -33,13 +31,8 @@ _ACTION_KEYS = ("A", "AA")
 # /F bits: invisible, hidden, not shown on screen.
 _NOT_SHOWN = 1 | 2 | 32
 
-# A word of an answer: letters and digits, apostrophes inside it included.
-_WORD_RE = re.compile(r"[^\W_]+(?:['\u2018\u2019\u02bc][^\W_]+)*")
-_POSSESSIVE_RE = re.compile(r"(?<=.)['\u2018\u2019\u02bc]s$", re.IGNORECASE)
-# How many words of a selected item may be found out of order, and how many
-# orders of an answer's words to write out before trying only nearby ones.
-_REORDERED_WORDS = (2, 3, 4)
-_MOST_ORDERS = 3000
+# A word: letters and digits, with any apostrophe inside it.
+_WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 _REF = re.compile(r"(\d+) \d+ R")
 # A string in PDF syntax: (literal, brackets balanced one level) or <hex>.
@@ -163,41 +156,6 @@ def _drawn_strings(stream: bytes) -> List[str]:
     return list(dict.fromkeys(readings))
 
 
-def _in_other_orders(texts: List[str]) -> List[str]:
-    """
-    The words of each answer again, in every order, so that a selected
-    "Zachary Quillfeather" is found in "Quillfeather, Zachary". Whole words and
-    one answer at a time.
-
-    The redactor and the verifier both look for a selected item in the strings
-    read_form() gives them, so adding the orders here reaches both alike. In an
-    answer with too many words for that, only words near each other are tried.
-    """
-    found, done = [], set()
-    for text in texts:
-        text = unicodedata.normalize("NFKC", text)
-        plain = [_POSSESSIVE_RE.sub("", w) for w in _WORD_RE.findall(text)]
-        # As typed, for a selected item with a full stop in it ("J. Smith").
-        typed = re.split(r"[\s,;_]+", text.strip())
-        for words in (plain, typed):
-            key = tuple(w.casefold() for w in words)
-            if len(words) < 2 or key in done:
-                continue
-            done.add(key)
-            distinct = list(dict(zip(key, words)).values())
-            orders = []
-            for size in _REORDERED_WORDS:
-                if perm(len(distinct), size) <= _MOST_ORDERS:
-                    orders += permutations(distinct, size)
-                    continue
-                for i in range(len(words)):
-                    # Each group once: those that include its first word.
-                    orders += (o for others in combinations(words[i + 1:i + 5], size - 1)
-                               for o in permutations((words[i], *others)))
-            found.append("\n".join(" ".join(o) for o in orders))
-    return found
-
-
 def _form_streams(doc: fitz.Document, xref: int, seen: Set[int]
                   ) -> Iterator[Tuple[int, bytes]]:
     """(xref, instructions) of an appearance and of every form it draws."""
@@ -284,11 +242,18 @@ def _read_appearance(doc: fitz.Document, xref: int, fonts: str) -> Tuple[List[st
     return found, unreadable
 
 
+def word_counts(text: str) -> Counter:
+    """
+    The whole words of a text and how often each is there, in any case and
+    without a possessive. Give it straight apostrophes.
+    """
+    return Counter(w.casefold().removesuffix("'s") for w in _WORD_RE.findall(text))
+
+
 @dataclass
 class Field:
     """One field or form box. `values` and `labels` hold every reading of
-    every string, so any of them may be a wrong reading. `values` also has each
-    answer's words in other orders (_in_other_orders)."""
+    every string, so any of them may be a wrong reading."""
     kind: str                # in plain words, for messages
     values: List[str]        # value, default, choices, caption, appearance
     labels: List[str]        # name, tooltip, export name
@@ -322,7 +287,7 @@ def read_form(doc: fitz.Document) -> Dict[int, Field]:
         drawn, unreadable = _read_appearance(doc, xref, fonts)
         form[xref] = Field(
             kind=_kind(doc, xref),
-            values=values + drawn + _in_other_orders(values + drawn),
+            values=values + drawn,
             labels=labels,
             parents=list(_parents(doc, xref)),
             drop_appearance=doc.xref_get_key(xref, "AP")[0] != "null" and (

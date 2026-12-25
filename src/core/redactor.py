@@ -275,12 +275,26 @@ def _field_holds(texts: List[str], strings: List[str]) -> bool:
     over-removal only), but whole words, so "Joe" keeps a field saying
     "Joelle". Apostrophes, line breaks, runs of spaces, hyphens and
     underscores are read as in _pii_visible_in_text.
+
+    An item of several words is also held by a string with all of them, in any
+    order: "Quillfeather, Zachary" holds "Zachary Quillfeather". A word given
+    twice must be there twice, and words are never put together from two
+    strings. Form fields only: they hold answers, where page text is prose.
     """
     def plain(text):
-        return unicodedata.normalize('NFKC', text).replace('_', ' ')
-    haystacks = [plain(s) for s in strings if s]
-    return any(_pii_visible_in_text(plain(t), h, any_case=True)
-               for t in texts for h in haystacks)
+        return _fold_apostrophes(unicodedata.normalize('NFKC', text)).replace('_', ' ')
+    selected = [plain(t) for t in texts]
+    several = [words for words in (
+        form_fields.word_counts(t) for t in selected if len(t.split()) > 1)
+        if words.total() > 1]
+    for h in (plain(s) for s in strings if s):
+        if any(_pii_visible_in_text(t, h, any_case=True) for t in selected):
+            return True
+        if several:
+            held = form_fields.word_counts(h)
+            if any(words <= held for words in several):
+                return True
+    return False
 
 
 class PDFRedactor:
