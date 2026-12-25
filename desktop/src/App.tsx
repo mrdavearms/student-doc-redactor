@@ -19,6 +19,7 @@ import DeidentifyCompletion from './pages/DeidentifyCompletion';
 import PasteCompletion from './pages/PasteCompletion';
 import NoPiiFound from './pages/NoPiiFound';
 import PeopleReview from './pages/PeopleReview';
+import RestoreNames from './pages/RestoreNames';
 
 function App() {
   const currentScreen = useStore((s) => s.currentScreen);
@@ -90,6 +91,7 @@ function App() {
       case 'no_pii_found':       return <NoPiiFound />;
       case 'people_review':      return <PeopleReview />;
       case 'final_confirmation': return <FinalConfirmation />;
+      case 'restore_names':      return <RestoreNames />;
       case 'completion':
         if (inputMode === 'paste') return <PasteCompletion />;
         return workflowMode === 'deidentify' ? <DeidentifyCompletion /> : <Completion />;

@@ -108,6 +108,10 @@ export default function ModeSelection() {
         your original files are never changed.
       </Alert>
 
+      <Button variant="quiet" onClick={() => navigateTo('restore_names')}>
+        Put names back into an AI answer
+      </Button>
+
       {canGoBack && (
         <Button variant="quiet" onClick={() => navigateTo('document_review')}>
           <ArrowLeft size={16} aria-hidden="true" /> Never mind, go back

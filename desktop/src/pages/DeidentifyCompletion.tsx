@@ -16,7 +16,7 @@ import { Badge, Button, Card, LiveRegion, PageHeader } from '../components/ui';
 import type { DeidentifyDocumentResult } from '../types';
 
 export default function DeidentifyCompletion() {
-  const { deidentifyResults, detectionResults, conversionResults, reset, setError } = useStore();
+  const { deidentifyResults, detectionResults, conversionResults, reset, setError, navigateTo } = useStore();
   // Output text lives in COMPONENT state only (rule 24's principle): it is
   // de-identified, but the store should not accumulate document bodies.
   const [previews, setPreviews] = useState<Record<string, string>>({});
@@ -88,6 +88,9 @@ export default function DeidentifyCompletion() {
         restartLabel="Start again"
         onRestart={reset}
       />
+      <Button variant="quiet" onClick={() => navigateTo('restore_names')}>
+        Got an answer back from the AI? Put the names back
+      </Button>
 
       {r.document_results.length > 0 && (
         <Card as="section" aria-labelledby="summary-h">

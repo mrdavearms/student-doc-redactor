@@ -246,6 +246,11 @@ export default function PasteCompletion() {
         <Button variant="secondary" onClick={handleCleanAnother} disabled={cleaning}>
           <RotateCcw size={16} aria-hidden="true" /> Clean another
         </Button>
+        {isDeidentify && (
+          <Button variant="quiet" className="ml-2" onClick={() => navigateTo('restore_names')}>
+            Got an answer back from the AI? Put the names back
+          </Button>
+        )}
       </div>
 
       <LiveRegion message={copied ? 'Text copied.' : keyCopied ? 'Name key copied.' : ''} />

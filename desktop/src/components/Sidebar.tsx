@@ -26,6 +26,7 @@ const ICONS: Record<Screen, React.ReactNode> = {
   no_pii_found: <Search size={18} />,
   final_confirmation: <ShieldCheck size={18} />,
   completion: <FileCheck2 size={18} />,
+  restore_names: <UserRound size={18} />,
 };
 
 const FOOTER_LINK =
@@ -52,7 +53,7 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
   const isDeidentify = workflowMode === 'deidentify';
   // The chosen pathway is easy to forget once you're three steps in, and the
   // two produce very different files — so keep it visible and changeable.
-  const showModeBadge = currentScreen !== 'mode_selection' && currentScreen !== 'setup';
+  const showModeBadge = !['mode_selection', 'setup', 'restore_names'].includes(currentScreen);
   const [aboutOpen, setAboutOpen] = useState(false);
   // First-run check: show walkthrough on initial mount only (Sidebar never remounts)
   const [walkthroughOpen, setWalkthroughOpen] = useState(
