@@ -28,7 +28,11 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.services.conversion_service import ConversionService
-from src.core.document_converter import clear_conversions
+from src.core.document_converter import (
+    PreparationSuperseded,
+    clear_conversions,
+    preparation,
+)
 from src.services.detection_service import DetectionService
 from src.services.redaction_service import RedactionService, RedactionRequest
 from src.services.deidentification_service import (
@@ -74,6 +78,7 @@ from backend.schemas import (
     OcrWarning,
     OpenFolderRequest,
     PIIMatchResponse,
+    PreparedDocument,
     PreviewRequest,
     PreviewResponse,
     ReadOutputRequest,
@@ -400,7 +405,39 @@ def check_dependencies():
 
 # ── Folder Processing ────────────────────────────────────────────────────
 
+def _prepare(folder: Path, convert) -> ConversionResultsResponse:
+    """
+    Convert and check, then make the results the ones detection may read. Only
+    the newest preparation gets that far, and only if the user has not started
+    over since: an older one's copies are already gone.
+    """
+    def publish():
+        # A scan of the files this replaces must not end up in the cache.
+        _begin_detection()
+        _register_processable(results)
+        _remember_unprocessed(folder, results)
+        _allow_open(folder)
+
+    try:
+        with _not_during_a_run(), preparation() as prep:
+            results = convert(ConversionService())
+            prep.finish(publish)
+    except PreparationSuperseded:
+        raise HTTPException(
+            status_code=409,
+            detail="A newer preparation has started, or this one was discarded. "
+                   "These results are out of date.",
+        ) from None
+    return _conversion_response(results)
+
+
 def _conversion_response(results) -> ConversionResultsResponse:
+    stats = getattr(results, "source_stats", {})
+    documents = []
+    for p in [*results.pdf_files, *results.converted_files]:
+        size, changed = stats.get(p) or (None, None)
+        documents.append(PreparedDocument(
+            path=str(p), source_size=size, source_mtime_ns=changed))
     return ConversionResultsResponse(
         pdf_files=[str(p) for p in results.pdf_files],
         converted_files=[str(p) for p in results.converted_files],
@@ -409,6 +446,7 @@ def _conversion_response(results) -> ConversionResultsResponse:
         ],
         password_protected=[str(p) for p in results.password_protected],
         skipped_files=[SkippedFile(**f) for f in results.skipped_files],
+        documents=documents,
         total_files=results.total_files,
         processable_count=results.processable_count,
         flagged_count=results.flagged_count,
@@ -424,18 +462,11 @@ def process_folder(req: ProcessFolderRequest):
         raise HTTPException(status_code=400, detail=f"Folder not found: {req.folder_path}")
 
     try:
-        with _not_during_a_run():
-            service = ConversionService()
-            results = service.process_folder(folder)
-            _register_processable(results)
-            _remember_unprocessed(folder, results)
-            _allow_open(folder)
+        return _prepare(folder, lambda service: service.process_folder(folder))
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Folder processing failed: {e}") from e
-
-    return _conversion_response(results)
 
 
 @app.post("/api/file/process", response_model=ConversionResultsResponse)
@@ -446,18 +477,11 @@ def process_file(req: ProcessFileRequest):
         raise HTTPException(status_code=400, detail="File not found.")
 
     try:
-        with _not_during_a_run():
-            service = ConversionService()
-            results = service.process_file(file_path)
-            _register_processable(results)
-            _remember_unprocessed(file_path.parent, results)
-            _allow_open(file_path.parent)
+        return _prepare(file_path.parent, lambda service: service.process_file(file_path))
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"File processing failed: {e}") from e
-
-    return _conversion_response(results)
 
 
 # ── PII Detection ────────────────────────────────────────────────────────
@@ -786,16 +810,19 @@ def discard_detection():
 
 def _forget_everything() -> None:
     global _conversion_unprocessed, _detection_unprocessed
-    _begin_detection()
-    _conversion_unprocessed = None
-    _detection_unprocessed = []
-    _run_state.forget_outputs()
-    _detection_cache.clear()
-    _previewable.clear()
-    _processable.clear()
-    # The converted PDFs of Word files are unredacted copies; starting over
-    # means they are no longer needed (rule 66).
-    clear_conversions()
+    try:
+        # The converted PDFs of Word files are unredacted copies; starting over
+        # means they are no longer needed (rule 66). First, because it also
+        # stops a preparation still going from filling in the rest again.
+        clear_conversions()
+    finally:
+        _begin_detection()
+        _conversion_unprocessed = None
+        _detection_unprocessed = []
+        _run_state.forget_outputs()
+        _detection_cache.clear()
+        _previewable.clear()
+        _processable.clear()
 
 
 # ── Redaction ─────────────────────────────────────────────────────────────

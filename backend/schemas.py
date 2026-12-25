@@ -36,10 +36,20 @@ class SkippedFile(BaseModel):
     reason: str  # 'unsupported_type' | 'subfolder' | 'hidden_or_lock'
 
 
+class PreparedDocument(BaseModel):
+    """One entry of pdf_files or converted_files, and the file it came from."""
+    path: str
+    # Of the file in the user's folder, before it was read. A change in either
+    # means it was edited since.
+    source_size: Optional[int] = None
+    source_mtime_ns: Optional[int] = None
+
+
 class ConversionResultsResponse(BaseModel):
     pdf_files: List[str]
     converted_files: List[str]
     failed_conversions: List[Dict[str, str]]  # [{path, reason}]
+    documents: List[PreparedDocument] = []
     password_protected: List[str]
     # Not in any of the counts below.
     skipped_files: List[SkippedFile] = []
