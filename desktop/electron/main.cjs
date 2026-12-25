@@ -15,9 +15,10 @@ const { isAllowedNavigation } = require('./navigation.cjs');
 const { isPermissionAllowed } = require('./permissions.cjs');
 const { newNonce, healthHeaders, isOwnBackend } = require('./backendIdentity.cjs');
 const { buildMenuTemplate } = require('./menu.cjs');
-const { createRunGuard, quitDialogOptions, choseToQuit } = require('./runGuard.cjs');
+const { createRunGuard, forgetRunWithPage, quitDialogOptions, choseToQuit } = require('./runGuard.cjs');
 const { windowPreferences, turnOffSpellchecker } = require('./windowSettings.cjs');
 const { backendTempEnv, claimRoot, createRoot, removeRoot, sweepStale, UNOWNED_MIN_AGE_MS } = require('./tempRoot.cjs');
+const { createShutdown } = require('./shutdown.cjs');
 const os = require('os');
 const { nextStartupStep, STARTUP_TIMEOUT_MESSAGE } = require('./startupWait.cjs');
 const {
@@ -423,9 +424,7 @@ function createWindow() {
     askThenQuit();
   });
 
-  // A page that reloaded or crashed has lost its run, and cannot say so itself.
-  mainWindow.webContents.on('did-finish-load', () => runGuard.reset());
-  mainWindow.webContents.on('render-process-gone', () => runGuard.reset());
+  forgetRunWithPage(mainWindow.webContents, runGuard);
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -930,30 +929,20 @@ function stopBackend() {
   });
 }
 
-// Everything that must finish before the app goes: stop the backend, then hand
-// a staged macOS update to its installer. Every wait inside is bounded.
-let shutdown = null;
-let shutdownDone = false;
-app.on('before-quit', (event) => {
-  // Before anything is stopped: the user may choose to keep working.
-  if (!app.isQuitting && runGuard.shouldAsk()) {
-    event.preventDefault();
-    askThenQuit();
-    return;
-  }
-  app.isQuitting = true;
-  if (updateCheckInterval) {
+// The order of all this, and why, is in shutdown.cjs. Every wait is bounded.
+app.on('before-quit', createShutdown({
+  isQuitting: () => !!app.isQuitting,
+  shouldAsk: () => runGuard.shouldAsk(),
+  ask: askThenQuit,
+  onQuitting: () => {
+    app.isQuitting = true;
     clearInterval(updateCheckInterval);
     updateCheckInterval = null;
-  }
-  if (shutdownDone || (!shutdown && !backendProcess && !pendingMacUpdate)) return;
-  event.preventDefault();
-  if (shutdown) return; // already under way; it quits when it is done
-  shutdown = stopBackend()
-    .then(installStagedUpdateOnQuit)
-    .catch((err) => console.error('Problem while closing:', err.message))
-    .then(() => {
-      shutdownDone = true;
-      app.quit();
-    });
-});
+  },
+  hasWork: () => !!(backendProcess || pendingMacUpdate),
+  stopBackend,
+  installUpdate: installStagedUpdateOnQuit,
+  quit: () => app.quit(),
+  forceExit: () => app.exit(0),
+  log: (message) => console.error('Problem while closing:', message),
+}));
