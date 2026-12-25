@@ -96,3 +96,53 @@ class TestSecondRunKeepsTheFirst:
             path = logger.save_log("deidentification_log.txt")
         assert path.read_text(encoding="utf-8") == logger.generate_log()
         assert "first" not in path.read_text(encoding="utf-8")
+
+    def _link(self, folder, target):
+        try:
+            (folder / "redaction_log.txt").symlink_to(target)
+        except OSError:
+            pytest.skip("this account may not create symlinks")
+
+    def test_a_symlinked_log_is_neither_read_nor_written_through(self, tmp_path):
+        other = tmp_path / "elsewhere.txt"
+        other.write_text("someone else's file", encoding="utf-8")
+        folder = tmp_path / "docs"
+        folder.mkdir()
+        self._link(folder, other)
+        logger, path = self._save(folder, "second.pdf")
+        assert other.read_text(encoding="utf-8") == "someone else's file"
+        assert not path.is_symlink()
+        assert path.read_text(encoding="utf-8") == logger.generate_log()
+
+    def test_a_dangling_symlink_does_not_create_its_target(self, tmp_path):
+        folder = tmp_path / "docs"
+        folder.mkdir()
+        self._link(folder, tmp_path / "missing.txt")
+        _, path = self._save(folder, "second.pdf")
+        assert not (tmp_path / "missing.txt").exists()
+        assert path.is_file() and not path.is_symlink()
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+    @pytest.mark.parametrize("mode", [0o600, 0o640])
+    def test_the_logs_permissions_are_kept(self, tmp_path, mode):
+        _, path = self._save(tmp_path, "first.pdf")
+        path.chmod(mode)
+        self._save(tmp_path, "second.pdf")
+        assert path.stat().st_mode & 0o777 == mode
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+    def test_the_file_being_written_is_private_and_not_guessable(self, tmp_path, monkeypatch):
+        _, path = self._save(tmp_path, "first.pdf")
+        path.chmod(0o600)
+        seen = []
+        real = os.replace
+
+        def look(src, dst):
+            seen.append((os.path.basename(src), os.stat(src).st_mode & 0o777))
+            real(src, dst)
+
+        monkeypatch.setattr(os, "replace", look)
+        self._save(tmp_path, "second.pdf")
+        self._save(tmp_path, "third.pdf")
+        assert [m for _, m in seen] == [0o600, 0o600]
+        assert seen[0][0] != seen[1][0]

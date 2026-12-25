@@ -4,6 +4,8 @@ Generates detailed audit logs of all redaction operations.
 """
 
 import os
+import stat
+import tempfile
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Optional
@@ -150,24 +152,56 @@ class RedactionLogger:
         log_path = self.folder_path / filename
         log_content = self.generate_log()
 
-        if self.operation == "REDACTION" and log_path.exists():
-            # Bytes, so an old log in any encoding is carried over untouched.
-            # Written beside it and swapped in, so a failure part-way leaves
-            # the earlier record as it was.
-            data = log_content.encode('utf-8') + b"\n\n\n" + log_path.read_bytes()
-            partial = log_path.with_name(f".{log_path.stem}.partial.txt")
-            try:
-                partial.write_bytes(data)
-                os.replace(partial, log_path)
-            except OSError:
-                partial.unlink(missing_ok=True)
-                raise
+        # lexists: a dangling link must not be written through either.
+        if self.operation == "REDACTION" and os.path.lexists(log_path):
+            self._write_above_earlier_runs(log_path, log_content.encode('utf-8'))
             return log_path
 
         with open(log_path, 'w', encoding='utf-8') as f:
             f.write(log_content)
 
         return log_path
+
+    @staticmethod
+    def _write_above_earlier_runs(log_path: Path, new_run: bytes) -> None:
+        """
+        Replace the log with this run followed by what it already held.
+
+        Bytes, so an old log in any encoding is carried over untouched.
+        Written to a temporary file and swapped in, so a failure part-way
+        leaves the earlier record as it was. mkstemp makes that file private
+        to this user under a name nobody can guess: it holds real names.
+
+        A log that is a symlink (or anything but an ordinary file) is not
+        read, since that would copy some other file into the log, and not
+        written through: os.replace swaps out the link itself.
+        """
+        earlier, mode = b"", None
+        if stat.S_ISREG(os.lstat(log_path).st_mode):
+            # O_NOFOLLOW and the second check cover a swap since lstat.
+            # Windows has no O_NOFOLLOW, and needs O_BINARY.
+            fd = os.open(log_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+                         | getattr(os, 'O_BINARY', 0))
+            with os.fdopen(fd, 'rb') as f:
+                info = os.fstat(f.fileno())
+                if stat.S_ISREG(info.st_mode):
+                    earlier = b"\n\n\n" + f.read()
+                    mode = stat.S_IMODE(info.st_mode)
+
+        fd, partial = tempfile.mkstemp(
+            dir=log_path.parent, prefix=".redaction_log.", suffix=".partial")
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(new_run + earlier)
+            if mode is not None:
+                os.chmod(partial, mode)
+            os.replace(partial, log_path)
+        except BaseException:
+            try:
+                os.unlink(partial)
+            except OSError:
+                pass
+            raise
 
     def get_summary_stats(self) -> Dict:
         """
