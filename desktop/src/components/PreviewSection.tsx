@@ -1,7 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useState, useEffect, useCallback, useRef, useId } from 'react';
 import { ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Eye } from 'lucide-react';
 import { api } from '../api';
+import { Button, Card, LiveRegion, cn } from './ui';
 
 interface PreviewSectionProps {
   /** Array of { originalPath, redactedPath, filename } */
@@ -13,13 +13,18 @@ export default function PreviewSection({ documents }: PreviewSectionProps) {
   const [docIndex, setDocIndex] = useState(0);
   const [pageNum, setPageNum] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
+  // Page images hold the document itself: component state only (rule 24).
   const [originalImg, setOriginalImg] = useState<string | null>(null);
   const [redactedImg, setRedactedImg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // A slow earlier page must not land under a later document's name.
+  const latest = useRef(0);
+  const panelId = useId();
 
   const loadPage = useCallback(async (dIdx: number, pNum: number) => {
     const d = documents[dIdx];
     if (!d) return;
+    const mine = ++latest.current;
     setLoading(true);
     setOriginalImg(null);
     setRedactedImg(null);
@@ -28,13 +33,14 @@ export default function PreviewSection({ documents }: PreviewSectionProps) {
         api.previewPage(d.originalPath, pNum),
         api.previewPage(d.redactedPath, pNum),
       ]);
+      if (mine !== latest.current) return;
       setOriginalImg(`data:image/png;base64,${orig.image_base64}`);
       setRedactedImg(`data:image/png;base64,${redacted.image_base64}`);
       setTotalPages(orig.total_pages);
     } catch {
-      // Preview failed — not critical
+      // Preview failed — not critical; the panes say there is none.
     } finally {
-      setLoading(false);
+      if (mine === latest.current) setLoading(false);
     }
   }, [documents]);
 
@@ -46,102 +52,91 @@ export default function PreviewSection({ documents }: PreviewSectionProps) {
 
   if (documents.length === 0) return null;
 
-  return (
-    <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-      <button
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center gap-2 px-5 py-3 text-sm text-slate-600 hover:bg-slate-50 transition-colors"
-      >
-        <Eye size={14} className="text-primary-500" />
-        <span className="flex-1 text-left font-medium">Before & After Preview</span>
-        {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-      </button>
+  const name = documents[docIndex]?.filename ?? '';
+  const where = `page ${pageNum + 1}${totalPages > 0 ? ` of ${totalPages}` : ''} of ${name}`;
 
-      <AnimatePresence>
-        {expanded && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            className="overflow-hidden"
-          >
-            <div className="px-5 pb-5 space-y-4">
-              {/* Document tabs */}
-              <div className="flex gap-1 overflow-x-auto pb-1">
-                {documents.map((d, i) => (
-                  <button
-                    key={d.filename}
-                    onClick={() => { setDocIndex(i); setPageNum(0); }}
-                    className={`px-3 py-1.5 text-xs rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                      i === docIndex
-                        ? 'bg-primary-50 text-primary-700 font-medium'
-                        : 'text-slate-400 hover:text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    {d.filename}
-                  </button>
-                ))}
-              </div>
-
-              {/* Split view */}
-              <div className="grid grid-cols-2 gap-3" style={{ maxHeight: '500px' }}>
-                <div className="border border-slate-200 rounded-lg overflow-hidden">
-                  <div className="bg-slate-50 px-3 py-1.5 text-[10px] uppercase tracking-widest text-slate-400 border-b border-slate-200">
-                    Original
-                  </div>
-                  <div className="p-2 flex items-center justify-center min-h-[200px]">
-                    {loading ? (
-                      <div className="skeleton w-full h-48" />
-                    ) : originalImg ? (
-                      <img src={originalImg} alt="Original page" className="max-w-full max-h-[440px] object-contain" />
-                    ) : (
-                      <p className="text-xs text-slate-300">No preview</p>
-                    )}
-                  </div>
-                </div>
-                <div className="border border-emerald-200 rounded-lg overflow-hidden">
-                  <div className="bg-emerald-50/50 px-3 py-1.5 text-[10px] uppercase tracking-widest text-emerald-500 border-b border-emerald-200">
-                    Redacted
-                  </div>
-                  <div className="p-2 flex items-center justify-center min-h-[200px]">
-                    {loading ? (
-                      <div className="skeleton w-full h-48" />
-                    ) : redactedImg ? (
-                      <img src={redactedImg} alt="Redacted page" className="max-w-full max-h-[440px] object-contain" />
-                    ) : (
-                      <p className="text-xs text-slate-300">No preview</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Page navigation */}
-              {totalPages > 0 && (
-                <div className="flex items-center justify-center gap-3">
-                  <button
-                    onClick={() => setPageNum((p) => Math.max(0, p - 1))}
-                    disabled={pageNum === 0}
-                    className="p-1.5 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 disabled:opacity-30 transition-colors"
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <span className="text-xs text-slate-500">
-                    Page {pageNum + 1} of {totalPages}
-                  </span>
-                  <button
-                    onClick={() => setPageNum((p) => Math.min(totalPages - 1, p + 1))}
-                    disabled={pageNum >= totalPages - 1}
-                    className="p-1.5 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 disabled:opacity-30 transition-colors"
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              )}
-            </div>
-          </motion.div>
+  const pane = (title: string, src: string | null) => (
+    <figure className="m-0 overflow-hidden rounded-control border border-line">
+      <figcaption className="border-b border-line bg-paper px-3 py-1.5 text-xs font-semibold text-muted">
+        {title}
+      </figcaption>
+      <div className="flex min-h-48 items-center justify-center p-2">
+        {loading ? (
+          <div className="skeleton h-48 w-full" />
+        ) : src ? (
+          <img src={src} alt={`${title}: ${where}`} className="max-h-[440px] max-w-full object-contain" />
+        ) : (
+          <p className="text-sm text-muted">No preview</p>
         )}
-      </AnimatePresence>
-    </section>
+      </div>
+    </figure>
+  );
+
+  return (
+    <Card as="section" className="p-0">
+      <h2>
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          aria-controls={expanded ? panelId : undefined}
+          className="flex w-full items-center gap-2 rounded-card px-5 py-3 text-left text-base font-semibold text-ink hover:bg-paper"
+        >
+          <Eye size={16} aria-hidden="true" className="text-accent" />
+          <span className="flex-1">Before and after preview</span>
+          {expanded ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+        </button>
+      </h2>
+
+      {expanded && (
+        <div id={panelId} className="space-y-4 px-5 pb-5">
+          {documents.length > 1 && (
+            <div className="flex gap-1 overflow-x-auto p-1" role="group" aria-label="Document to preview">
+              {documents.map((d, i) => (
+                <button
+                  key={d.originalPath}
+                  type="button"
+                  aria-pressed={i === docIndex}
+                  onClick={() => { setDocIndex(i); setPageNum(0); setTotalPages(0); }}
+                  className={cn(
+                    'min-h-8 shrink-0 whitespace-nowrap rounded-control border px-3 py-1 font-mono text-xs',
+                    i === docIndex
+                      ? 'border-accent bg-primary-50 font-semibold text-accent-strong'
+                      : 'border-line text-muted hover:bg-paper hover:text-ink',
+                  )}
+                >
+                  {d.filename}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            {pane('Original', originalImg)}
+            {pane('Blacked out', redactedImg)}
+          </div>
+
+          {totalPages > 0 && (
+            <div className="flex items-center justify-center gap-3">
+              <Button
+                variant="secondary" size="sm" aria-label="Previous page"
+                onClick={() => setPageNum((p) => Math.max(0, p - 1))} disabled={pageNum === 0}
+              >
+                <ChevronLeft size={16} aria-hidden="true" />
+              </Button>
+              <span className="text-sm text-muted">Page {pageNum + 1} of {totalPages}</span>
+              <Button
+                variant="secondary" size="sm" aria-label="Next page"
+                onClick={() => setPageNum((p) => Math.min(totalPages - 1, p + 1))}
+                disabled={pageNum >= totalPages - 1}
+              >
+                <ChevronRight size={16} aria-hidden="true" />
+              </Button>
+            </div>
+          )}
+          <LiveRegion message={loading ? '' : `Showing ${where}`} />
+        </div>
+      )}
+    </Card>
   );
 }
