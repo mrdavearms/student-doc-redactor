@@ -80,6 +80,7 @@ class DocumentResult:
     # This document failed, and an older file this run did not write is still
     # in the output folder under the name the result would have had.
     stale_output_exists: bool = False
+    stale_output_warning: Optional[str] = None
 
     @property
     def fully_successful(self) -> bool:
@@ -403,6 +404,7 @@ class RedactionService:
             )
             logger.add_flagged_file(doc.name, message)
             result.error_message = message
+            self._note_stale_output(output_path, doc, logger, result)
             return result
 
         # Build redaction items and log entries
@@ -538,7 +540,7 @@ class RedactionService:
         name, which only a Save As over an existing file can do. The file is
         the user's, so it stays; it must not be taken for this run's result.
         """
-        if not output_path.exists():
+        if not output_path.exists() or is_same_file(output_path, doc):
             return
         result.stale_output_exists = True
         message = (
@@ -547,7 +549,7 @@ class RedactionService:
             "do not share it as the redacted copy."
         )
         logger.add_flagged_file(doc.name, f"OLDER FILE LEFT IN PLACE: {message}")
-        result.ocr_warnings.append(message)
+        result.stale_output_warning = message
 
     @staticmethod
     def _discard(path: Path, doc: Path, logger: RedactionLogger, why: str) -> None:

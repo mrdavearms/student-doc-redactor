@@ -358,3 +358,44 @@ class TestOutputFolderHoldingOriginals:
             body = self._run(tmp, None)
             first = body["log_content"].splitlines()[0]
             assert "contains the names that were removed" in first
+
+
+def test_an_older_file_under_the_chosen_name_reaches_the_response(tmp_path, monkeypatch):
+    """Save As over an existing file, and the new copy fails its checks."""
+    from backend import main as backend_main
+    from src.core.pii_detector import PIIMatch
+    from src.core.redactor import PDFRedactor
+
+    pdf, out = tmp_path / "report.pdf", tmp_path / "out"
+    out.mkdir()
+    _make_pdf(pdf, "Joe Bloggs attended.")
+    _make_pdf(out / "Final.pdf", "An older copy.")
+    backend_main._detection_cache[str(pdf)] = {
+        "matches": [PIIMatch(text="Joe Bloggs", category="Student name", confidence=0.95,
+                             page_num=1, line_num=1, context="", source="regex")],
+        "text_data": {"pages": {}, "ocr_pages": []},
+    }
+
+    def redact(verdict):
+        monkeypatch.setattr(PDFRedactor, "verify_redaction_ocr", lambda *a: verdict)
+        resp = client.post("/api/redact", json={
+            "folder_path": str(tmp_path), "student_name": "Joe Bloggs",
+            "parent_names": [], "family_names": [], "organisation_names": [],
+            "redact_header_footer": False, "documents": [str(pdf)],
+            "detected_pii": {}, "selected_keys": [f"{pdf}_0"], "folder_action": None,
+            "custom_output_path": str(out), "custom_output_filename": "Final.pdf",
+        })
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    body = redact((False, ["still visible"]))
+    result = body["document_results"][0]
+    assert result["success"] is False
+    assert result["stale_output_exists"] is True
+    assert "Final.pdf" in result["stale_output_warning"]
+    assert body["ocr_warnings"] == []
+
+    result = redact((True, []))["document_results"][0]
+    assert result["success"] is True
+    assert result["stale_output_exists"] is False
+    assert result["stale_output_warning"] is None

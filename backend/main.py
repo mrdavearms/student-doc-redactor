@@ -892,6 +892,8 @@ def _redact(req: RedactRequest) -> RedactionResultsResponse:
                     quarantine_path=str(r.quarantine_path) if r.quarantine_path else None,
                     not_fully_checked=r.not_fully_checked,
                     unread_pages=r.unread_pages,
+                    stale_output_exists=r.stale_output_exists,
+                    stale_output_warning=r.stale_output_warning,
                 )
                 for r in results.document_results
             ],

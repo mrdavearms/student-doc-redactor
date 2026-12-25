@@ -169,7 +169,9 @@ class TestAnOlderFileUnderTheTrustedName:
         r = results.document_results[0]
         assert r.success is False
         assert r.stale_output_exists is True
-        assert any("Final.pdf" in w and "NOT made by this run" in w for w in r.ocr_warnings)
+        assert "Final.pdf" in r.stale_output_warning
+        assert "NOT made by this run" in r.stale_output_warning
+        assert r.ocr_warnings == []        # those are about scanned pages
         assert "OLDER FILE LEFT IN PLACE" in results.log_content
 
     @pytest.mark.parametrize("how", ["_fails_verification", "_fails_redaction"])
@@ -177,7 +179,7 @@ class TestAnOlderFileUnderTheTrustedName:
         results = self._run(tmp_path, getattr(self, how)(), name=None)
         r = results.document_results[0]
         assert r.stale_output_exists is False
-        assert r.ocr_warnings == []
+        assert r.stale_output_warning is None
 
     def test_a_run_that_works_replaces_it(self, tmp_path):
         doc = _pdf(tmp_path / "report.pdf")
@@ -188,3 +190,22 @@ class TestAnOlderFileUnderTheTrustedName:
         assert r.success and r.stale_output_exists is False
         with fitz.open(str(tmp_path / "Final.pdf")) as out:
             assert "older" not in out[0].get_text()
+
+    def test_a_refused_save_points_it_out_too(self, tmp_path):
+        """The quarantine name is the original, the trusted name an older file."""
+        doc = _pdf(tmp_path / "copy.UNVERIFIED.pdf")
+        _pdf(tmp_path / "copy.pdf", "older")
+        r = _service().execute(_request(
+            tmp_path, doc, custom_output_path=tmp_path,
+            custom_output_filename="copy.pdf")).document_results[0]
+        assert "Cannot save" in r.error_message
+        assert r.stale_output_exists is True
+
+    def test_the_original_itself_is_not_called_an_older_file(self, tmp_path):
+        doc = _pdf(tmp_path / "copy.pdf")
+        results = _service().execute(_request(
+            tmp_path, doc, custom_output_path=tmp_path, custom_output_filename="copy.pdf"))
+        r = results.document_results[0]
+        assert "Cannot save" in r.error_message
+        assert r.stale_output_exists is False
+        assert "OLDER FILE" not in results.log_content
