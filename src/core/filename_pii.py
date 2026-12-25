@@ -58,11 +58,44 @@ def strip_names_from_filename(
     return strip_pii_from_filename(stem, names)
 
 
-def holds_name(stem: str, names: Iterable[str]) -> bool:
-    """Whether any of these still stands in a stem, compared as it is stripped."""
+def holds_name(stem: str, names: Iterable[str], entries: Iterable[str] = ()) -> bool:
+    """
+    Whether a stem may still name somebody, after stripping. The caller then
+    does not use it at all, so in doubt this says yes: it is stricter than the
+    stripping, ignoring case even for two letters, and four or more letters
+    count inside a longer word ("hannahnotes").
+
+    Args:
+        names: looked for whole.
+        entries: text added by hand; any one word of it counts.
+    """
+    looked_for = {s for name in names for s in _spellings(name)}
+    looked_for |= {w for entry in entries for w in _every_word(entry)}
     text = unicodedata.normalize('NFC', stem).replace('_', ' ')
-    return any(_cut_name(text, spelt) != text for name in names for spelt in _spellings(name)
-               if len(spelt) >= MIN_NAME_LENGTH)
+    readings = [_without_hidden(text)[0],
+                "".join(' ' if is_unseen(c) else c for c in text)]
+    for reading in map(_fold, readings):
+        # As written, and split where a capital or a digit starts a word.
+        words = set(re.findall(r"[^\W\d_]+", reading.lower()))
+        words |= {w.lower() for w in re.findall(
+            r"[^\W\d_a-z]?[a-z]+|[^\W\d_a-z]+(?![a-z])", reading)}
+        letters = re.sub(r"[\W_]+", "", reading.lower())
+        for name in looked_for:
+            plain = re.sub(r"[\W_]+", "", _fold(name).lower())
+            if len(plain) >= MIN_NAME_LENGTH and (
+                    plain in words or len(plain) >= 4 and plain in letters
+                    or _cut_name(text, name) != text):
+                return True
+    return False
+
+
+def _every_word(entry: str) -> List[str]:
+    """Each word of some text, whole ("D'Arcy", "Al-Amin") and in its parts."""
+    words: List[str] = []
+    for spelt in _spellings(entry):
+        for word in spelt.split():
+            words += [word.strip(".,;:!?()[]{}<>'\""), *re.split(r"[\W_]+", word)]
+    return [w for w in dict.fromkeys(words) if len(w) >= MIN_NAME_LENGTH]
 
 
 def _spellings(name: Optional[str]) -> List[str]:

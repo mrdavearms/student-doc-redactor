@@ -408,12 +408,12 @@ class DeidentificationService:
             request.detected_pii.get(doc, {}).get('text_data', {}))}
         # Then the check on that: a name still standing in one after all this
         # is not trusted. Any word added by hand counts, however ordinary.
-        must_go = [w for text in by_hand for w in re.split(r"[\W_]+", text or '')] + [
+        must_go = [
             m.text for matches in selected_by_doc.values() for m in matches
             if is_person_category(getattr(m, 'category', ''))
             and pmap.should_replace(m.text, m.category)]
         unverified |= {doc for doc in request.documents if holds_name(
-            self._safe_stem(doc, request, found_names, by_hand), must_go)}
+            self._safe_stem(doc, request, found_names, by_hand), must_go, by_hand)}
         stems = {
             # Nobody knows who is in a document that was not fully read, so its
             # name may hold anybody's.

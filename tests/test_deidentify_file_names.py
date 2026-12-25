@@ -276,3 +276,27 @@ def test_a_word_added_by_hand_elsewhere_leaves_other_names_alone(tmp_path):
     doc = pdf(tmp_path / "Term 2 plan.pdf", ["spoke with Hannah today."])
     results = run(tmp_path, {doc: [person("spoke with Hannah today", "Manual", source="manual")]})
     assert results.document_results[0].output_path.name == "Term 2 plan_deidentified.txt"
+
+
+# ── The check that decides the neutral name (security review) ───────────
+
+@pytest.mark.parametrize("typed, name", [
+    ("spoke with D'Arcy today", "darcy notes.pdf"), ("spoke with D\u2019Arcy, today", "D'arcy notes.pdf"),
+    ("spoke with O'Brien today", "obrien notes.pdf"), ("(O'Brien) was seen there", "OBrien_notes.pdf"),
+    ("spoke with Al-Amin today", "alamin notes.pdf"), ("spoke with Al-Amin today", "Amin notes.pdf"),
+    ("spoke with Noe\u0308l today", "No\u00ebl report.pdf"), ("spoke with No\u00ebl today", "Noe\u0308l report.pdf"),
+    ("spoke with Noe\u0308l today", "noel report.pdf"),
+    ("spoke with Han\u00adnah today", "Hannah notes.pdf"), ("spoke with Han\u00ad\nnah today", "hannah notes.pdf"),
+    ("spoke with Hannah today", "Han\u00adnah notes.pdf"), ("spoke with Hannah today", "hannahnotes.pdf"),
+    ("li", "Li incident.pdf"), ("li", "LiIncident.pdf"), ("LI", "li incident.pdf"),
+    ("spoke with li today", "Li_incident.pdf"), ("spoke with Li today", "li2026.pdf")])
+def test_the_check_reads_names_as_the_matcher_does(tmp_path, typed, name):
+    doc = pdf(tmp_path / name, ["Zorro Quill came."])
+    results = run(tmp_path, {doc: [person(typed, "Manual", source="manual")]})
+    assert results.document_results[0].output_path.name == "Student document_deidentified.txt"
+
+
+def test_a_two_letter_name_inside_a_longer_word_does_not_count(tmp_path):
+    doc = pdf(tmp_path / "Literacy plan.pdf", ["Zorro Quill came."])
+    results = run(tmp_path, {doc: [person("li", "Manual", source="manual")]})
+    assert results.document_results[0].output_path.name == "Literacy plan_deidentified.txt"
