@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectFile: () => ipcRenderer.invoke('select-file'),
   saveFileAs: (defaultPath, kind) => ipcRenderer.invoke('save-file-as', defaultPath, kind),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
+  // Call with true when a redact or de-identify run starts and false when it
+  // ends (finished, failed or cancelled). While true, closing the app asks.
+  setRunInProgress: (value) => ipcRenderer.invoke('set-run-in-progress', value),
 
   // Returns a cleanup function — call it in useEffect's return to avoid listener buildup
   onUpdateAvailable: (cb) => {

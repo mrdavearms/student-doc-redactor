@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+import { spawn, spawnSync } from 'child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve } from 'path';
 // @ts-expect-error — plain CJS module, no types
 import macUpdate from '../electron/macUpdate.cjs';
 
@@ -20,6 +22,7 @@ const {
   STAGED_APP_NAME,
   STAGING_DIR_NAME,
   buildSwapScript,
+  shouldInstallOnQuit,
 } = macUpdate;
 
 // The exact asset name a real release publishes, taken from the live
@@ -381,5 +384,112 @@ describe('buildSwapScript', () => {
 
   it('pauses before relaunching so the old backend can free its port', () => {
     expect(script).toMatch(/\/bin\/sleep 2\n\/usr\/bin\/open "\$TARGET"/);
+  });
+});
+
+describe('shouldInstallOnQuit', () => {
+  const ready = {
+    platform: 'darwin',
+    pending: { version: '1.10.0' },
+    currentVersion: '1.9.7',
+    previousSwapFailed: false,
+  };
+
+  it('installs a newer staged update when the app quits', () => {
+    expect(shouldInstallOnQuit(ready)).toBe(true);
+  });
+
+  it('does nothing without a staged update', () => {
+    expect(shouldInstallOnQuit({ ...ready, pending: null })).toBe(false);
+  });
+
+  it('never installs the same version, an older one or a damaged version string', () => {
+    for (const version of ['1.9.7', '1.9.6', '1.10.0-', '', undefined]) {
+      expect(shouldInstallOnQuit({ ...ready, pending: { version } })).toBe(false);
+    }
+  });
+
+  it('leaves Windows to electron-updater', () => {
+    expect(shouldInstallOnQuit({ ...ready, platform: 'win32' })).toBe(false);
+  });
+
+  it('does not retry by itself in a session that began with a failed install', () => {
+    expect(shouldInstallOnQuit({ ...ready, previousSwapFailed: true })).toBe(false);
+  });
+});
+
+describe('buildSwapScript — installing on quit', () => {
+  // Runs the real script on throwaway folders, with `open` replaced by a stub.
+  const run = (extraArgs: string[], withStaged = true) => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-swap-'));
+    try {
+      const target = join(dir, 'Redaction Tool.app');
+      const staging = join(dir, 'staging');
+      const staged = join(staging, 'staged.app');
+      mkdirSync(target);
+      writeFileSync(join(target, 'v'), 'OLD');
+      mkdirSync(staging);
+      if (withStaged) {
+        mkdirSync(staged);
+        writeFileSync(join(staged, 'v'), 'NEW');
+      }
+      const stub = join(dir, 'open');
+      writeFileSync(stub, `#!/bin/bash\necho opened > "${dir}/opened"\n`, { mode: 0o755 });
+      const file = join(dir, 'swap.sh');
+      writeFileSync(file, buildSwapScript().replaceAll('/usr/bin/open', `"${stub}"`));
+      // A pid that is already gone, so the script does not wait.
+      const gone = spawnSync('/usr/bin/true').pid;
+      spawnSync('/bin/bash', [
+        file, String(gone), target, staged, join(staging, 'previous.app'), staging,
+        join(dir, 'log'), join(dir, 'marker'), ...extraArgs,
+      ]);
+      return {
+        version: readFileSync(join(target, 'v'), 'utf8'),
+        opened: existsSync(join(dir, 'opened')),
+        failed: existsSync(join(dir, 'marker')),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it.skipIf(process.platform !== 'darwin')('swaps without reopening the app the user just closed', () => {
+    expect(run(['no-relaunch'])).toEqual({ version: 'NEW', opened: false, failed: false });
+  });
+
+  it.skipIf(process.platform !== 'darwin')('still reopens after "Restart & install"', () => {
+    expect(run([])).toEqual({ version: 'NEW', opened: true, failed: false });
+  });
+
+  it.skipIf(process.platform !== 'darwin')('restores the old app, without opening it, when the swap fails', () => {
+    expect(run(['no-relaunch'], false)).toEqual({ version: 'OLD', opened: false, failed: true });
+  });
+
+  it.skipIf(process.platform !== 'darwin')('finishes even when a logout or shutdown asks it to stop', async () => {
+    // At shutdown macOS sends SIGTERM to every process just as the app exits.
+    // Stopping between the two moves would leave the user with no app.
+    const dir = mkdtempSync(join(tmpdir(), 'rt-swap-'));
+    try {
+      const target = join(dir, 'Redaction Tool.app');
+      const staging = join(dir, 'staging');
+      mkdirSync(target);
+      mkdirSync(join(staging, 'staged.app'), { recursive: true });
+      writeFileSync(join(staging, 'staged.app', 'v'), 'NEW');
+      const file = join(dir, 'swap.sh');
+      writeFileSync(file, buildSwapScript());
+      const app = spawn('/bin/sleep', ['30']);
+      const swap = spawn('/bin/bash', [
+        file, String(app.pid), target, join(staging, 'staged.app'), join(staging, 'previous.app'),
+        staging, join(dir, 'log'), join(dir, 'marker'), 'no-relaunch',
+      ]);
+      const done = new Promise((r) => swap.on('exit', (code, signal) => r({ code, signal })));
+      while (!existsSync(join(dir, 'log'))) await new Promise((r) => setTimeout(r, 20));
+      swap.kill('SIGTERM');
+      app.kill();
+      expect(await done).toEqual({ code: 0, signal: null });
+      expect(readFileSync(join(target, 'v'), 'utf8')).toBe('NEW');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

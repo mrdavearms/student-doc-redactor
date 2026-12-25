@@ -15,8 +15,11 @@ const { isAllowedNavigation } = require('./navigation.cjs');
 const { isPermissionAllowed } = require('./permissions.cjs');
 const { newNonce, healthHeaders, isOwnBackend } = require('./backendIdentity.cjs');
 const { buildMenuTemplate } = require('./menu.cjs');
-const { createRoot, removeRoot, sweepStale } = require('./tempRoot.cjs');
+const { createRunGuard, quitDialogOptions, choseToQuit } = require('./runGuard.cjs');
+const { windowPreferences } = require('./windowSettings.cjs');
+const { backendTempEnv, createRoot, removeRoot, sweepStale } = require('./tempRoot.cjs');
 const os = require('os');
+const { nextStartupStep, STARTUP_TIMEOUT_MESSAGE } = require('./startupWait.cjs');
 const {
   startupFailureDialog,
   earlyExitMessage,
@@ -31,6 +34,8 @@ const {
   SWAP_LOG_NAME,
   isNewerVersion,
   decideRestart,
+  shouldInstallOnQuit,
+  NO_RELAUNCH,
   buildSwapScript,
 } = require('./macUpdate.cjs');
 const {
@@ -60,12 +65,19 @@ let backendProcess = null;
 let conversionRoot = null;
 let mainWindow = null;
 let updateCheckInterval = null;
+// Knows whether a run is in progress, so closing the app can ask first.
+const runGuard = createRunGuard();
+let quitQuestion = null;
 // Set once a macOS update has been downloaded and staged beside the installed
 // app. Holds the arguments the swap script needs; see macUpdate.cjs.
 let pendingMacUpdate = null;
 // Guards against a second 568 MB download while the first is still running.
 let macUpdateInFlight = false;
-// Set once the health check has passed and the window is being created. Before
+// The last install attempt failed. The user can still press "Restart &
+// install", but quitting does not try again by itself in this session.
+let previousSwapFailed = false;
+const QUIT_INSTALL_TIMEOUT_MS = 10000;
+// Set once the health check has passed and the app page is being loaded. Before
 // that, a backend exit is a STARTUP failure and is reported by waitForBackend
 // with a more useful message than the generic "engine stopped" dialog.
 let backendReady = false;
@@ -75,22 +87,35 @@ let backendFailure = null;
 // apart: port held by another copy, or an engine that is missing a package.
 let backendStderrTail = '';
 
-/** Wait for the backend to respond on its port (30-second wall-clock timeout). */
-function waitForBackend(port, timeoutMs = 30000) {
+/**
+ * Wait for OUR backend to answer on its port, for as long as its process is
+ * alive (see startupWait.cjs). Resolves true when it is ready, or false when
+ * the user closed the app first.
+ */
+function waitForBackend(port) {
   return new Promise((resolve, reject) => {
-    const deadline = Date.now() + timeoutMs;
+    const startedAt = Date.now();
 
     const check = () => {
       // Our backend dying is terminal, and a healthy port does NOT prove
       // otherwise: an orphaned backend from a force-quit, or a second copy of
       // the app, answers on the same port without knowing THIS run's token.
       // Trusting it would open a window whose every request 401s.
-      if (backendFailure) {
+      const step = nextStartupStep({
+        failure: backendFailure,
+        quitting: !!app.isQuitting,
+        elapsedMs: Date.now() - startedAt,
+      });
+      if (step === 'stop') {
+        resolve(false);
+        return;
+      }
+      if (step === 'fail') {
         reject(new Error(backendFailure));
         return;
       }
-      if (Date.now() > deadline) {
-        reject(new Error('Backend did not start within 30 seconds'));
+      if (step === 'timeout') {
+        reject(new Error(STARTUP_TIMEOUT_MESSAGE));
         return;
       }
       // `settled` stops one request from scheduling two follow-up polls when
@@ -133,7 +158,7 @@ function waitForBackend(port, timeoutMs = 30000) {
             if (settled) return;
             if (ours) {
               settled = true;
-              resolve();
+              resolve(!app.isQuitting);
             } else {
               // Someone else is on our port. Keep polling: our own backend is
               // about to exit on "address already in use", and that sets
@@ -150,6 +175,34 @@ function waitForBackend(port, timeoutMs = 30000) {
     };
 
     check();
+  });
+}
+
+/**
+ * True when the app may close. While a run is in progress the user is asked;
+ * asking twice (a second Cmd+Q) waits on the one dialog already open.
+ */
+function mayQuit() {
+  if (!runGuard.shouldAsk()) return Promise.resolve(true);
+  if (!quitQuestion) {
+    const options = quitDialogOptions();
+    quitQuestion = (mainWindow
+      ? dialog.showMessageBox(mainWindow, options)
+      : dialog.showMessageBox(options)
+    )
+      .then(({ response }) => choseToQuit(response))
+      .finally(() => { quitQuestion = null; });
+  }
+  return quitQuestion;
+}
+
+/** Ask, then quit if the user agrees. For the window's close button and Cmd+Q. */
+function askThenQuit() {
+  if (quitQuestion) return; // already on screen, and it will quit if agreed
+  mayQuit().then((ok) => {
+    if (!ok) return;
+    runGuard.confirmQuit();
+    app.quit();
   });
 }
 
@@ -241,6 +294,7 @@ function startBackend() {
       TESSDATA_PREFIX: path.join(resourcesPath, 'bundled-tesseract', 'tessdata'),
       REDACTION_API_TOKEN: API_TOKEN,
       REDACTION_TEMP_ROOT: rootForThisBackend,
+      ...backendTempEnv(rootForThisBackend),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     // Windows only: python.exe is a console-subsystem binary, and a GUI
@@ -277,6 +331,7 @@ function startBackend() {
     }
 
     // Crashed mid-session. The UI cannot recover without a restart.
+    runGuard.reset();
     dialog.showErrorBox(
       'Redaction Engine Stopped',
       'The redaction engine stopped unexpectedly. The app will now close — please reopen it to continue.',
@@ -305,7 +360,12 @@ function startBackend() {
   });
 }
 
-/** Create the main application window. */
+const INDEX_PATH = path.join(__dirname, '..', 'dist', 'index.html');
+
+/**
+ * Create the main window, showing the "Starting up" page. It opens before the
+ * engine is ready, so a slow start never looks like an app that did not open.
+ */
 function createWindow() {
   // The app is light-only. Without this, Windows 11 in dark mode paints a dark
   // title bar over it.
@@ -318,14 +378,12 @@ function createWindow() {
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset' }
       : { autoHideMenuBar: true }),
-    backgroundColor: '#f8fafc',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    backgroundColor: '#F7F5F0',
+    webPreferences: windowPreferences(path.join(__dirname, 'preload.cjs')),
   });
+
+  // See windowSettings.cjs: the Windows spellchecker downloads dictionaries.
+  session.defaultSession.setSpellCheckerEnabled(false);
 
   // The app asks for no camera, microphone, location or notification access.
   // The one allowance is the clipboard write behind every Copy button; see
@@ -333,8 +391,7 @@ function createWindow() {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) =>
     callback(isPermissionAllowed(permission)));
 
-  const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
-  const appUrl = isDev ? DEV_SERVER : pathToFileURL(indexPath).href;
+  const appUrl = isDev ? DEV_SERVER : pathToFileURL(INDEX_PATH).href;
 
   // Defence in depth. This window renders only its own content, so it has no
   // legitimate reason to open a second window or navigate anywhere else.
@@ -357,15 +414,31 @@ function createWindow() {
     event.preventDefault();
   });
 
-  if (isDev) {
-    mainWindow.loadURL(DEV_SERVER);
-  } else {
-    mainWindow.loadFile(indexPath);
-  }
+  // Replaced by loadApp() before it finishes on a fast start, which rejects.
+  mainWindow.loadFile(path.join(__dirname, 'starting.html')).catch(() => {});
+
+  mainWindow.on('close', (event) => {
+    if (app.isQuitting || !runGuard.shouldAsk()) return;
+    event.preventDefault();
+    askThenQuit();
+  });
+
+  // A page that reloaded or crashed has lost its run, and cannot say so itself.
+  mainWindow.webContents.on('did-finish-load', () => runGuard.reset());
+  mainWindow.webContents.on('render-process-gone', () => runGuard.reset());
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+/** Swap the "Starting up" page for the app itself, once the engine is ready. */
+function loadApp() {
+  if (isDev) {
+    mainWindow.loadURL(DEV_SERVER);
+  } else {
+    mainWindow.loadFile(INDEX_PATH);
+  }
 }
 
 // ── Auto-updater ──────────────────────────────────────────────────────
@@ -426,6 +499,7 @@ function reportPreviousSwapFailure() {
   }
   if (!reason) return;
   console.error(`Previous update did not install: ${reason}`);
+  previousSwapFailed = true;
   // The window does not exist yet at this point in startup.
   app.whenReady().then(() => {
     setTimeout(() => sendToWindow('update-error', reason), 3000);
@@ -470,6 +544,87 @@ async function runMacSelfUpdate(info) {
 
   pendingMacUpdate = { ...staged, appPath: installedAppPath() };
   sendToWindow('update-downloaded', staged.version);
+}
+
+/**
+ * Check the staged macOS update once more and start the script that installs
+ * it after this process exits. Used by "Restart & install" (which reopens the
+ * app) and by an ordinary quit (which does not).
+ *
+ * The swap cannot happen from inside the running bundle, so it is handed to a
+ * detached script that waits for this process to exit, replaces the app
+ * (keeping a backup to roll back to) and, if asked, relaunches it.
+ *
+ * @returns {Promise<{ok: true} | {ok: false, message: string}>}
+ */
+async function launchMacSwap({ relaunch }) {
+  // Paths come from where the app is installed, never from staged.json.
+  const { appPath } = pendingMacUpdate;
+  const decision = await decideRestart({
+    appPath, bundleId: BUNDLE_ID, exists: fs.existsSync, readBundleId,
+    lstat: fs.lstatSync, uid: typeof process.getuid === 'function' ? process.getuid() : null,
+  });
+  if (decision.action === 'abort') {
+    console.error(`Staged update not installed: ${decision.message}`);
+    pendingMacUpdate = null;
+    if (decision.clean) await cleanStagingDir(appPath);
+    return { ok: false, message: decision.message };
+  }
+  const { scriptPath, stagedApp, backupPath, stagingDir } = decision.paths;
+  try {
+    // Rewrite the script from our own text so an edited swap.sh is never run.
+    await writeSwapScript(scriptPath, buildSwapScript());
+  } catch (err) {
+    console.error('Could not prepare the update installer:', err.message);
+    pendingMacUpdate = null;
+    await cleanStagingDir(appPath);
+    return { ok: false, message: 'The downloaded update could not be verified.' };
+  }
+
+  const userData = app.getPath('userData');
+  let child;
+  try {
+    child = spawn(
+      '/bin/bash',
+      [
+        scriptPath, String(process.pid), appPath, stagedApp, backupPath, stagingDir,
+        path.join(userData, SWAP_LOG_NAME), path.join(userData, FAILURE_MARKER_NAME),
+        ...(relaunch ? [] : [NO_RELAUNCH]),
+      ],
+      { detached: true, stdio: 'ignore' }
+    );
+  } catch (err) {
+    console.error('Could not start the update installer:', err.message);
+    return { ok: false, message: 'The update could not be started.' };
+  }
+  // A spawn failure surfaces asynchronously; if it fires before we quit, the
+  // app stays open and says so rather than closing into nothing.
+  child.on('error', (err) => {
+    console.error('Update installer failed to start:', err.message);
+    sendToWindow('update-error', 'The update could not be started.');
+  });
+  child.unref();
+  pendingMacUpdate = null; // never start a second swap for the same quit
+  return { ok: true };
+}
+
+/**
+ * Install a staged macOS update as the app closes, as Windows already does.
+ * Without this only the "Restart & install" button installs it, so a release
+ * whose screen is broken would strand Mac users on that release.
+ */
+async function installStagedUpdateOnQuit() {
+  if (!shouldInstallOnQuit({
+    platform: process.platform,
+    pending: pendingMacUpdate,
+    currentVersion: app.getVersion(),
+    previousSwapFailed,
+  })) return;
+  // Bounded, so a check that hangs can never stop the app from closing.
+  await Promise.race([
+    launchMacSwap({ relaunch: false }),
+    new Promise((resolve) => setTimeout(resolve, QUIT_INSTALL_TIMEOUT_MS)),
+  ]);
 }
 
 function setupAutoUpdater() {
@@ -643,68 +798,31 @@ ipcMain.handle('open-external', async (_event, url) => {
   await shell.openExternal(parsed.href);
 });
 
+ipcMain.handle('set-run-in-progress', (_event, value) => {
+  if (!runGuard.setRunInProgress(value)) {
+    console.warn('Ignored set-run-in-progress: expected true or false');
+  }
+});
+
 ipcMain.handle('get-api-token', () => API_TOKEN);
 
 ipcMain.handle('restart-and-install', async () => {
+  // Ask before the installer is started: it waits for this app to exit, so it
+  // must never be running while the user decides to stay.
+  if (!(await mayQuit())) return;
   if (pendingMacUpdate) {
-    // The swap cannot happen from inside the running bundle, so hand it to a
-    // detached script that waits for this process to exit, replaces the app
-    // (keeping a backup to roll back to) and relaunches it.
-    // Paths come from where the app is installed, never from staged.json.
-    const { appPath } = pendingMacUpdate;
-    const decision = await decideRestart({
-      appPath, bundleId: BUNDLE_ID, exists: fs.existsSync, readBundleId,
-      lstat: fs.lstatSync, uid: typeof process.getuid === 'function' ? process.getuid() : null,
-    });
-    if (decision.action === 'abort') {
-      console.error(`Staged update not installed: ${decision.message}`);
-      pendingMacUpdate = null;
-      if (decision.clean) await cleanStagingDir(appPath);
-      sendToWindow('update-error', decision.message);
+    const { ok, message } = await launchMacSwap({ relaunch: true });
+    if (!ok) {
+      sendToWindow('update-error', message);
       return;
     }
-    const { scriptPath, stagedApp, backupPath, stagingDir } = decision.paths;
-    try {
-      // Rewrite the script from our own text so an edited swap.sh is never run.
-      await writeSwapScript(scriptPath, buildSwapScript());
-    } catch (err) {
-      console.error('Could not prepare the update installer:', err.message);
-      pendingMacUpdate = null;
-      await cleanStagingDir(appPath);
-      sendToWindow('update-error', 'The downloaded update could not be verified.');
-      return;
-    }
-
-    const userData = app.getPath('userData');
-    let child;
-    try {
-      child = spawn(
-        '/bin/bash',
-        [
-          scriptPath, String(process.pid), appPath, stagedApp, backupPath, stagingDir,
-          path.join(userData, SWAP_LOG_NAME), path.join(userData, FAILURE_MARKER_NAME),
-        ],
-        { detached: true, stdio: 'ignore' }
-      );
-    } catch (err) {
-      console.error('Could not start the update installer:', err.message);
-      sendToWindow('update-error', 'The update could not be started.');
-      return;
-    }
-    // A spawn failure surfaces asynchronously; if it fires before we quit, the
-    // app stays open and says so rather than closing into nothing.
-    child.on('error', (err) => {
-      console.error('Update installer failed to start:', err.message);
-      sendToWindow('update-error', 'The update could not be started.');
-    });
-    child.unref();
-
-    pendingMacUpdate = null;
+    runGuard.confirmQuit();
     app.isQuitting = true;
     app.quit();
     return;
   }
 
+  runGuard.confirmQuit();
   // isSilent=true, isForceRunAfter=true: install the update silently (no NSIS
   // wizard for the assisted oneClick:false installer) and relaunch the app
   // afterwards — a smooth, hands-off update for non-technical users (Windows).
@@ -755,14 +873,16 @@ if (!app.requestSingleInstanceLock()) {
       isPackaged: app.isPackaged,
       appName: app.name,
     });
-    Menu.setApplicationMenu(menuTemplate ? Menu.buildFromTemplate(menuTemplate) : null);
-    startBackend();
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
+    createWindow();
 
     try {
-      await waitForBackend(BACKEND_PORT);
+      startBackend();
+      const ready = await waitForBackend(BACKEND_PORT);
+      if (!ready || !mainWindow) return; // closed while starting up
       console.log('Backend is ready');
       backendReady = true;
-      createWindow();
+      loadApp();
       if (!isDev) {
         setupAutoUpdater();
       }
@@ -778,26 +898,17 @@ app.on('window-all-closed', () => {
   app.quit();
 });
 
-// Stop the backend, then quit. `kill()` alone only ASKS uvicorn to stop; on
-// macOS it kept running an in-flight redaction (and the port) after the app
-// window had gone. Ask, wait briefly for the exit, force it if need be, and
-// only then let the app go — an orphaned backend blocks the next launch.
-let backendShutdown = null;
-app.on('before-quit', (event) => {
-  app.isQuitting = true;
-  if (updateCheckInterval) {
-    clearInterval(updateCheckInterval);
-    updateCheckInterval = null;
-  }
-  if (!backendProcess) return;
-  if (backendShutdown) {
-    // Second pass, after the wait below: the backend is gone or was killed.
-    return;
-  }
-  event.preventDefault();
+/**
+ * Stop the backend and wait for it. `kill()` alone only ASKS uvicorn to stop;
+ * on macOS it kept running an in-flight redaction (and the port) after the app
+ * window had gone. Ask, wait briefly for the exit, and force it if need be: an
+ * orphaned backend blocks the next launch.
+ */
+function stopBackend() {
+  if (!backendProcess) return Promise.resolve();
   const proc = backendProcess;
   backendProcess = null;
-  backendShutdown = new Promise((resolve) => {
+  return new Promise((resolve) => {
     const timer = setTimeout(() => {
       try { proc.kill('SIGKILL'); } catch { /* already gone */ }
       // Do not delete the folder yet: the killed process may still hold open
@@ -814,9 +925,35 @@ app.on('before-quit', (event) => {
       clearTimeout(timer);
       resolve();
     }
-  });
-  backendShutdown.then(() => {
+  }).then(() => {
     if (conversionRoot) removeRoot(conversionRoot);
-    app.quit();
   });
+}
+
+// Everything that must finish before the app goes: stop the backend, then hand
+// a staged macOS update to its installer. Every wait inside is bounded.
+let shutdown = null;
+let shutdownDone = false;
+app.on('before-quit', (event) => {
+  // Before anything is stopped: the user may choose to keep working.
+  if (!app.isQuitting && runGuard.shouldAsk()) {
+    event.preventDefault();
+    askThenQuit();
+    return;
+  }
+  app.isQuitting = true;
+  if (updateCheckInterval) {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = null;
+  }
+  if (shutdownDone || (!shutdown && !backendProcess && !pendingMacUpdate)) return;
+  event.preventDefault();
+  if (shutdown) return; // already under way; it quits when it is done
+  shutdown = stopBackend()
+    .then(installStagedUpdateOnQuit)
+    .catch((err) => console.error('Problem while closing:', err.message))
+    .then(() => {
+      shutdownDone = true;
+      app.quit();
+    });
 });
