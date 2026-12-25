@@ -9,7 +9,7 @@ import re
 from typing import Iterable, List
 
 from src.core.pii_orchestrator import find_person_entities
-from src.core.role_labels import has_unknown_word, labels_carrying_names, without_role_words
+from src.core.role_labels import has_unknown_word, is_job_title, labels_carrying_names
 
 
 def labels_naming_someone(pmap, selected_names: Iterable[str]) -> List[str]:
@@ -19,7 +19,7 @@ def labels_naming_someone(pmap, selected_names: Iterable[str]) -> List[str]:
     """
     labels = pmap.custom_labels()
     names = pmap.known_names() + [
-        n for n in map(without_role_words, selected_names) if n]
+        n for n in selected_names if not is_job_title(n)]
     flagged = set(labels_carrying_names(labels, names))
     for label in labels:
         # "Nan" alone can read as a person, so role words do not count.

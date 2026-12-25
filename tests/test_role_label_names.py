@@ -212,3 +212,46 @@ def test_an_innocent_label_sets_nothing_aside(tmp_path, monkeypatch):
                              ignored_people=["Speech Pathologist"])
     assert all(r.success for r in results.document_results)
     assert "[Speech pathologist]" in results.log_content
+
+
+# ── Names holding a role word (security review) ─────────────────────────
+
+@pytest.mark.parametrize("role", ["Nana's carer", "Nanas carer", "Son tutor", "Mensah aide"])
+def test_a_name_with_a_role_word_in_it_counts_whole(role):
+    found = _map("Zorro Quill")
+    found.register_person("Nana Mensah")
+    found.register_person("Son Nguyen")
+    from pseudonym_map import IgnoredPeople
+    ignored = _map("Zorro Quill")
+    ignored.ignored = IgnoredPeople(["Nana Mensah", "Son Nguyen"])
+    for pmap in (found, ignored):
+        assert pmap.sanitise_custom_role(role) is None
+        assert pmap.assign_role("Dana Fenwick", "other", role).startswith("[Other person")
+
+
+@pytest.mark.parametrize("role", ["Nana's carer", "Son tutor", "Mensah aide"])
+@pytest.mark.parametrize("how", ["selected", "found", "ignored"])
+def test_and_is_flagged_if_the_first_check_is_bypassed(monkeypatch, role, how):
+    from src.core.pseudonym_map import IgnoredPeople, PseudonymMap as ServiceMap
+    from src.services.label_check import labels_naming_someone
+    _bypass(monkeypatch, role)
+    names = ["Nana Mensah", "Son Nguyen"]
+    pmap = ServiceMap("Zorro Quill")
+    pmap.register_person("Dana Fenwick")
+    if how == "found":
+        for name in names:
+            pmap.register_person(name)
+    if how == "ignored":
+        pmap.ignored = IgnoredPeople(names)
+    pmap.assign_role("Dana Fenwick", "other", role)
+    assert labels_naming_someone(pmap, names if how == "selected" else []) == [role]
+
+
+def test_a_job_found_as_a_person_does_not_block_that_role():
+    from src.core.pseudonym_map import PseudonymMap as ServiceMap
+    from src.services.label_check import labels_naming_someone
+    pmap = ServiceMap("Zorro Quill")
+    pmap.register_person("Speech Pathologist")
+    pmap.register_person("Dana Fenwick")
+    assert pmap.assign_role("Dana Fenwick", "other", "Speech pathologist") == "[Speech pathologist]"
+    assert labels_naming_someone(pmap, ["Speech Pathologist"]) == []

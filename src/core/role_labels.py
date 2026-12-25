@@ -200,13 +200,14 @@ def has_unknown_word(label: str) -> bool:
     return False
 
 
-def without_role_words(name: str) -> str:
+def is_job_title(name: str) -> bool:
     """
-    A name less its role words. "Speech Pathologist", picked up as a person, is
-    a job, and must not stop anyone being given that role.
+    Whether EVERY word is a role word. "Speech Pathologist", picked up as a
+    person, names nobody and must not stop anyone being given that role. "Nana
+    Mensah" and "Son Nguyen" are people, and all of each name counts.
     """
-    return ' '.join(w for w in name.split()
-                    if not all(_is_role_word(p.lower()) for p in _words(w)))
+    words = _words(name)
+    return bool(words) and all(_is_role_word(w.lower()) for w in words)
 
 
 def labels_carrying_names(labels: Iterable[str], selected_names: Iterable[str]) -> List[str]:
