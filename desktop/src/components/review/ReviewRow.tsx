@@ -67,7 +67,7 @@ export const ReviewRow = memo(function ReviewRow({
             {isDeidentify && leftOut && <Badge>left out by default, tick to remove</Badge>}
             {group.commonWord && (group.manual
               ? <span>Removed only where it has a capital letter</span>
-              : <Badge tone="info">common word — matched only when capitalised</Badge>)}
+              : <Badge tone="info">common word, matched only when capitalised</Badge>)}
             {state === 'mixed' && (
               <span className="basis-full font-semibold text-warning">
                 Ticked in some places only. It will still be removed everywhere unless you untick it.

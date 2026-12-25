@@ -232,14 +232,27 @@ export default function PeopleReview() {
     // Leaving the box and pressing Continue happen together, so a role typed a
     // moment ago may not have been checked. Ask now: moving on would turn a
     // refused role into "Other person" without the teacher ever seeing it.
-    const typed = ordered.filter((p) => personCustomLabels[p.full_name] && !ignoredPeople.includes(p.full_name));
+    // Leaving the box normally saves it, but assistive technology can press
+    // Continue without leaving it, so save what each open box holds first.
+    for (const p of ordered) {
+      const box = document.getElementById(inputId(p));
+      if (box instanceof HTMLInputElement && box.value.trim() !== (personCustomLabels[p.full_name] ?? '')) {
+        commitCustomRole(p, box.value);
+      }
+    }
+    const { personCustomLabels: custom, personRoles: chosen } = useStore.getState();
+    const typed = ordered.filter((p) => custom[p.full_name] && !ignoredPeople.includes(p.full_name));
     if (typed.length > 0) {
       setChecking(true);
       try {
-        const res = await fetchLabels(requestBody());
+        const res = await fetchLabels({
+          ...requestBody(),
+          person_roles: effectiveRoleMap(people ?? [], chosen, ignoredPeople),
+          person_custom_labels: custom,
+        });
         setLabels(res.labels);
-        setLabelsFor(personCustomLabels);
-        const refused = typed.find((p) => roleRefusal(personCustomLabels[p.full_name], res.labels[p.full_name]));
+        setLabelsFor(custom);
+        const refused = typed.find((p) => roleRefusal(custom[p.full_name], res.labels[p.full_name]));
         if (refused) {
           document.getElementById(inputId(refused))?.focus();
           return;
@@ -250,7 +263,7 @@ export default function PeopleReview() {
       if (useStore.getState().currentScreen !== 'people_review') return;
     }
     // What the lists SHOW is what the run uses, so commit it.
-    acceptSuggestedRoles(effectiveRoleMap(people ?? [], personRoles, ignoredPeople));
+    acceptSuggestedRoles(effectiveRoleMap(people ?? [], chosen, ignoredPeople));
     navigateTo('final_confirmation');
   };
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import PeopleReview from '../../src/pages/PeopleReview';
 import { useStore } from '../../src/store';
@@ -104,6 +104,22 @@ describe('PeopleReview', () => {
     await userEvent.type(box, 'Tutor{Enter}');
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(screen.getByText('[Tutor]')).toBeInTheDocument();
+  });
+
+  it('checks a role still being typed when Continue is pressed without leaving the box', async () => {
+    render(<PeopleReview />);
+    await userEvent.selectOptions(await role('Kim Vo'), '__custom__');
+    const box = screen.getByRole('textbox', { name: 'Role in your words for Kim Vo' });
+    await userEvent.type(box, 'Grace’s tutor');
+    // A bare click event, as assistive technology can send: focus never moves.
+    fireEvent.click(screen.getByRole('button', { name: /Continue to summary/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/contains someone’s name/);
+    expect(state().currentScreen).toBe('people_review');
+    await userEvent.clear(box);
+    await userEvent.type(box, 'Tutor');
+    fireEvent.click(screen.getByRole('button', { name: /Continue to summary/ }));
+    await waitFor(() => expect(state().currentScreen).toBe('final_confirmation'));
+    expect(state().personCustomLabels['Kim Vo']).toBe('Tutor');
   });
 
   it('can ignore someone and change back', async () => {

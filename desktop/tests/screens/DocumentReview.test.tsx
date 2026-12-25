@@ -55,7 +55,7 @@ describe('DocumentReview: rows', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(4);
     expect(box(/^Mei Tran 2 places, pages 1 and 2$/)).toBeChecked();
     expect(box(/^Mei Tran/)).toHaveAccessibleDescription(/Student name/);
-    expect(screen.getByText(/common word — matched only when capitalised/)).toBeInTheDocument();
+    expect(screen.getByText(/common word, matched only when capitalised/)).toBeInTheDocument();
     expect(summary()).toBe('4 of 4 items will be removed from this document');
     expect(document.body.textContent).not.toMatch(/\bPII\b|\bNER\b/);
   });
@@ -112,7 +112,7 @@ describe('DocumentReview: search, filter and bulk ticks', () => {
   it('filters by kind with counts, and changes only the rows shown', async () => {
     const d = report();
     open([d]);
-    const kinds = screen.getByRole('combobox', { name: 'Show' });
+    const kinds = screen.getByRole('combobox', { name: 'Kind of item' });
     expect(within(kinds).getAllByRole('option').map((o) => o.textContent)).toEqual([
       'Everything (4)', 'People’s names (2)', 'Phone numbers (1)', 'Organisations and places (1)',
     ]);

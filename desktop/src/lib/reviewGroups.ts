@@ -106,7 +106,7 @@ export function plainCategory(category: string): string {
   const friendly = friendlyCategory(category);
   if (friendly !== category) return friendly;
   if (/\(NER\)$/.test(category)) return 'Other (found automatically)';
-  return category.replace('(user-provided)', '(name you entered)').replace('/', ' or ');
+  return category.replace('(user-provided)', '(name you entered)').replace('Parent/Guardian', 'Parent or guardian');
 }
 
 const CONFIDENCE_RANK: Record<string, number> = { low: 0, medium: 1, high: 2 };

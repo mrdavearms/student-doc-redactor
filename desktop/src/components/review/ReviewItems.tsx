@@ -72,7 +72,7 @@ export function ReviewItems({ doc, groups }: { doc: DocumentPII; groups: ReviewG
               onChange={(e) => { setQuery(e.target.value); setBulkMessage(''); }}
             />
           </Field>
-          <Field label="Show">
+          <Field label="Kind of item">
             <SelectInput
               value={kind}
               onChange={(e) => { setKind(e.target.value as ReviewKind | 'all'); setBulkMessage(''); }}
