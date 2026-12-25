@@ -94,6 +94,11 @@ interface AppState {
   selectAll: (docPath: string, count: number) => void;
   deselectAll: (docPath: string, count: number) => void;
   addManualMatch: (docPath: string, match: import('./types').PIIMatch, index: number) => void;
+  /** Tick or untick exactly these `"<docPath>_<index>"` keys. */
+  setSelections: (keys: string[], selected: boolean) => void;
+  /** Paths of documents the user has moved on from in the review. */
+  reviewedDocs: string[];
+  markDocReviewed: (docPath: string) => void;
 
   // Fingerprint of the inputs used for the last successful detection run.
   // Lets the wizard skip re-detection (preserving review work and the backend
@@ -164,6 +169,7 @@ const initialState = {
   detectionResults: null,
   currentDocIndex: 0,
   userSelections: {} as Record<string, boolean>,
+  reviewedDocs: [] as string[],
   redactionResults: null,
   deidentifyResults: null,
   personRoles: {} as Record<string, string>,
@@ -218,7 +224,7 @@ export const useStore = create<AppState>((set) => ({
       // fingerprint stays). Discards hand-toggles; safer than carrying over
       // defaults computed under the wrong mode.
       ...(state.detectionResults && state.workflowMode !== mode
-        ? { userSelections: buildDefaultSelections(state.detectionResults, mode) }
+        ? { userSelections: buildDefaultSelections(state.detectionResults, mode), reviewedDocs: [] }
         : {}),
       ...CLEARED_PEOPLE_STATE,
     }));
@@ -294,6 +300,7 @@ export const useStore = create<AppState>((set) => ({
       // discoveries pre-unticked in de-identify mode (see lib/categories.ts).
       userSelections: buildDefaultSelections(results, state.workflowMode),
       currentDocIndex: 0,
+      reviewedDocs: [],
       redactionResults: null,
       deidentifyResults: null,
       ...CLEARED_PEOPLE_STATE,
@@ -336,6 +343,18 @@ export const useStore = create<AppState>((set) => ({
         ...CLEARED_PEOPLE_STATE,
       };
     }),
+
+  setSelections: (keys, selected) =>
+    set((state) => {
+      const selections = { ...state.userSelections };
+      for (const key of keys) selections[key] = selected;
+      return { userSelections: selections, ...CLEARED_PEOPLE_STATE };
+    }),
+
+  markDocReviewed: (docPath) =>
+    set((state) => (state.reviewedDocs.includes(docPath)
+      ? {}
+      : { reviewedDocs: [...state.reviewedDocs, docPath] })),
 
   setDetectionParamsKey: (key) => set({ detectionParamsKey: key }),
 

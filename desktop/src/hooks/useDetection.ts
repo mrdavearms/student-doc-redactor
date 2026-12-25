@@ -109,8 +109,8 @@ export function useDetection() {
           d.matches.some((m) => m.source === 'manual'));
       if (hasReviewWork) {
         const proceed = confirm(
-          'Your details have changed, so PII detection needs to run again. ' +
-          'This will reset your review choices and remove any manually added items. Continue?'
+          'Your details have changed, so the app needs to look for personal information again. ' +
+          'This will reset your review choices and remove any items you added by hand. Continue?'
         );
         if (!proceed) return 'declined';
       }
