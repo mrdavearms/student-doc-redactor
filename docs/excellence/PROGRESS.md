@@ -14,8 +14,8 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 - A Truthful engine: DOING
 - B Silent and safe shell: DOING
-- C Design system: DOING
-- D Release and tidy: DOING
+- C Design system: DONE, merged 81344c1 (desktop tests rerun on the merge). Not checked: Windows, high-contrast mode, packaged build. Follow-up: add latin-ext font subset for names with accents
+- D Release and tidy: DONE, merged fcf6bab. Left: rule 81 bundle rebuild and --dir launch before a release (filelock 4.3.0); Windows leg in the release gate once stream W is done
 
 ## Wave 2
 
