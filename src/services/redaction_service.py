@@ -413,7 +413,8 @@ class RedactionService:
             result.error_message = message
             return result
 
-        failures = self._verify(working_path, [m.text for m in selected_matches])
+        redacted_texts = [m.text for m in selected_matches]
+        failures = self._verify(working_path, redacted_texts)
         if failures:
             for failure_msg in failures:
                 logger.add_flagged_file(
