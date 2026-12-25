@@ -308,6 +308,22 @@ def _exclusive_run(document_count: int):
         raise HTTPException(status_code=409, detail="run_in_progress") from None
 
 
+@contextmanager
+def _not_during_a_run():
+    """409 instead of replacing what a run in progress still reads."""
+    try:
+        with _run_state.changing_inputs():
+            yield
+    except RunInProgress:
+        raise HTTPException(status_code=409, detail="run_in_progress") from None
+
+
+def _refuse_during_a_run() -> None:
+    """The same answer for a slow scan, which touches nothing until it ends."""
+    with _not_during_a_run():
+        pass
+
+
 def _record_output(path) -> None:
     """on_output for both services."""
     _run_state.add_output(path)
@@ -406,11 +422,12 @@ def process_folder(req: ProcessFolderRequest):
         raise HTTPException(status_code=400, detail=f"Folder not found: {req.folder_path}")
 
     try:
-        service = ConversionService()
-        results = service.process_folder(folder)
-        _register_processable(results)
-        _remember_unprocessed(folder, results)
-        _allow_open(folder)
+        with _not_during_a_run():
+            service = ConversionService()
+            results = service.process_folder(folder)
+            _register_processable(results)
+            _remember_unprocessed(folder, results)
+            _allow_open(folder)
     except HTTPException:
         raise
     except Exception as e:
@@ -427,11 +444,12 @@ def process_file(req: ProcessFileRequest):
         raise HTTPException(status_code=400, detail="File not found.")
 
     try:
-        service = ConversionService()
-        results = service.process_file(file_path)
-        _register_processable(results)
-        _remember_unprocessed(file_path.parent, results)
-        _allow_open(file_path.parent)
+        with _not_during_a_run():
+            service = ConversionService()
+            results = service.process_file(file_path)
+            _register_processable(results)
+            _remember_unprocessed(file_path.parent, results)
+            _allow_open(file_path.parent)
     except HTTPException:
         raise
     except Exception as e:
@@ -455,6 +473,7 @@ def detect_pii(req: DetectPIIRequest):
         if not p.exists():
             raise HTTPException(status_code=400, detail="File not found.")
 
+    _refuse_during_a_run()
     generation = _begin_detection()
 
     try:
@@ -513,7 +532,10 @@ def detect_pii(req: DetectPIIRequest):
             not_fully_checked=bool(unread),
         ))
 
-    if not _publish_detection(generation, cache_entries, results.failed_documents):
+    # Checked again: a run may have started while this scan was going.
+    with _not_during_a_run():
+        published = _publish_detection(generation, cache_entries, results.failed_documents)
+    if not published:
         # A newer detection has already started (and likely finished) since
         # this one began — e.g. the user pressed Back and re-scanned while
         # this request was still running. This request's results are NOT in
@@ -578,6 +600,7 @@ def detect_text(req: DetectTextRequest):
             ),
         )
 
+    _refuse_during_a_run()
     generation = _begin_detection()
 
     try:
@@ -599,7 +622,9 @@ def detect_text(req: DetectTextRequest):
         }
     }
 
-    if not _publish_detection(generation, cache_entries):
+    with _not_during_a_run():
+        published = _publish_detection(generation, cache_entries)
+    if not published:
         # See the matching comment in detect_pii — a newer detection (paste
         # or document) has already started, so these results must not
         # overwrite it.
@@ -681,7 +706,8 @@ def add_manual_pii(req: AddManualPIIRequest):
         source="manual",
         bbox=None,
     )
-    with _detection_lock:
+    # An item added now would miss the run and still look accepted.
+    with _not_during_a_run(), _detection_lock:
         # Re-fetch under the lock rather than reusing the `cached` object
         # from above: a detection publish could have replaced the cache
         # entry (with a fresh dict) while we were validating the page
@@ -736,20 +762,24 @@ def discard_detection():
     Claims a generation first for the same reason /api/text/discard does: a
     scan the renderer abandoned is still running, and would otherwise publish
     itself back into the cache after the clear.
+
+    409 while a run is going, which still reads all of this: call it again
+    once the run has ended.
     """
     global _conversion_unprocessed, _detection_unprocessed
-    _begin_detection()
-    discarded = len(_detection_cache)
-    _conversion_unprocessed = None
-    _detection_unprocessed = []
-    _run_state.forget_outputs()
-    _detection_cache.clear()
-    _previewable.clear()
-    _processable.clear()
-    # The converted PDFs of Word files are unredacted copies; starting over
-    # means they are no longer needed (rule 66).
-    clear_conversions()
-    return {"discarded": discarded}
+    with _not_during_a_run():
+        _begin_detection()
+        discarded = len(_detection_cache)
+        _conversion_unprocessed = None
+        _detection_unprocessed = []
+        _run_state.forget_outputs()
+        _detection_cache.clear()
+        _previewable.clear()
+        _processable.clear()
+        # The converted PDFs of Word files are unredacted copies; starting over
+        # means they are no longer needed (rule 66).
+        clear_conversions()
+        return {"discarded": discarded}
 
 
 # ── Redaction ─────────────────────────────────────────────────────────────

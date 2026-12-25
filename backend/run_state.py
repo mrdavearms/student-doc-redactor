@@ -13,7 +13,7 @@ from typing import Optional, Set
 
 
 class RunInProgress(Exception):
-    """Another run holds the lock."""
+    """Another run holds the lock, or its inputs are being replaced."""
 
 
 def path_key(path) -> Optional[str]:
@@ -38,6 +38,8 @@ class RunState:
         # Files the latest run wrote, kept after it ends so its cleanup can
         # tell them from an earlier run's good output.
         self._outputs: Set[str] = set()
+        # How many requests are replacing what a run reads (changing_inputs).
+        self._changes = 0
 
     @contextmanager
     def run(self, document_count: int):
@@ -45,6 +47,8 @@ class RunState:
             raise RunInProgress()
         try:
             with self._state_lock:
+                if self._changes:
+                    raise RunInProgress()
                 self._outputs = set()
                 self._progress = {**_IDLE, "running": True, "phase": "starting",
                                   "document_count": document_count}
@@ -53,6 +57,23 @@ class RunState:
             with self._state_lock:
                 self._progress = dict(_IDLE)
             self._run_lock.release()
+
+    @contextmanager
+    def changing_inputs(self):
+        """
+        Around anything that drops or replaces what a run reads: the converted
+        PDFs, the detection cache. Refused while a run is going, and no run
+        starts until it is over. Several may overlap, as scans always could.
+        """
+        with self._state_lock:
+            if self._progress["running"]:
+                raise RunInProgress()
+            self._changes += 1
+        try:
+            yield
+        finally:
+            with self._state_lock:
+                self._changes -= 1
 
     def report(self, phase: str, document_index: int,
                page: Optional[int] = None, page_count: Optional[int] = None) -> None:
