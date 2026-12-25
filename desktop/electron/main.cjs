@@ -16,8 +16,8 @@ const { isPermissionAllowed } = require('./permissions.cjs');
 const { newNonce, healthHeaders, isOwnBackend } = require('./backendIdentity.cjs');
 const { buildMenuTemplate } = require('./menu.cjs');
 const { createRunGuard, quitDialogOptions, choseToQuit } = require('./runGuard.cjs');
-const { windowPreferences } = require('./windowSettings.cjs');
-const { backendTempEnv, createRoot, removeRoot, sweepStale } = require('./tempRoot.cjs');
+const { windowPreferences, turnOffSpellchecker } = require('./windowSettings.cjs');
+const { backendTempEnv, claimRoot, createRoot, removeRoot, sweepStale, UNOWNED_MIN_AGE_MS } = require('./tempRoot.cjs');
 const os = require('os');
 const { nextStartupStep, STARTUP_TIMEOUT_MESSAGE } = require('./startupWait.cjs');
 const {
@@ -371,6 +371,8 @@ function createWindow() {
   // title bar over it.
   nativeTheme.themeSource = 'light';
   mainWindow = new BrowserWindow({
+  // See windowSettings.cjs: the Windows spellchecker downloads dictionaries.
+  turnOffSpellchecker(session.defaultSession);
     width: 1100,
     height: 750,
     minWidth: 900,
@@ -381,9 +383,6 @@ function createWindow() {
     backgroundColor: '#F7F5F0',
     webPreferences: windowPreferences(path.join(__dirname, 'preload.cjs')),
   });
-
-  // See windowSettings.cjs: the Windows spellchecker downloads dictionaries.
-  session.defaultSession.setSpellCheckerEnabled(false);
 
   // The app asks for no camera, microphone, location or notification access.
   // The one allowance is the clipboard write behind every Copy button; see
