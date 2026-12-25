@@ -4,10 +4,10 @@ import type { DocumentResult } from '../types';
 import { basename } from '../lib/paths';
 import { friendlyDocumentError } from '../lib/errorMessage';
 import {
-  hasStaleOutput, isConfirmedChecked, isUnchecked, scanMessages, unreadMessages,
+  hasStaleOutput, isConfirmedChecked, isUnchecked, scanMessages, staleWarning, unreadMessages,
 } from '../lib/finishDocuments';
 import { pagesText } from '../lib/finishVerdict';
-import { Badge, type BadgeTone } from './ui';
+import { Alert, Badge, type BadgeTone } from './ui';
 
 interface DocumentCardProps {
   result: DocumentResult;
@@ -29,9 +29,9 @@ function statusOf(d: DocumentResult): Status {
   if (!d.success || d.verification_failures.length > 0 || d.quarantine_path) {
     return { tone: 'danger', label: 'Failed', Icon: OctagonAlert, ink: 'text-danger' };
   }
+  if (hasStaleOutput(d)) return { tone: 'danger', label: 'Older file present', Icon: OctagonAlert, ink: 'text-danger' };
   if (isUnchecked(d)) return { tone: 'warning', label: 'Not fully checked', Icon: TriangleAlert, ink: 'text-warning' };
   if (!isConfirmedChecked(d)) return { tone: 'warning', label: 'Not confirmed', Icon: CircleHelp, ink: 'text-warning' };
-  if (hasStaleOutput(d)) return { tone: 'warning', label: 'Older file present', Icon: TriangleAlert, ink: 'text-warning' };
   if (scanMessages(d).length > 0) return { tone: 'warning', label: 'Read the scanned pages', Icon: TriangleAlert, ink: 'text-warning' };
   if (d.items_redacted === 0) return { tone: 'warning', label: 'Nothing removed', Icon: TriangleAlert, ink: 'text-warning' };
   return { tone: 'success', label: 'Checked', Icon: CircleCheck, ink: 'text-success' };
@@ -72,6 +72,13 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
           ? <ChevronUp size={16} aria-hidden="true" className="shrink-0 text-muted" />
           : <ChevronDown size={16} aria-hidden="true" className="shrink-0 text-muted" />}
       </button>
+
+      {/* Always visible: the older file looks like the real result. */}
+      {hasStaleOutput(result) && (
+        <Alert tone="danger" role="group" className="mx-3 mb-3">
+          <p className="break-words">{staleWarning(result)}</p>
+        </Alert>
+      )}
 
       {expanded && (
         <div id={panelId} className="space-y-2 border-t border-line px-4 py-3 text-sm text-ink">
@@ -119,11 +126,6 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
           )}
           {!failed && scans.length > 0 && (
             <p className="text-warning">It has scanned pages. Read them before sharing.</p>
-          )}
-          {hasStaleOutput(result) && (
-            <p className="text-warning">
-              An older file with the same name is still in the folder. This run did not make or check it.
-            </p>
           )}
           {renamed && <p className="text-muted">The file name was changed to take names out of it.</p>}
         </div>

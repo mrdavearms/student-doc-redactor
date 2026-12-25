@@ -43,21 +43,41 @@ describe('Completion (black out)', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it('shows gaps: unread pages, files left out and an older file', async () => {
+  it('puts an older unchecked file first, on a failed document too', async () => {
+    const warning = 'An OLDER report_redacted.pdf is still in the folder. It has not been checked.';
+    const { container } = showRedact(redactResults([redactDoc({
+      success: false, output_path: null, error_message: 'Redaction failed: boom',
+      stale_output_exists: true, stale_output_warning: warning,
+    })], { verification_failures: [] }));
+    expect(verdict()).toHaveAttribute('data-tone', 'danger');
+    expect(verdict()).toHaveTextContent('An older file that was not checked');
+    const first = within(share()!).getAllByRole('listitem')[0];
+    expect(first).toHaveAttribute('data-level', 'danger');
+    expect(first).toHaveTextContent(warning);
+    // On the card without opening it, and not presented as a scanned-page note.
+    expect(screen.getAllByText(warning, { exact: false })).toHaveLength(2);
+    expect(share()).not.toHaveTextContent('Read the scanned pages');
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it('does not go green when the engine says nothing about older files', () => {
+    showRedact(redactResults([redactDoc({ stale_output_exists: undefined, stale_output_warning: undefined })]));
+    expect(verdict()).toHaveAttribute('data-tone', 'warning');
+    expect(verdict()).toHaveTextContent('could not confirm');
+    expect(screen.getByRole('button', { name: /report\.pdf.*not confirmed/i })).toBeInTheDocument();
+  });
+
+  it('shows gaps: unread pages and files left out', async () => {
     useStore.setState({ conversionResults: conversion({ password_protected: ['/s/locked.pdf'] }) });
-    const unread = {
-      ...redactDoc({
-        not_fully_checked: true, unread_pages: [2],
-        ocr_warnings: ['Not fully checked: page 2 could not be read, so names there may not have been found.'],
-      }),
-      stale_output_exists: true,
-    };
+    const unread = redactDoc({
+      not_fully_checked: true, unread_pages: [2],
+      ocr_warnings: ['Not fully checked: page 2 could not be read, so names there may not have been found.'],
+    });
     const { container } = showRedact(redactResults([unread]));
     expect(verdict()).toHaveAttribute('data-tone', 'warning');
     expect(verdict()).toHaveTextContent('Checked, with gaps');
     expect(verdict()).toHaveTextContent('report.pdf: page 2 could not be read');
     expect(share()).toHaveTextContent('1 file was not looked at');
-    expect(share()).toHaveTextContent('An older file is still in the folder');
     const list = screen.getByRole('region', { name: /files not checked \(2\)/i });
     expect(list).toHaveTextContent('locked.pdf');
     expect(list).toHaveTextContent('It has a password.');

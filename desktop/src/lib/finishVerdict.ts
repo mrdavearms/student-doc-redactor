@@ -27,8 +27,9 @@ export interface VerdictDocument {
   scanned: boolean;
   /** Text in the output that still looks like a name. */
   possibleNames: boolean;
-  /** An older file with the same name is still in the folder. */
-  staleOutput: boolean;
+  /** An older, unchecked file is still in the folder under a trusted name.
+   *  `undefined` means a redaction result did not say. */
+  staleOutput: boolean | undefined;
 }
 
 export interface VerdictFacts {
@@ -70,8 +71,12 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   // 1. Something failed or was set aside.
   const setAside = docs.filter((d) => d.quarantined || d.verificationFailed);
   const failed = docs.filter((d) => !d.success && !d.quarantined && !d.verificationFailed);
-  if (setAside.length || failed.length || facts.verificationFailureCount > 0) {
+  const stale = docs.filter((d) => d.staleOutput === true);
+  if (stale.length || setAside.length || failed.length || facts.verificationFailureCount > 0) {
     const why: string[] = [];
+    if (stale.length) {
+      why.push(`An older file that was not checked is still in the folder (${listed(stale.map((d) => d.name))})`);
+    }
     if (setAside.length) {
       why.push(`${plural(setAside.length, 'document')} did not pass the check (${listed(setAside.map((d) => d.name))})`);
     }
@@ -98,8 +103,10 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   else if (facts.notLookedAt > 0) {
     gaps.push(`${plural(facts.notLookedAt, 'file')} ${were(facts.notLookedAt)} not looked at`);
   }
-  const stale = docs.filter((d) => d.staleOutput);
-  if (stale.length) gaps.push(`an older file from an earlier run is still in the folder (${listed(stale.map((d) => d.name))})`);
+  const unsure = docs.filter((d) => d.staleOutput === undefined);
+  if (unsure.length) {
+    gaps.push(`the app could not confirm that no older file is left in the folder (${listed(unsure.map((d) => d.name))})`);
+  }
   const expectedClean = docs.filter((d) => d.success && d.notFullyChecked === false).length;
   if (!gaps.length && (facts.cleanCount === undefined || facts.cleanCount !== expectedClean)) {
     gaps.push('the counts from this run do not agree, so check the files yourself');

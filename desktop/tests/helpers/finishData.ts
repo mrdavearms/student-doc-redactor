@@ -27,7 +27,8 @@ export const redactDoc = (over: Partial<DocumentResult> = {}): DocumentResult =>
   return {
     document_name: name, source_path: `/s/${name}`, output_path: `/s/redacted/${name}`,
     success: true, items_redacted: 2, verification_failures: [], ocr_warnings: [],
-    error_message: null, quarantine_path: null, not_fully_checked: false, unread_pages: [], ...over,
+    error_message: null, quarantine_path: null, not_fully_checked: false, unread_pages: [],
+    stale_output_exists: false, stale_output_warning: null, ...over,
   };
 };
 

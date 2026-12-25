@@ -10,6 +10,7 @@ import { holdSensitive } from '../lib/pasteResult';
 import HelpTip from '../components/HelpTip';
 import RedactionProgress from '../components/RedactionProgress';
 import CancelledRun, { type CancelOutcome } from '../components/CancelledRun';
+import { filesNeverOpened } from '../lib/finishNotChecked';
 import { Alert, Button, Card, Dialog, PageHeader, cn } from '../components/ui';
 import { whileRunInProgress } from '../lib/finishRun';
 import { pagesText } from '../lib/finishVerdict';
@@ -22,6 +23,7 @@ export default function FinalConfirmation() {
     personRoles, personCustomLabels, ignoredPeople, peopleAutoSkippedKey,
     navigateTo, setRedactionResults, setDeidentifyResults, setError,
     lastOutputPath, setLastOutputPath, setIsProcessing, setLoading, setPasteOutput,
+    conversionResults,
   } = useStore();
 
   const isDeidentify = workflowMode === 'deidentify';
@@ -239,13 +241,11 @@ export default function FinalConfirmation() {
         if (results.cancelled) {
           setCancelOutcome({
             kind: 'results',
-            documents: results.document_results,
+            results,
             // The engine works in the order it was given and stops between
             // documents, so what has no result was never started.
             notStarted: detectionResults.documents
               .slice(results.document_results.length).map((d) => d.filename),
-            logPath: results.log_path,
-            keyPath: results.key_file_path,
           });
           setDeidentifyResults(results);
           setCancelled(true);
@@ -274,11 +274,9 @@ export default function FinalConfirmation() {
         const done = new Set(results.document_results.map((d) => d.source_path));
         setCancelOutcome({
           kind: 'results',
-          documents: results.document_results,
+          results,
           notStarted: detectionResults.documents
             .filter((d) => !done.has(d.path)).map((d) => d.filename),
-          logPath: results.log_path,
-          keyPath: null,
         });
         setRedactionResults(results);
         setCancelled(true);
@@ -320,6 +318,10 @@ export default function FinalConfirmation() {
         outcome={cancelOutcome}
         outputFolder={lastOutputPath}
         deidentify={isDeidentify}
+        selectedCommonWord={detectionResults.documents.some((d) =>
+          d.matches.some((m, i) => m.common_word && userSelections[`${d.path}_${i}`]))}
+        neverOpened={conversionResults
+          ? filesNeverOpened(conversionResults, detectionResults) : null}
         onDone={() => {
           setCancelled(false);
           setCancelOutcome(null);

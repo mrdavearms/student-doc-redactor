@@ -8,9 +8,11 @@ import RedactionProgress from '../../src/components/RedactionProgress';
 import { useStore } from '../../src/store';
 import { api, RunInProgressError } from '../../src/api';
 import { clearSensitive, holdSensitive } from '../../src/lib/pasteResult';
-import type { RunProgress, RedactionResults } from '../../src/types';
+import type { DeidentifyResults, RunProgress, RedactionResults } from '../../src/types';
 import { axeViolations } from '../helpers/a11y';
-import { conversion, detection, redactDoc, redactResults } from '../helpers/finishData';
+import {
+  conversion, deidDoc, deidResults, detection, redactDoc, redactResults,
+} from '../helpers/finishData';
 
 const setRunInProgress = vi.fn(() => Promise.resolve());
 const idle: RunProgress = { running: false, phase: 'idle', document_index: 0, document_count: 0, page: null, page_count: null };
@@ -113,6 +115,52 @@ describe('FinalConfirmation', () => {
     await userEvent.click(screen.getByRole('button', { name: /delete the files from this run/i }));
     expect(cleanup).toHaveBeenCalledWith('/s/redacted', ['/s/redacted/a.pdf']);
     expect(await screen.findByText('The files written by this run were deleted.')).toBeInTheDocument();
+  });
+
+  const cancelRun = async (finishWith: () => Promise<void>) => {
+    vi.spyOn(api, 'cancelRedaction').mockResolvedValue({ status: 'ok' });
+    await userEvent.click(screen.getByRole('button', { name: /and save$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop the run' }));
+    await act(finishWith);
+  };
+
+  it('gives files from a cancelled run the same scrutiny as a finished one', async () => {
+    ready(['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf']);
+    let finish!: (r: RedactionResults) => void;
+    vi.spyOn(api, 'redact').mockReturnValue(new Promise((r) => { finish = r; }));
+    const { container } = render(<FinalConfirmation />);
+    await cancelRun(async () => finish(redactResults([
+      redactDoc({ document_name: 'a.pdf', items_redacted: 0 }),
+      redactDoc({ document_name: 'b.pdf', ocr_warnings: ['1 page(s) were read by OCR (scanned).'] }),
+      redactDoc({
+        document_name: 'c.pdf', success: false, output_path: null, error_message: 'Redaction failed: boom',
+        stale_output_exists: true, stale_output_warning: 'An OLDER c_redacted.pdf is still there.',
+      }),
+    ], { total_documents: 4, cancelled: true, ocr_warnings: [{ filename: 'b.pdf', count: 1 }] })));
+    expect(screen.getByTestId('verdict')).toHaveAttribute('data-tone', 'danger');
+    const share = screen.getByRole('region', { name: 'Before you share' });
+    expect(share).toHaveTextContent('An OLDER c_redacted.pdf is still there.');
+    expect(share).toHaveTextContent('b.pdf: 1 item(s) on image-only pages');
+    expect(share).toHaveTextContent('Nothing was removed from some documents');
+    const written = screen.getByRole('list', { name: 'Written' });
+    expect(written).toHaveTextContent('a.pdf: look before sharing');
+    expect(written).toHaveTextContent('b.pdf: look before sharing');
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it('shows leftover names after a cancelled de-identify run', async () => {
+    ready(['a.pdf', 'b.pdf']);
+    useStore.setState({ workflowMode: 'deidentify' });
+    let finish!: (r: DeidentifyResults) => void;
+    vi.spyOn(api, 'deidentify').mockReturnValue(new Promise((r) => { finish = r; }));
+    render(<FinalConfirmation />);
+    await cancelRun(async () => finish(deidResults(
+      [deidDoc({ document_name: 'a.pdf', leftover_name_warnings: ['Priya'] })],
+      { total_documents: 2, cancelled: true },
+    )));
+    expect(screen.getByRole('region', { name: 'Before you share' })).toHaveTextContent('still contains "Priya"');
+    expect(screen.getByRole('list', { name: 'Written' })).toHaveTextContent('look before sharing');
   });
 
   it('does not claim nothing was written when it could not check', async () => {

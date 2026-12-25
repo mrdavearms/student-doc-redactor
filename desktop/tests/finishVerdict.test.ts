@@ -39,6 +39,16 @@ describe('finishVerdict: failures come first', () => {
     expect(v.detail).toContain('bad.pdf');
   });
 
+  it('an older unchecked file under a trusted name, named first', () => {
+    const v = finishVerdict(facts([
+      doc({ name: 'x.pdf', success: false }),
+      doc({ name: 'old.pdf', staleOutput: true }),
+    ]));
+    expect(v.tone).toBe('danger');
+    expect(v.detail).toMatch(/^An older file that was not checked.*old\.pdf/);
+    expect(finishVerdict(facts([doc({ staleOutput: true })])).tone).toBe('danger');
+  });
+
   it('a run-level check failure with no matching document', () => {
     expect(finishVerdict(facts([doc()], { verificationFailureCount: 1 })).tone).toBe('danger');
   });
@@ -52,7 +62,7 @@ describe('finishVerdict: gaps', () => {
     ['no unread_pages field', facts([doc({ unreadPages: undefined })]), /cannot confirm/],
     ['files not looked at', facts([doc()], { notLookedAt: 2 }), /2 files were not looked at/],
     ['unknown file list', facts([doc()], { notLookedAt: null }), /does not know/],
-    ['an older file left behind', facts([doc({ staleOutput: true })]), /older file/],
+    ['no answer about older files', facts([doc({ staleOutput: undefined })]), /could not confirm that no older file/],
     ['a document with no result', facts([doc()], { expectedCount: 2 }), /1 document has no result/],
     ['a stopped run', facts([doc()], { cancelled: true }), /stopped early/],
     ['a count that does not agree', facts([doc()], { cleanCount: 0 }), /counts/],

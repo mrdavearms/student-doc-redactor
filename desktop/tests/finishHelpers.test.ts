@@ -3,7 +3,8 @@ import { filesNeverOpened, documentsNotChecked } from '../src/lib/finishNotCheck
 import { whileRunInProgress } from '../src/lib/finishRun';
 import { friendlyError } from '../src/lib/errorMessage';
 import { RunInProgressError } from '../src/api';
-import { conversion, redactDoc } from './helpers/finishData';
+import { staleOutput } from '../src/lib/finishDocuments';
+import { conversion, deidDoc, redactDoc } from './helpers/finishData';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -66,5 +67,19 @@ describe('new engine messages', () => {
     expect(friendlyError(new Error('That folder is not part of this session.'))).toContain('only open folders');
     expect(friendlyError(new Error('Saving failed: the name key cannot be written to /x. Permission denied')))
       .toContain("Couldn't save the file");
+  });
+});
+
+describe('staleOutput', () => {
+  it('treats silence from the redaction engine as unknown', () => {
+    expect(staleOutput(redactDoc())).toBe(false);
+    expect(staleOutput(redactDoc({ stale_output_exists: undefined, stale_output_warning: undefined }))).toBeUndefined();
+    expect(staleOutput(redactDoc({ stale_output_exists: true }))).toBe(true);
+  });
+
+  it('does not warn when de-identify says nothing, and honours the field when it does', () => {
+    expect(staleOutput(deidDoc())).toBe(false);
+    expect(staleOutput({ ...deidDoc(), stale_output_exists: true } as never)).toBe(true);
+    expect(staleOutput({ ...deidDoc(), stale_output_warning: 'Old file left.' } as never)).toBe(true);
   });
 });
