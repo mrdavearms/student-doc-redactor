@@ -39,7 +39,7 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 ## Wave 4
 
-- I Names back from AI: TODO (starts after G merges, because it needs the store and App routes)
+- I Names back from AI: DONE, merged (on the merge: desktop 749 passed, lint clean, build ok). Driven in the real app by the stream with a real key file. Limits: sentence-starting unbracketed 'Parent said' not reported; `(Student)`/`{Student}`/escaped-underscore labels not handled. Polish: the sidebar still shows the document steps on this page. Needs a break-it review (rule 63)
 - J Speed: DOING (includes `scripts/bench.py` and per-page progress callback)
 - K Australian identifiers: DONE, merged 4b68b65 + label line (on the merge: pytest passed, verify_e2e passed, --leak exit 1). CI on 4a3fb67: Windows, macOS and desktop all green
 
