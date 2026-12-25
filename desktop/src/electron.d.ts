@@ -10,6 +10,8 @@ declare global {
       selectFile?: () => Promise<string | null>;
       saveFileAs?: (defaultPath?: string, kind?: 'pdf' | 'txt') => Promise<string | null>;
       openExternal: (url: string) => Promise<void>;
+      /** While true, closing the app asks for confirmation. Send false when the run ends. */
+      setRunInProgress?: (value: boolean) => Promise<void>;
 
       // Each returns a cleanup function for useEffect
       onUpdateAvailable: (cb: (version: string) => void) => () => void;

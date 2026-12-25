@@ -232,6 +232,26 @@ class TestTwoDocumentsNeverShareAQuarantineFile:
         assert len({str(q).lower() for q in quarantined}) == 2
         assert len(list(Path(results.output_folder).glob("*.UNVERIFIED.txt"))) == 2
 
+    @pytest.mark.parametrize("fails", [True, False])
+    def test_redact_keeps_both_when_the_names_differ_only_in_case(self, tmp_path, fails):
+        """Windows and macOS treat "Report" and "REPORT" as one file. Word
+        files convert into their own folders, so both names can arrive."""
+        docs = []
+        for folder, name in (("001", "Report.pdf"), ("002", "REPORT.pdf")):
+            (tmp_path / folder).mkdir()
+            docs.append(_make_pdf(tmp_path / folder / name, "Billy Bob attended."))
+        service = _failing_service() if fails else RedactionService()
+        results = service.execute(RedactionRequest(
+            folder_path=tmp_path, student_name="Billy Bob", documents=docs,
+            detected_pii={d: {"matches": [_match()], "text_data": {"pages": {}, "ocr_pages": []}}
+                          for d in docs},
+            user_selections={f"{d}_0": True for d in docs},
+        ))
+        paths = [r.quarantine_path if fails else r.output_path for r in results.document_results]
+        assert all(paths)
+        assert len({str(p).lower() for p in paths}) == 2
+        assert len(list(results.redacted_folder.glob("*.pdf"))) == 2
+
     def test_a_rerun_of_one_document_does_not_accumulate_copies(self, tmp_path):
         """
         The other half of the contract: claiming is per RUN, so re-running the

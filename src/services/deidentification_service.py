@@ -13,6 +13,7 @@ log records labels rather than the names they replaced.
 
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -20,6 +21,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import fitz  # PyMuPDF
 
+from src.core.filename_pii import strip_names_from_filename
 from src.core.logger import RedactionLogger, LogEntry
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 from src.core.pseudonym_map import (
@@ -29,14 +31,12 @@ from src.core.pseudonym_map import (
     is_person_category,
 )
 from src.core.role_suggester import suggest_role
-from src.core.pii_detector import generate_name_variations
 from src.core.pii_orchestrator import find_person_entities
 from src.core.redactor import (
     FOOTER_ZONE_FRACTION,
     HEADER_ZONE_FRACTION,
     folder_holds,
     is_same_file,
-    strip_pii_from_filename,
 )
 from src.core.text_deidentifier import (
     deidentify_text,
@@ -44,11 +44,18 @@ from src.core.text_deidentifier import (
     strip_labels,
     verify_deidentified,
 )
+from src.services.unchecked import (
+    UNPROCESSED_UNKNOWN_NAME,
+    UNPROCESSED_UNKNOWN_REASON,
+    page_list,
+    unread_pages,
+)
 
 
 # The warning lives in the FILENAME because the likeliest accident is a user
 # dragging a whole folder into an AI chat, not reading a header first.
-KEY_FILE_NAME = "DO-NOT-UPLOAD-name-key.txt"
+# Each run adds its own date and time, so no run replaces an earlier key.
+KEY_FILE_PREFIX = "DO-NOT-UPLOAD-name-key"
 LOG_FILE_NAME = "deidentification_log.txt"
 
 # The audit log's header takes a student name. In this mode it takes the label.
@@ -69,6 +76,10 @@ _CELL_SEP = "\u2028"
 _ROW_TOLERANCE_PT = 4.0
 # A vertical gap this many times the typical row height is a paragraph break.
 _PARAGRAPH_GAP_FACTOR = 1.4
+
+
+class KeyFolderNotWritableError(Exception):
+    """The name key could not be saved, so the run did not start."""
 
 
 @dataclass
@@ -95,6 +106,10 @@ class DeidentifyRequest:
     # Names the user marked "not a person" (NER junk). Not registered as people;
     # their text is still replaced via its category fallback.
     ignored_people: List[str] = field(default_factory=list)
+    # Files that never reached this run. They go into the audit log only.
+    unprocessed_files: List[Path] = field(default_factory=list)
+    # False when the caller cannot say which files were left out.
+    unprocessed_files_known: bool = True
 
 
 @dataclass
@@ -113,6 +128,14 @@ class DeidentifyDocumentResult:
     leftover_name_warnings: List[str] = field(default_factory=list)
     error_message: Optional[str] = None
     quarantine_path: Optional[Path] = None
+    # Pages (1-based) the scan could not read. `success` still means "a
+    # checked file was written"; fully_successful is a clean result.
+    unread_pages: List[int] = field(default_factory=list)
+    not_fully_checked: bool = False
+
+    @property
+    def fully_successful(self) -> bool:
+        return self.success and not self.not_fully_checked
 
 
 @dataclass
@@ -139,7 +162,12 @@ class DeidentifyResults:
 
     @property
     def successfully_deidentified(self) -> int:
-        return sum(1 for r in self.document_results if r.success)
+        """Clean results only: a document with unread pages is not one."""
+        return sum(1 for r in self.document_results if r.fully_successful)
+
+    @property
+    def key_file_name(self) -> Optional[str]:
+        return self.key_file_path.name if self.key_file_path else None
 
     @property
     def verification_failures(self) -> List[Tuple[str, str]]:
@@ -254,7 +282,19 @@ class DeidentificationService:
         pmap, _ = DeidentificationService.build_map(request)
         return {info.full_name: info.label for info in pmap.people()}
 
-    def execute(self, request: DeidentifyRequest, should_cancel=None) -> DeidentifyResults:
+    def execute(self, request: DeidentifyRequest, should_cancel=None,
+                on_progress=None, on_output=None) -> DeidentifyResults:
+        """
+        Run the pathway over every document in the request.
+
+        should_cancel is called between documents; True stops the run.
+        on_progress is called with (phase, document number from 1, page
+        number from 1, page count). on_output is called with the path of each
+        file written to the output folder.
+        """
+        # Before _prepare_output_folder, which can delete the last run's output.
+        self._check_key_folder(request.folder_path)
+
         output_folder = self._prepare_output_folder(
             request.folder_path, request.folder_action, request.custom_output_path
         )
@@ -288,8 +328,6 @@ class DeidentificationService:
             requested_document_count=len(request.documents),
         )
 
-        name_variations = self._filename_variations(request)
-
         # Output names claimed by earlier documents in THIS run. A document that
         # fails verification never writes its _deidentified.txt, so `.exists()`
         # sees nothing and the next document with the same stripped stem reuses
@@ -298,7 +336,7 @@ class DeidentificationService:
         # overwriting its own quarantine rather than accumulating copies.
         claimed_names: Set[str] = set()
 
-        for doc in request.documents:
+        for number, doc in enumerate(request.documents, start=1):
             if should_cancel is not None and should_cancel():
                 results.cancelled = True
                 break
@@ -317,25 +355,33 @@ class DeidentificationService:
                     pmap=pmap,
                     output_folder=output_folder,
                     logger=logger,
-                    name_variations=name_variations,
+                    safe_stem=self._safe_stem(doc, request),
                     drop_header_footer=request.redact_header_footer,
                     output_filename_override=filename_override,
                     claimed_names=claimed_names,
+                    on_phase=(lambda phase, page=None, page_count=None, n=number:
+                              on_progress(phase, n, page, page_count))
+                    if on_progress else None,
+                    on_output=on_output,
                 )
             except Exception as e:  # noqa: BLE001 — one document must not sink the run
+                unread = unread_pages(request.detected_pii.get(doc, {}).get('text_data', {}))
                 # Every earlier document's output is already on disk; without
                 # the key file that follows, none of it can be decoded.
                 doc_result = DeidentifyDocumentResult(
                     document_name=doc.name, output_path=None, success=False,
                     items_replaced=0, error_message=f"De-identification failed: {e}",
+                    unread_pages=unread, not_fully_checked=bool(unread),
                 )
                 # The log is shareable, so it gets the name-stripped file name
                 # and no exception text (which can quote the path).
-                safe_name = f"{strip_pii_from_filename(doc.stem, name_variations)}.pdf"
+                safe_name = f"{self._safe_stem(doc, request)}.pdf"
                 logger.add_flagged_file(
                     safe_name, f"De-identification failed ({type(e).__name__})"
                 )
             results.document_results.append(doc_result)
+
+        self._log_unprocessed(request, logger)
 
         # The key file goes next to the ORIGINALS, never into the output folder:
         # the originals are already sensitive, so it adds no new exposure there,
@@ -370,23 +416,47 @@ class DeidentificationService:
                 if user_selections.get(f"{doc}_{idx}", False)]
 
     @staticmethod
-    def _filename_variations(request: DeidentifyRequest) -> List[str]:
-        """Name strings used to strip PII out of output filenames."""
-        variations: List[str] = []
-        for name in ([request.student_name] + list(request.parent_names)
-                     + list(request.family_names)):
-            if name and name.strip():
-                variations.append(name.strip())
-                variations.extend(p for p in name.split() if len(p) >= 3)
-        # The student's nicknames are replaced in the text, so they must come
-        # out of the filename too: "Joe Bloggs Report.pdf" for student Joseph.
-        _, nicknames = generate_name_variations(request.student_name, include_nicknames=True)
-        variations.extend(nicknames)
-        for org in request.organisation_names:
-            if org and org.strip():
-                variations.append(org.strip())
-                variations.extend(w for w in org.split() if len(w) >= 3)
-        return list(dict.fromkeys(variations))
+    def _safe_stem(file: Path, request: DeidentifyRequest) -> str:
+        """The file name with every entered name taken out."""
+        return strip_names_from_filename(
+            file.stem, request.student_name, request.parent_names,
+            request.family_names, request.organisation_names,
+        )
+
+    @staticmethod
+    def _log_unprocessed(request: DeidentifyRequest, logger: RedactionLogger) -> None:
+        """
+        List the files that never reached this run. The caller's reasons can
+        quote a path, so the log gets a name-stripped name and fixed words.
+        """
+        for file in request.unprocessed_files:
+            file = Path(file)
+            suffix = file.suffix.lower()
+            if suffix not in ('.pdf', '.doc', '.docx'):
+                suffix = ''
+            logger.add_flagged_file(
+                f"{DeidentificationService._safe_stem(file, request)}{suffix}",
+                "NOT CHECKED: this file could not be opened or read, so there "
+                "is no de-identified copy of it",
+            )
+        if not request.unprocessed_files_known:
+            logger.add_flagged_file(
+                UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON)
+
+    @staticmethod
+    def _check_key_folder(folder: Path) -> None:
+        """
+        Prove the key file can be saved, by writing. Asked before the first
+        document: without the key, none of the output can be decoded.
+        """
+        try:
+            with tempfile.NamedTemporaryFile(dir=folder, prefix=".key-check-"):
+                pass
+        except OSError as e:
+            raise KeyFolderNotWritableError(
+                "Saving failed: the name key cannot be written to the folder "
+                "that holds the original documents. Nothing was processed."
+            ) from e
 
     @staticmethod
     def _sanitise_output_filename(name: str) -> Optional[str]:
@@ -586,17 +656,22 @@ class DeidentificationService:
         pmap: PseudonymMap,
         output_folder: Path,
         logger: RedactionLogger,
-        name_variations: List[str],
+        safe_stem: str,
         drop_header_footer: bool,
         output_filename_override: Optional[str],
         claimed_names: Optional[Set[str]] = None,
+        on_phase=None,
+        on_output=None,
     ) -> DeidentifyDocumentResult:
+        on_phase = on_phase or (lambda phase, page=None, page_count=None: None)
+        on_output = on_output or (lambda path: None)
+
         # The result's document_name is the source filename because the UI shows
         # it to the user locally. Everything written to DISK uses safe_name —
         # documents are routinely called "Billy Bob Support Report.pdf", so the
         # source filename in a shareable artifact leaks the very name being
         # removed.
-        safe_name = f"{strip_pii_from_filename(doc.stem, name_variations or [])}.pdf"
+        safe_name = f"{safe_stem}.pdf"
 
         result = DeidentifyDocumentResult(
             document_name=doc.name,
@@ -604,6 +679,26 @@ class DeidentificationService:
             success=False,
             items_replaced=0,
         )
+
+        # A page nobody could read may hold a name nobody was shown.
+        result.unread_pages = unread_pages(text_data)
+        result.not_fully_checked = bool(result.unread_pages)
+        picture_pages = set(text_data.get('unread_image_pages') or [])
+        text_unread = [n for n in result.unread_pages if n not in picture_pages]
+        messages = []
+        if text_unread:
+            messages.append(
+                f"{page_list(text_unread)} could not be read, so text there may be "
+                f"missing and names there may not have been found.")
+        if picture_pages:
+            messages.append(
+                f"a picture on {page_list(sorted(picture_pages))} could not be read. "
+                f"Pictures are left out of the text copy, but names in them were "
+                f"not found, so they may remain elsewhere in the document.")
+        for message in messages:
+            message += " Check by eye before sharing."
+            logger.add_flagged_file(safe_name, f"NOT FULLY CHECKED: {message}")
+            result.ocr_warnings.append(f"Not fully checked: {message}")
 
         pages = text_data.get('pages') or {}
         if not pages:
@@ -614,12 +709,14 @@ class DeidentificationService:
             return result
 
         ocr_pages = set(text_data.get('ocr_pages', []))
-        native_pages = {n for n in pages if n not in ocr_pages}
+        # An unread page is neither. A page where only a picture was unread is
+        # still native: its own text was read.
+        native_pages = {n for n in pages
+                        if n not in ocr_pages and n not in text_unread}
 
         if output_filename_override:
             output_filename = output_filename_override
         else:
-            safe_stem = strip_pii_from_filename(doc.stem, name_variations or [])
             # Files named purely after the student ("Billy Bob.pdf") strip to
             # the generic 'document'. Say whose document it is instead — the
             # label vocabulary already made "Student" safe to write.
@@ -653,7 +750,8 @@ class DeidentificationService:
         formatted = self._formatted_pages(doc, pages, ocr_pages, drop_header_footer)
         page_outputs: Dict[int, str] = {}
         total_replacements = 0
-        for page_num in sorted(pages):
+        for position, page_num in enumerate(sorted(pages), start=1):
+            on_phase("deidentifying", position, len(pages))
             cleaned, count = deidentify_text(formatted[page_num], selected_matches, pmap)
             page_outputs[page_num] = cleaned
             total_replacements += count
@@ -681,8 +779,10 @@ class DeidentificationService:
                 f"Any information inside them is absent, not de-identified."
             )
 
+        on_phase("checking")
         # Verify before writing. Exact check everywhere; the fuzzy check only on
-        # OCR text, where a misread name would otherwise ship readable.
+        # OCR text and pages that could not be read in full, where a misread
+        # name would otherwise ship readable.
         # Only items the replacer will actually act on. Verification must stay
         # symmetric with replacement: a form-label word deliberately left alone
         # would otherwise be reported as "still visible" and quarantine a
@@ -710,7 +810,8 @@ class DeidentificationService:
         # scanned reports whose output was in fact clean. The names are shown
         # on screen for the user to check; see leftover_name_warnings.
         fuzzy_hits: List[str] = []
-        for page_num in sorted(ocr_pages & set(page_outputs)):
+        doubtful_pages = ocr_pages | set(result.unread_pages)
+        for page_num in sorted(doubtful_pages & set(page_outputs)):
             for item in fuzzy_leftovers(page_outputs[page_num], selected_texts, labels):
                 if item not in leftovers and item not in fuzzy_hits:
                     fuzzy_hits.append(item)
@@ -736,7 +837,7 @@ class DeidentificationService:
         if leftovers:
             quarantine = output_folder / f"{PurePath(output_filename).stem}.UNVERIFIED.txt"
             try:
-                self._write_text(quarantine, full_output, total_replacements)
+                self._save_output(quarantine, full_output, total_replacements, on_output)
             except Exception as e:
                 # A locked or read-only target used to escape as an exception
                 # and abort the whole run — no key file, no audit log.
@@ -758,7 +859,7 @@ class DeidentificationService:
             return result
 
         try:
-            self._write_text(output_path, full_output, total_replacements)
+            self._save_output(output_path, full_output, total_replacements, on_output)
         except Exception as e:
             result.error_message = f"Could not write output file: {e}"
             logger.add_flagged_file(
@@ -786,6 +887,18 @@ class DeidentificationService:
             if len(result.leftover_name_warnings) >= 10:
                 break
         return result
+
+    def _save_output(self, path: Path, body: str, replacements: int, on_output) -> None:
+        existed = path.exists()
+        try:
+            self._write_text(path, body, replacements)
+        except Exception:
+            # A half-written new file is this run's. One that was there
+            # before may be an earlier run's, untouched.
+            if not existed and path.exists():
+                on_output(path)
+            raise
+        on_output(path)
 
     @staticmethod
     def _write_text(path: Path, body: str, replacements: int = 0) -> None:
@@ -821,6 +934,7 @@ class DeidentificationService:
         if not entries:
             return None
 
+        now = datetime.now()
         lines = [
             "DO NOT UPLOAD THIS FILE",
             "=" * 70,
@@ -839,7 +953,7 @@ class DeidentificationService:
             ])
 
         lines.extend([
-            f"Created: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Created: {now.strftime('%Y-%m-%d %H:%M:%S')}",
             "",
             "LABEL  ->  REAL NAME",
             "-" * 70,
@@ -882,6 +996,15 @@ class DeidentificationService:
         lines.append("")
         lines.append("END OF KEY")
 
-        key_path = folder_path / KEY_FILE_NAME
-        key_path.write_text("\n".join(lines), encoding='utf-8')
-        return key_path
+        stem = f"{KEY_FILE_PREFIX} {now.strftime('%Y-%m-%d %H%M%S')}"
+        key_path = folder_path / f"{stem}.txt"
+        counter = 2
+        while True:
+            try:
+                # 'x' never replaces a file: two runs can share a second.
+                with open(key_path, 'x', encoding='utf-8') as f:
+                    f.write("\n".join(lines))
+                return key_path
+            except FileExistsError:
+                key_path = folder_path / f"{stem} ({counter}).txt"
+                counter += 1

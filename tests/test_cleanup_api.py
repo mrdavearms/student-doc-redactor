@@ -11,6 +11,16 @@ from backend.main import app
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _files_count_as_the_last_runs(request, monkeypatch):
+    """These tests make their files by hand and check the folder and name
+    rules. TestOnlyTheLastRunsFiles checks the run rule with real runs."""
+    if request.node.get_closest_marker("strict_cleanup"):
+        return
+    import backend.main as main
+    monkeypatch.setattr(main, "_written_by_last_run", lambda path: True)
+
+
 class TestCleanupList:
     def test_returns_redacted_pdfs(self, tmp_path):
         (tmp_path / "doc_redacted.pdf").write_bytes(b"fake")
@@ -219,3 +229,110 @@ class TestDeidentifyOutputCleanup:
         (tmp_path / "DO-NOT-UPLOAD-name-key.txt").write_text("x")
         r = client.post("/api/cleanup/list", json={"output_path": str(tmp_path)})
         assert r.json()["files"] == []
+
+    @pytest.mark.parametrize("name", [
+        "DO-NOT-UPLOAD-name-key 2026-12-25 101112.txt",
+        "DO-NOT-UPLOAD-name-key 2026-12-25 101112 (2).txt",
+    ])
+    def test_a_dated_key_file_is_neither_listed_nor_deleted(self, tmp_path, name):
+        f = tmp_path / name
+        f.write_text("[Student] -> Billy Bob")
+        assert client.post("/api/cleanup/list", json={"output_path": str(tmp_path)}).json()["files"] == []
+        client.post("/api/cleanup", json={"output_folder": str(tmp_path), "file_paths": [str(f)]})
+        assert f.exists()
+
+
+@pytest.mark.strict_cleanup
+class TestOnlyTheLastRunsFiles:
+    """An earlier run's good output looks exactly like a cancelled run's."""
+
+    def _seed(self, folder, names):
+        import fitz
+        import backend.main as main
+        from src.core.pii_detector import PIIMatch
+        docs = []
+        for name in names:
+            doc = fitz.open()
+            doc.new_page().insert_text((72, 100), "Joe Bloggs attended today.")
+            doc.save(str(folder / name))
+            doc.close()
+            docs.append(str(folder / name))
+        main._detection_cache.clear()
+        for d in docs:
+            main._detection_cache[d] = {
+                "matches": [PIIMatch(text="Joe Bloggs", category="Student name", confidence=0.95,
+                                     page_num=1, line_num=1, context="")],
+                "text_data": {"pages": {1: {"text": "Joe Bloggs attended today.", "method": "native"}},
+                              "ocr_pages": []}}
+        return docs
+
+    def _run(self, folder, docs, route="/api/redact", **kw):
+        return client.post(route, json={
+            "folder_path": str(folder), "student_name": "Joe Bloggs", "documents": docs,
+            "selected_keys": [f"{d}_0" for d in docs], **kw})
+
+    def _files(self, out):
+        return client.post("/api/cleanup/list", json={"output_path": str(out)}).json()["files"]
+
+    @pytest.mark.parametrize("route, folder, ending", [
+        ("/api/redact", "redacted", "_redacted.pdf"),
+        ("/api/deidentify", "deidentified", "_deidentified.txt"),
+    ])
+    def test_an_earlier_runs_output_survives_a_cancelled_run(
+            self, tmp_path, monkeypatch, route, folder, ending):
+        import backend.main as main
+        out = tmp_path / folder
+        first = self._seed(tmp_path, ["first.pdf"])
+        assert self._run(tmp_path, first, route).status_code == 200
+        good = out / f"first{ending}"
+        assert good.exists()
+
+        docs = self._seed(tmp_path, ["second.pdf", "third.pdf"])
+        # Cancel as the first document of this run is written.
+        real = main._record_output
+
+        def cancel_after(path):
+            real(path)
+            client.post("/api/redact/cancel")
+
+        monkeypatch.setattr(main, "_record_output", cancel_after)
+        body = self._run(tmp_path, docs, route).json()
+        assert body["cancelled"] is True and len(body["document_results"]) == 1
+
+        partial = out / f"second{ending}"
+        assert [Path(f).name for f in self._files(out)] == [partial.name]
+        r = client.post("/api/cleanup", json={
+            "output_folder": str(out), "file_paths": [str(good), str(partial)]}).json()
+        assert good.exists() and not partial.exists()
+        assert r["failed"][0]["reason"] == "not written by the last run"
+
+    def test_an_older_quarantined_copy_survives_too(self, tmp_path):
+        docs = self._seed(tmp_path, ["report.pdf"])
+        out = tmp_path / "redacted"
+        out.mkdir()
+        old = out / "older_redacted.UNVERIFIED.pdf"
+        old.write_bytes(b"x")
+        self._run(tmp_path, docs)
+        client.post("/api/cleanup", json={"output_folder": str(out), "file_paths": [str(old)]})
+        assert old.exists()
+
+    def test_a_crash_while_checking_leaves_a_file_cleanup_can_remove(self, tmp_path, monkeypatch):
+        from src.services.redaction_service import RedactionService
+
+        def crash(self, path, texts):
+            raise KeyError("boom")
+
+        monkeypatch.setattr(RedactionService, "_verify", crash)
+        docs = self._seed(tmp_path, ["report.pdf"])
+        assert self._run(tmp_path, docs).status_code == 500
+        out = tmp_path / "redacted"
+        left = out / "report_redacted.CHECKING.UNVERIFIED.pdf"
+        assert left.exists()
+        assert self._files(out) == [str(left)]
+        client.post("/api/cleanup", json={"output_folder": str(out), "file_paths": self._files(out)})
+        assert not left.exists()
+
+    def test_nothing_is_offered_without_a_run(self, tmp_path):
+        client.post("/api/detection/discard")
+        (tmp_path / "a_redacted.pdf").write_bytes(b"x")
+        assert self._files(tmp_path) == []

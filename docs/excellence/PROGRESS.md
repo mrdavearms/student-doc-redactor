@@ -13,7 +13,7 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 ## Wave 1
 
 - A Truthful engine: DONE, merged 4ab1e16 (1089 passed, verify_e2e passed, --leak exit 1 on the merge). Independent break-it review running. Open: rotated scanned page comes out turned and cut off after redaction (existing bug in `_replace_page_with_image`); names joined to other text in filenames ("JoeBloggs") not stripped; `get_tesseract_version()` has no timeout
-- B Silent and safe shell: DOING
+- B Silent and safe shell: DONE, merged 9accab0 (on the merge: desktop 425 passed, lint 0 errors, build ok; Python 1090 passed; verify_e2e passed). Independent break-it review running. Open: unexplained exit hang under load (3 runs, not reproduced); `hdiutil` kept (diskutil works on macOS 27.4 but unproven on 12+); 6 dev-only audit items need a major electron-builder jump; renderer must call `setRunInProgress` (Stream H)
 - C Design system: DONE, merged 81344c1 (desktop tests rerun on the merge). Not checked: Windows, high-contrast mode, packaged build. Follow-up: add latin-ext font subset for names with accents
 - D Release and tidy: DONE, merged fcf6bab. Left: rule 81 bundle rebuild and --dir launch before a release (filelock 4.3.0); Windows leg in the release gate once stream W is done
 
@@ -21,13 +21,17 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 - W Windows test failures: merged; 1 real bug (widget deletion left the original PDF locked), 11 test-only, plus a de-identify same-name-different-case overwrite fixed. Windows proof: run 51763018217 on c03b151, all three jobs passed. Handed to A/E: case-insensitive name claim in redaction_service, rmtree on overwrite when a PDF is open, LibreOffice output decoding, silent rmtree of conversions. Note: fix uses PyMuPDF private `w._annot`; recheck on any PyMuPDF upgrade
 
-- E Engine interface: DOING
-- F First screens: DOING
+- E Engine interface: DONE, merged d5d0606 (on the merge: Python 1155 passed, desktop 431 passed, lint 0 errors, build ok, verify_e2e passed, --leak exit 1). Partly: redact progress is per document and phase only (per-page needs an `on_page` callback in redactor.py). Open: block new conversion/discard while a run is going (pages)
+- F First screens: DONE, merged 39ee997 (on the merge: desktop 478 passed, lint 0 errors, build ok). Open: drag and drop inert until preload gains `getPathForFile` (given to B2); no App.tsx test; `.claude/skills/verify/SKILL.md` button text is now 'Find personal information'; `useDetection.ts` confirm text still says PII (G); one unexplained 'LibreOffice produced no PDF' on a synthetic .docx in the dev app, possibly several agents converting at once: reproduce in the finish pass
+
+- A2 Fixes from the independent review of A: DOING. Confirmed findings: (1 HIGH, old) a form field can keep a name and the file passes; (2, old) stored image skipped when the render cannot read it; (3, new) failed Save As re-run leaves an older file under the trusted name; (4, old) rotated scanned pages damaged; (6) names left in filenames (capitals two-letter, joined, accent variants); (8) log lost if chmod refused. Finding 5 (case collision in redact) and 7 (de-identify wiring) are with E. Reviewer scripts: scratchpad `review-a/`
+
+- B2 Fixes from the independent review of B: DOING. Findings: quit could install an older or gutted staged app; a failing install repeats and re-downloads; two swap scripts at once can destroy the app; kill between the two renames leaves no app; exit hang discards the update; swap ignores other running copies; spellcheck switched off after window creation; dev copy can sweep a live temp folder; no tests on main.cjs wiring. Reviewer scripts: scratchpad `review-b/`
 
 ## Wave 3
 
-- G Review screen: TODO
-- H Finish screens: TODO
+- G Review screen: DOING
+- H Finish screens: DOING
 
 ## Wave 4
 

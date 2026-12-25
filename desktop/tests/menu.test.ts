@@ -42,12 +42,36 @@ describe('buildMenuTemplate — macOS', () => {
   });
 });
 
-describe('buildMenuTemplate — Windows', () => {
-  it('has no menu at all when packaged', () => {
-    expect(win(true)).toBeNull();
+describe('buildMenuTemplate — zoom', () => {
+  it.each([
+    ['macOS', mac],
+    ['Windows', win],
+  ])('offers zoom in, zoom out and actual size on %s, packaged or not', (_name, build) => {
+    for (const packaged of [true, false]) {
+      const view = (build(packaged) ?? []).find((m) => m.label === 'View');
+      const r = (view?.submenu ?? []).map((i) => i.role);
+      for (const role of ['zoomIn', 'zoomOut', 'resetZoom']) expect(r).toContain(role);
+    }
   });
 
-  it('has only developer tools in development', () => {
-    expect(roles(win(false))).toEqual(['toggleDevTools']);
+  it('also zooms in on the unshifted = key, without a second visible item', () => {
+    const view = mac(true).find((m) => m.label === 'View');
+    const zoomIns = (view?.submenu ?? []).filter((i) => i.role === 'zoomIn') as
+      { accelerator?: string; visible?: boolean }[];
+    expect(zoomIns.filter((i) => i.visible !== false)).toHaveLength(1);
+    expect(zoomIns.find((i) => i.visible === false)?.accelerator).toBe('CommandOrControl+=');
+  });
+});
+
+describe('buildMenuTemplate — Windows', () => {
+  const ZOOM = ['resetZoom', 'zoomIn', 'zoomIn', 'zoomOut'];
+
+  it('has nothing but the zoom items when packaged: no reload, help or developer tools', () => {
+    expect(win(true)).toHaveLength(1);
+    expect(roles(win(true))).toEqual(ZOOM);
+  });
+
+  it('adds only developer tools in development', () => {
+    expect(roles(win(false)).filter((r) => r)).toEqual([...ZOOM, 'toggleDevTools']);
   });
 });

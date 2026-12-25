@@ -19,6 +19,7 @@ from src.core.redactor import (
     is_same_file,
 )
 from src.core.logger import RedactionLogger, LogEntry
+from src.services.unchecked import UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 
 
@@ -48,6 +49,9 @@ class RedactionRequest:
     # conversions, password-protected PDFs, documents detection could not read.
     # They go into the audit log only.
     unprocessed_files: List[Tuple[Union[str, Path], str]] = field(default_factory=list)
+    # False when the caller cannot say which files were left out; the log
+    # then says that instead of listing none.
+    unprocessed_files_known: bool = True
 
 
 @dataclass
@@ -135,12 +139,16 @@ class RedactionService:
     def __init__(self):
         self._redactor = PDFRedactor()
 
-    def execute(self, request: RedactionRequest, should_cancel=None) -> RedactionResults:
+    def execute(self, request: RedactionRequest, should_cancel=None,
+                on_progress=None, on_output=None) -> RedactionResults:
         """
         Execute a full redaction run.
 
         Args:
             request: RedactionRequest with all inputs
+            should_cancel: called between documents; True stops the run
+            on_progress: called with (phase, document number from 1)
+            on_output: called with the path of each file this run writes
 
         Returns:
             RedactionResults with per-document outcomes and audit log
@@ -184,7 +192,7 @@ class RedactionService:
         # rather than accumulating copies.
         claimed_names: Set[str] = set()
 
-        for doc in request.documents:
+        for number, doc in enumerate(request.documents, start=1):
             # Cooperative cancel: the API layer flips a flag when the user
             # clicks Cancel; we stop cleanly between documents.
             if should_cancel is not None and should_cancel():
@@ -201,6 +209,9 @@ class RedactionService:
                 output_filename_override=filename_override,
                 claimed_names=claimed_names,
                 source_documents=request.documents,
+                on_phase=(lambda phase, n=number: on_progress(phase, n))
+                if on_progress else None,
+                on_output=on_output,
             )
             results.document_results.append(doc_result)
 
@@ -210,6 +221,9 @@ class RedactionService:
             logger.add_flagged_file(
                 Path(file).name, f"NOT CHECKED: {' '.join(reason.split())}"
             )
+        if not request.unprocessed_files_known:
+            logger.add_flagged_file(
+                UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON)
 
         results.output_folder_holds_originals = folder_holds(
             redacted_folder, request.folder_path
@@ -288,8 +302,12 @@ class RedactionService:
         output_filename_override: Optional[str] = None,
         claimed_names: Optional[Set[str]] = None,
         source_documents: Sequence[Path] = (),
+        on_phase=None,
+        on_output=None,
     ) -> DocumentResult:
         """Process a single document: filter selections, redact, verify."""
+        on_phase = on_phase or (lambda phase: None)
+        on_output = on_output or (lambda path: None)
         doc_data = detected_pii.get(doc, {})
         matches = doc_data.get('matches', [])
         ocr_pages = doc_data.get('text_data', {}).get('ocr_pages', [])
@@ -357,13 +375,14 @@ class RedactionService:
             # either on disk or earlier in this run (see claimed_names).
             claimed = claimed_names if claimed_names is not None else set()
             counter = 2
-            while (output_filename in claimed
+            # Lowercased: "Report" and "REPORT" are one file on Windows and macOS.
+            while (output_filename.lower() in claimed
                    or (redacted_folder / output_filename).exists()
                    or self._would_replace_a_source(
                        redacted_folder / output_filename, source_documents)):
                 output_filename = f"{safe_stem}_{counter}_redacted.pdf"
                 counter += 1
-            claimed.add(output_filename)
+            claimed.add(output_filename.lower())
 
         output_path = redacted_folder / output_filename
 
@@ -407,6 +426,8 @@ class RedactionService:
         # Perform redaction, under a name that does not claim to be redacted.
         # The trusted name is given only after every check has passed, so a
         # crash part-way can never leave an unchecked file that looks safe.
+        on_phase("redacting")
+        on_output(working_path)
         success, message = self._redactor.redact_pdf(
             doc, working_path, redaction_items,
             redact_header_footer=redact_header_footer,
@@ -418,6 +439,7 @@ class RedactionService:
             return result
 
         redacted_texts = [m.text for m in selected_matches]
+        on_phase("checking")
         failures = self._verify(working_path, redacted_texts)
         if failures:
             for failure_msg in failures:
@@ -436,6 +458,7 @@ class RedactionService:
             try:
                 os.replace(working_path, quarantine_path)
                 result.quarantine_path = quarantine_path
+                on_output(quarantine_path)
             except OSError as e:
                 # Last resort: if it cannot be set aside it goes.
                 result.error_message = (
@@ -458,6 +481,7 @@ class RedactionService:
             self._note_stale_output(output_path, doc, logger, result)
             return result
 
+        on_output(output_path)
         result.output_path = output_path
         result.success = True
         return result

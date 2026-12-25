@@ -136,7 +136,7 @@ def test_detect_allows_word_converted_document(tmp_path, monkeypatch):
 
     class _Results:
         pdf_files, converted_files = [], [converted]
-        failed_conversions, password_protected = [], []
+        failed_conversions, password_protected, skipped_files = [], [], []
         total_files = processable_count = 1
         flagged_count = 0
 
@@ -158,3 +158,63 @@ def test_discard_clears_processable(tmp_path):
 def test_preview_nul_byte_path_is_403_not_500():
     r = client.post("/api/preview", json={"pdf_path": "/tmp/a\x00b.pdf", "page_num": 0})
     assert r.status_code == 403
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Which folders were really opened, without opening any."""
+    seen = []
+    monkeypatch.setattr(main.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(main.subprocess, "Popen", lambda args: seen.append(args[1]))
+    monkeypatch.setattr(main, "_openable", set())
+    return seen
+
+
+def _open(folder):
+    return client.post("/api/folder/open", json={"folder_path": str(folder)}).status_code
+
+
+def test_folder_open_refuses_a_folder_the_app_has_not_used(tmp_path, opened):
+    r = client.post("/api/folder/open", json={"folder_path": str(tmp_path)})
+    assert r.status_code == 403
+    assert str(tmp_path) not in r.json()["detail"]
+    assert opened == []
+
+
+@pytest.mark.parametrize("mode", ["folder", "file"])
+def test_folder_open_allows_the_folder_being_worked_on(tmp_path, opened, mode):
+    pdf = tmp_path / "report.pdf"
+    _make_pdf(pdf)
+    (tmp_path / "other").mkdir()
+    if mode == "folder":
+        client.post("/api/folder/process", json={"folder_path": str(tmp_path)})
+    else:
+        client.post("/api/file/process", json={"file_path": str(pdf)})
+    assert _open(tmp_path) == 200
+    assert _open(tmp_path / "other" / "..") == 200   # the same folder
+    assert _open(tmp_path / "other") == 403
+    assert _open(tmp_path.parent) == 403
+    assert len(opened) == 2
+
+
+@pytest.mark.parametrize("route", ["/api/redact", "/api/deidentify"])
+def test_folder_open_allows_a_chosen_output_folder(tmp_path, opened, route):
+    source, out = tmp_path / "in", tmp_path / "out"
+    source.mkdir()
+    pdf = source / "report.pdf"
+    _make_pdf(pdf)
+    client.post("/api/folder/process", json={"folder_path": str(source)})
+    client.post("/api/pii/detect", json={"pdf_paths": [str(pdf)], **_NAMES})
+    r = client.post(route, json={
+        "folder_path": str(source), "student_name": "Joe Bloggs", "documents": [str(pdf)],
+        "selected_keys": [f"{pdf}_0"], "custom_output_path": str(out)})
+    assert r.status_code == 200, r.text
+    assert _open(out) == 200 and _open(source) == 200
+
+
+def test_folder_paths_compare_as_windows_does(monkeypatch):
+    """Windows ignores case and accepts either slash."""
+    import ntpath
+    from backend import run_state
+    monkeypatch.setattr(run_state.os.path, "normcase", ntpath.normcase)
+    assert run_state.path_key("/A/Folder") == run_state.path_key("/a/folder")

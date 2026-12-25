@@ -13,6 +13,7 @@ class _AnyPath(set):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "strict_detect: use the real detect allow-list")
+    config.addinivalue_line("markers", "strict_cleanup: use the real list of files the last run wrote")
 
 
 @pytest.fixture(autouse=True)

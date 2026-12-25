@@ -68,11 +68,19 @@ export interface DependencyStatus {
   ner_message?: string;
 }
 
+/** An entry in the chosen folder that was not looked at. */
+export interface SkippedFile {
+  name: string;
+  reason: 'unsupported_type' | 'subfolder' | 'hidden_or_lock';
+}
+
 export interface ConversionResults {
   pdf_files: string[];
   converted_files: string[];
   failed_conversions: { path: string; reason: string }[];
   password_protected: string[];
+  /** Entries nobody looked at. Not in any of the counts below. */
+  skipped_files?: SkippedFile[];
   total_files: number;
   processable_count: number;
   flagged_count: number;
@@ -97,6 +105,10 @@ export interface DocumentPII {
   filename: string;
   matches: PIIMatch[];
   ocr_pages: number[];
+  /** Pages (from 1) holding something nobody could read. */
+  unread_pages?: number[];
+  /** When true, an empty `matches` does NOT mean the document is clean. */
+  not_fully_checked?: boolean;
 }
 
 /** A document detection could not read. It is NOT in `documents`. */
@@ -123,6 +135,21 @@ export interface DocumentResult {
   ocr_warnings: string[];
   error_message: string | null;
   quarantine_path: string | null;
+  /** Can be true while `success` is true: a verified file was written, but
+   *  `unread_pages` were never read. Not a clean result. */
+  not_fully_checked?: boolean;
+  unread_pages?: number[];
+}
+
+/** How far the current run has got. `page` is null when it is not known. */
+export interface RunProgress {
+  running: boolean;
+  phase: 'idle' | 'starting' | 'redacting' | 'deidentifying' | 'checking';
+  /** From 1; 0 before the first document. */
+  document_index: number;
+  document_count: number;
+  page: number | null;
+  page_count: number | null;
 }
 
 export interface PreviewResponse {
@@ -157,6 +184,9 @@ export interface DeidentifyDocumentResult {
   leftover_name_warnings: string[];
   error_message: string | null;
   quarantine_path: string | null;
+  /** As on DocumentResult: can be true while `success` is true. */
+  not_fully_checked?: boolean;
+  unread_pages?: number[];
 }
 
 export interface PersonInfo {
@@ -198,6 +228,8 @@ export interface DeidentifyResults {
   output_folder: string;
   /** Written next to the ORIGINALS — never inside output_folder. */
   key_file_path: string | null;
+  /** The key file's name alone. Different for every run. */
+  key_file_name?: string | null;
   /** The user pointed output at the folder holding the originals, so that
    *  folder is NOT safe to share wholesale. */
   output_folder_holds_originals: boolean;

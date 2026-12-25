@@ -12,7 +12,7 @@ from pii_detector import PIIMatch
 from src.services.deidentification_service import (
     DeidentificationService,
     DeidentifyRequest,
-    KEY_FILE_NAME,
+    KEY_FILE_PREFIX,
     LOG_FILE_NAME,
 )
 
@@ -177,13 +177,14 @@ class TestKeyFile:
                 _request(tmp, doc, [_match("Billy Bob")], text)
             )
 
-            assert results.key_file_path == Path(tmp) / KEY_FILE_NAME
+            assert results.key_file_path.parent == Path(tmp)
+            assert results.key_file_name == results.key_file_path.name
             assert results.key_file_path.exists()
             # Nothing in the output folder may re-identify anyone.
-            assert not (results.output_folder / KEY_FILE_NAME).exists()
+            assert not list(results.output_folder.glob(f"{KEY_FILE_PREFIX}*"))
 
     def test_key_file_name_carries_the_warning(self):
-        assert "DO-NOT-UPLOAD" in KEY_FILE_NAME
+        assert KEY_FILE_PREFIX.startswith("DO-NOT-UPLOAD")
 
     def test_key_file_maps_labels_to_real_names(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -976,3 +977,102 @@ class TestOutputFolderContainsOriginals:
     def test_child_output_folder_is_safe(self, tmp_path):
         results = self._run(tmp_path)
         assert results.output_folder_holds_originals is False
+
+
+class TestSharedFilenameRules:
+    """Both pathways strip names from file names with the same function."""
+
+    @pytest.mark.parametrize("name, student, kwargs, expected", [
+        ("Sarah meeting notes.pdf", "Billy Bob", {"parent_names": ["Sarah Williams"]}, "meeting notes"),
+        ("Li report.pdf", "Mei Li", {}, "report"),
+        ("to do list.pdf", "Jenny Do", {}, "to do list"),
+    ])
+    def test_output_name(self, tmp_path, name, student, kwargs, expected):
+        doc = tmp_path / name
+        text = f"{student} is in Year 3."
+        _make_pdf(doc, [text])
+        results = DeidentificationService().execute(
+            _request(tmp_path, doc, [_match(student)], text, student_name=student, **kwargs))
+        assert results.document_results[0].output_path.name == f"{expected}_deidentified.txt"
+        assert f"{expected}_deidentified.txt" in results.log_content
+
+
+class TestUnreadPages:
+
+    def _run(self, tmp_path, page_text="Billy Bob is in Year 3.", **text_data):
+        doc = tmp_path / "Billy Bob plan.pdf"
+        _make_pdf(doc, [page_text])
+        request = _request(tmp_path, doc, [_match("Billy Bob")], page_text)
+        request.detected_pii[doc]["text_data"].update(text_data)
+        return DeidentificationService().execute(request)
+
+    def test_an_unread_page_is_flagged_everywhere(self, tmp_path):
+        results = self._run(tmp_path, unread_pages=[2, 5])
+        r = results.document_results[0]
+        assert r.success and r.not_fully_checked and not r.fully_successful
+        assert r.unread_pages == [2, 5]
+        assert results.successfully_deidentified == 0
+        assert any("pages 2, 5 could not be read" in w for w in r.ocr_warnings)
+        assert "- plan.pdf: NOT FULLY CHECKED: pages 2, 5 could not be read" in results.log_content
+        assert "Billy" not in results.log_content
+        assert str(tmp_path) not in results.log_content
+
+    def test_an_unread_picture_has_its_own_wording(self, tmp_path):
+        results = self._run(tmp_path, unread_pages=[1, 3], unread_image_pages=[3])
+        warnings = results.document_results[0].ocr_warnings
+        assert any(w.startswith("Not fully checked: page 1 could not be read") for w in warnings)
+        assert any(w.startswith("Not fully checked: a picture on page 3") for w in warnings)
+
+    def test_near_misses_are_looked_for_on_an_unread_page(self, tmp_path):
+        text = "Billy Bob is here. Bi1ly was away."
+        assert not self._run(tmp_path, text).document_results[0].leftover_name_warnings
+        r = self._run(tmp_path, text, unread_pages=[1]).document_results[0]
+        assert "Billy Bob" in r.leftover_name_warnings
+
+    @pytest.mark.parametrize("picture_only", [False, True])
+    def test_an_unread_scan_is_not_counted_as_a_left_out_picture(self, tmp_path, picture_only):
+        from security_fixtures import text_png
+        doc = tmp_path / "scan.pdf"
+        pdf = fitz.open()
+        page = pdf.new_page()
+        page.insert_image(page.rect, stream=text_png("x", 400, 200, (10, 10)))
+        pdf.save(str(doc))
+        pdf.close()
+        request = _request(tmp_path, doc, [], "")
+        request.detected_pii[doc]["text_data"].update(
+            unread_pages=[1], unread_image_pages=[1] if picture_only else [])
+        r = DeidentificationService().execute(request).document_results[0]
+        assert bool(r.image_warnings) is picture_only
+
+    def test_a_fully_read_document_is_unchanged(self, tmp_path):
+        results = self._run(tmp_path)
+        r = results.document_results[0]
+        assert r.fully_successful and not r.not_fully_checked and r.unread_pages == []
+        assert results.successfully_deidentified == 1
+        assert "NOT FULLY CHECKED" not in results.log_content
+
+
+class TestKeyFilePerRun:
+
+    def test_two_runs_in_one_second_keep_both(self, tmp_path, monkeypatch):
+        import src.services.deidentification_service as ds
+        from datetime import datetime
+
+        class Fixed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 25, 10, 11, 12)
+
+        monkeypatch.setattr(ds, "datetime", Fixed)
+        doc = tmp_path / "report.pdf"
+        text = "Billy Bob is here."
+        _make_pdf(doc, [text])
+        names = [DeidentificationService().execute(
+            _request(tmp_path, doc, [_match("Billy Bob")], text)).key_file_name for _ in range(3)]
+        assert names == [
+            "DO-NOT-UPLOAD-name-key 2026-12-25 101112.txt",
+            "DO-NOT-UPLOAD-name-key 2026-12-25 101112 (2).txt",
+            "DO-NOT-UPLOAD-name-key 2026-12-25 101112 (3).txt",
+        ]
+        assert all((tmp_path / n).exists() for n in names)
+        assert not list((tmp_path / "deidentified").glob("DO-NOT-UPLOAD*"))
