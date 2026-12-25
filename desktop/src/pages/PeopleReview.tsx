@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
-import { ArrowLeft, ArrowRight, HelpCircle, UserRound, Check } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { useStore } from '../store';
 import { api } from '../api';
 import { friendlyError } from '../lib/errorMessage';
 import type { PersonInfo } from '../types';
 import { effectiveRoleMap } from '../lib/peopleRoles';
+import { MAX_ROLE_LENGTH, roleRefusal } from '../lib/reviewPeople';
+import { Alert, Badge, Button, Card, Field, LiveRegion, PageHeader, Progress, TextInput } from '../components/ui';
+import { SelectInput } from '../components/review/SelectInput';
 
 const IGNORE = '__ignore__';
 const CUSTOM = '__custom__';
@@ -35,6 +37,10 @@ export default function PeopleReview() {
   const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [customOpen, setCustomOpen] = useState<Record<string, boolean>>({});
+  // The typed roles the current `labels` were worked out from. A refusal is
+  // only shown when they still match what is typed, never against old labels.
+  const [labelsFor, setLabelsFor] = useState<Record<string, string>>({});
+  const [checking, setChecking] = useState(false);
   const skipKey = useRef('');
 
   const requestBody = useCallback(() => {
@@ -110,7 +116,11 @@ export default function PeopleReview() {
     if (!people || people.length === 0) return;
     let cancelled = false;
     fetchLabels(requestBody())
-      .then((res) => { if (!cancelled) setLabels(res.labels); })
+      .then((res) => {
+        if (cancelled) return;
+        setLabels(res.labels);
+        setLabelsFor(personCustomLabels);
+      })
       .catch(() => { /* preview only — the run itself is authoritative */ });
     return () => { cancelled = true; };
   }, [personRoles, personCustomLabels, ignoredPeople, people, requestBody, fetchLabels]);
@@ -123,13 +133,14 @@ export default function PeopleReview() {
     [people, personRoles, ignoredPeople],
   );
 
-  // Unknowns first — the ones actually needing attention lead.
-  const ordered = useMemo(() => {
-    const rank = (p: PersonInfo) =>
-      personRoles[p.full_name] || ignoredPeople.includes(p.full_name) ? 2
-        : p.confidence === 'unknown' ? 0 : 1;
-    return [...(people ?? [])].sort((a, b) => rank(a) - rank(b));
-  }, [people, personRoles, ignoredPeople]);
+  // Unknowns first: the ones needing attention lead. The order is fixed once
+  // the list loads. Re-sorting on each answer moved the row being answered, and
+  // moving a focused control in the page drops keyboard focus.
+  const ordered = useMemo(
+    () => [...(people ?? [])].sort((a, b) =>
+      Number(b.confidence === 'unknown') - Number(a.confidence === 'unknown')),
+    [people],
+  );
 
   // Nobody to classify: skip straight on, guarded so Back doesn't bounce
   // the user forward again (same pattern as ConversionStatus, rule 38).
@@ -147,29 +158,27 @@ export default function PeopleReview() {
 
   if (loading) {
     return (
-      <div className="py-16 text-center text-sm text-slate-400">
-        Working out who&apos;s who…
+      <div>
+        <PageHeader title="Who’s who?" />
+        <Progress label="Working out who is who in your documents" />
       </div>
     );
   }
 
   if (loadFailed !== null) {
     return (
-      <div className="py-16 text-center space-y-4">
-        <p className="text-sm text-slate-600">{loadFailed}</p>
-        <div className="flex justify-center gap-2">
-          <button
-            onClick={() => navigateTo('document_review')}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100 border border-slate-200 transition-colors btn-press"
-          >
-            <ArrowLeft size={16} /> Back
-          </button>
-          <button
-            onClick={() => { setLoading(true); setLoadFailed(null); setAttempt((a) => a + 1); }}
-            className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium bg-primary-600 text-white hover:bg-primary-700 transition-all btn-press"
-          >
+      <div className="space-y-4">
+        <PageHeader title="Who’s who?" />
+        <Alert tone="danger" title="The list of people could not be loaded">
+          <p>{loadFailed}</p>
+        </Alert>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => navigateTo('document_review')}>
+            <ArrowLeft size={16} aria-hidden="true" /> Back
+          </Button>
+          <Button onClick={() => { setLoading(true); setLoadFailed(null); setAttempt((a) => a + 1); }}>
             Try again
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -177,23 +186,18 @@ export default function PeopleReview() {
 
   if (people !== null && people.length === 0) {
     return (
-      <div className="py-16 text-center space-y-4">
-        <p className="text-sm text-slate-500">
-          No people to classify in these documents.
-        </p>
-        <div className="flex justify-center gap-2">
-          <button
-            onClick={() => navigateTo('document_review')}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100 border border-slate-200 transition-colors btn-press"
-          >
-            <ArrowLeft size={16} /> Back
-          </button>
-          <button
-            onClick={() => navigateTo('final_confirmation')}
-            className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium bg-primary-600 text-white hover:bg-primary-700 transition-all btn-press"
-          >
-            Continue <ArrowRight size={16} />
-          </button>
+      <div>
+        <PageHeader
+          title="Who’s who?"
+          lead="Apart from the student, there are no people to describe."
+        />
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => navigateTo('document_review')}>
+            <ArrowLeft size={16} aria-hidden="true" /> Back
+          </Button>
+          <Button onClick={() => navigateTo('final_confirmation')}>
+            Continue to summary <ArrowRight size={16} aria-hidden="true" />
+          </Button>
         </div>
       </div>
     );
@@ -207,148 +211,175 @@ export default function PeopleReview() {
 
   const reason = (p: PersonInfo) => {
     if (p.source === 'entered') return 'You entered this name yourself.';
-    if (p.confidence === 'unknown') return "Not enough context to tell — please choose.";
+    if (p.confidence === 'unknown') return 'There was not enough around this name to tell. Please choose.';
     const what = roleOptions.find((r) => r.key === p.suggested_role)?.label
       ?? p.suggested_role;
-    return `Looks like ${what.toLowerCase()} — "${p.evidence}" appears nearby.`;
+    return `Looks like: ${what.toLowerCase()}, because “${p.evidence}” appears nearby.`;
   };
 
+  const refusal = (p: PersonInfo): string | null => {
+    const typed = personCustomLabels[p.full_name];
+    if (!typed || labelsFor[p.full_name] !== typed || ignoredPeople.includes(p.full_name)) return null;
+    return roleRefusal(typed, labels[p.full_name]);
+  };
+
+  const commitCustomRole = (p: PersonInfo, typed: string) =>
+    setPersonRole(p.full_name, personRoles[p.full_name] || 'other', typed.trim());
+
+  const inputId = (p: PersonInfo) => `custom-role-${(people ?? []).indexOf(p)}`;
+
+  const handleContinue = async () => {
+    // Leaving the box and pressing Continue happen together, so a role typed a
+    // moment ago may not have been checked. Ask now: moving on would turn a
+    // refused role into "Other person" without the teacher ever seeing it.
+    const typed = ordered.filter((p) => personCustomLabels[p.full_name] && !ignoredPeople.includes(p.full_name));
+    if (typed.length > 0) {
+      setChecking(true);
+      try {
+        const res = await fetchLabels(requestBody());
+        setLabels(res.labels);
+        setLabelsFor(personCustomLabels);
+        const refused = typed.find((p) => roleRefusal(personCustomLabels[p.full_name], res.labels[p.full_name]));
+        if (refused) {
+          document.getElementById(inputId(refused))?.focus();
+          return;
+        }
+      } catch { /* preview only: the run itself applies the same check */ } finally {
+        setChecking(false);
+      }
+      if (useStore.getState().currentScreen !== 'people_review') return;
+    }
+    // What the lists SHOW is what the run uses, so commit it.
+    acceptSuggestedRoles(effectiveRoleMap(people ?? [], personRoles, ignoredPeople));
+    navigateTo('final_confirmation');
+  };
+
+  const status = needsInput > 0
+    ? `${needsInput} of ${people?.length} still need you to choose.`
+    : 'Everyone has a role.';
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">
-          Who&apos;s who?
-        </h2>
-        <p className="text-sm text-slate-500 mt-1">
-          {needsInput > 0
-            ? `${needsInput} of ${people?.length} need your input.`
-            : 'Check these look right, then continue.'}
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="Who’s who?"
+        lead="Choose a role for each person. The role becomes the label that replaces their name."
+      />
 
-      <div className="flex items-start gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
-        <HelpCircle size={18} className="text-slate-400 shrink-0 mt-0.5" />
-        <p className="text-sm text-slate-500">
-          Telling the AI that someone is a teacher rather than a paediatrician
-          changes how it reads their comments. Where we can&apos;t tell, we leave it
-          as <span className="font-medium">Other person</span> rather than guess.
-          A specific role is more useful but a little more identifying — use a
-          general one if you&apos;re unsure.
-        </p>
-      </div>
+      <div className="space-y-5 [&_input]:scroll-mb-28 [&_select]:scroll-mb-28">
+        <Alert tone="info" role="note" title="About the labels">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>A label never contains any part of a name, not even initials.</li>
+            <li>
+              Knowing that someone is a teacher rather than a paediatrician helps an AI tool
+              read their comments properly.
+            </li>
+            <li>
+              A very specific role can point to one person. If you are unsure, use a general one
+              or leave it as Other person.
+            </li>
+          </ul>
+        </Alert>
 
-      <div className="space-y-2">
-        {ordered.map((p) => {
-          const value = currentValue(p);
-          const answered = Boolean(personRoles[p.full_name])
-            || ignoredPeople.includes(p.full_name);
-          const ignored = ignoredPeople.includes(p.full_name);
+        <ul aria-label="People found" className="space-y-3">
+          {ordered.map((p) => {
+            const value = currentValue(p);
+            const ignored = ignoredPeople.includes(p.full_name);
+            const answered = ignored || Boolean(personRoles[p.full_name]);
+            const refused = refusal(p);
 
-          return (
-            <motion.div
-              key={p.full_name}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              className={`bg-white rounded-xl border p-4 ${
-                answered ? 'border-emerald-200' : 'border-slate-200'
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <UserRound size={18} className="text-slate-300 shrink-0 mt-0.5" />
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-medium text-slate-700">{p.full_name}</span>
-                    <span className="text-[12px] text-slate-400">
+            return (
+              <li key={p.full_name}>
+                <Card className="p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="break-words text-base font-semibold text-ink">{p.full_name}</h2>
+                    <span className="text-sm text-muted">
                       {p.occurrences} mention{p.occurrences === 1 ? '' : 's'}
                     </span>
-                    {answered && <Check size={13} className="text-emerald-500" />}
+                    {answered
+                      ? <Badge tone="info" icon={<Check size={12} />}>Chosen by you</Badge>
+                      : p.confidence === 'unknown' && <Badge tone="warning">Please choose</Badge>}
                   </div>
-
-                  <p className="text-xs text-slate-400 mt-1">{reason(p)}</p>
-
+                  <p className="mt-1 text-sm text-muted">{reason(p)}</p>
                   {p.snippet && (
-                    <p className="text-[12px] text-slate-400 mt-1.5 italic border-l-2 border-slate-100 pl-2">
+                    <p className="mt-1.5 break-words border-l-2 border-line pl-3 text-sm text-ink">
                       {p.snippet.length > 140 ? `${p.snippet.slice(0, 140)}…` : p.snippet}
                     </p>
                   )}
 
-                  <div className="flex items-center gap-2 mt-3 flex-wrap">
-                    <select
-                      value={value}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (v === IGNORE) {
-                          setPersonIgnored(p.full_name, true);
-                          setCustomOpen({ ...customOpen, [p.full_name]: false });
-                        } else if (v === CUSTOM) {
-                          setCustomOpen({ ...customOpen, [p.full_name]: true });
-                        } else {
-                          setCustomOpen({ ...customOpen, [p.full_name]: false });
-                          setPersonRole(p.full_name, v);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-sm text-slate-600
-                                 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                  <div className="mt-3 flex flex-wrap items-start gap-3">
+                    <Field
+                      label={<>Role <span className="sr-only">of {p.full_name}</span></>}
+                      className="w-60"
                     >
-                      {roleOptions.map((r) => (
-                        <option key={r.key} value={r.key}>{r.label}</option>
-                      ))}
-                      <option value={CUSTOM}>Something else…</option>
-                      <option value={IGNORE}>Not a person — ignore</option>
-                    </select>
+                      <SelectInput
+                        value={value}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === IGNORE) {
+                            setPersonIgnored(p.full_name, true);
+                            setCustomOpen({ ...customOpen, [p.full_name]: false });
+                          } else if (v === CUSTOM) {
+                            setPersonIgnored(p.full_name, false);
+                            setCustomOpen({ ...customOpen, [p.full_name]: true });
+                          } else {
+                            setCustomOpen({ ...customOpen, [p.full_name]: false });
+                            setPersonRole(p.full_name, v);
+                          }
+                        }}
+                      >
+                        {roleOptions.map((r) => (
+                          <option key={r.key} value={r.key}>{r.label}</option>
+                        ))}
+                        <option value={CUSTOM}>Something else…</option>
+                        <option value={IGNORE}>Not a person, ignore</option>
+                      </SelectInput>
+                    </Field>
 
                     {value === CUSTOM && (
-                      <input
-                        type="text"
-                        placeholder="e.g. Speech pathologist"
-                        defaultValue={personCustomLabels[p.full_name] ?? ''}
-                        maxLength={30}
-                        onBlur={(e) =>
-                          setPersonRole(p.full_name, personRoles[p.full_name] || 'other',
-                                        e.target.value.trim())}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 text-sm
-                                   focus:outline-none focus:ring-2 focus:ring-primary-200"
-                      />
+                      <Field
+                        id={inputId(p)}
+                        label={<>Role in your words <span className="sr-only">for {p.full_name}</span></>}
+                        error={refused}
+                        className="min-w-0 flex-1 basis-60"
+                      >
+                        <TextInput
+                          placeholder="For example, Speech pathologist"
+                          defaultValue={personCustomLabels[p.full_name] ?? ''}
+                          maxLength={MAX_ROLE_LENGTH}
+                          onKeyDown={(e) => { if (e.key === 'Enter') commitCustomRole(p, e.currentTarget.value); }}
+                          onBlur={(e) => commitCustomRole(p, e.target.value)}
+                        />
+                      </Field>
                     )}
-
-                    <span className="text-xs text-slate-400">→</span>
-                    <code className={`text-xs px-2 py-1 rounded ${
-                      ignored ? 'bg-slate-100 text-slate-400' : 'bg-primary-50 text-primary-600'
-                    }`}>
-                      {ignored ? 'not treated as a name' : labels[p.full_name] ?? p.label}
-                    </code>
                   </div>
-                </div>
-              </div>
-            </motion.div>
-          );
-        })}
+
+                  <p className="mt-3 text-sm text-ink">
+                    {ignored ? 'Not treated as a person’s name.' : (
+                      <>
+                        Will appear as{' '}
+                        <span className="rounded-control border border-line bg-paper px-1.5 py-0.5 font-mono">
+                          {labels[p.full_name] ?? p.label}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </Card>
+              </li>
+            );
+          })}
+        </ul>
       </div>
 
-      <div className="flex justify-between items-center pt-2">
-        <button
-          onClick={() => navigateTo('document_review')}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors btn-press"
-        >
-          <ArrowLeft size={16} /> Back
-        </button>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              // What the dropdowns SHOW is what the run uses — commit it.
-              acceptSuggestedRoles(
-                effectiveRoleMap(people ?? [], personRoles, ignoredPeople)
-              );
-              navigateTo('final_confirmation');
-            }}
-            className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium
-                       bg-primary-600 text-white hover:bg-primary-700 shadow-sm hover:shadow
-                       transition-all btn-press"
-          >
-            Continue <ArrowRight size={16} />
-          </button>
+      <LiveRegion message={status} />
+      <div className="sticky bottom-0 z-10 -mx-4 mt-5 flex flex-wrap items-center justify-between gap-3 rounded-t-card border border-line bg-surface px-4 py-3">
+        <p aria-hidden="true" className="min-w-0 flex-1 basis-48 text-sm font-semibold text-ink">{status}</p>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => navigateTo('document_review')}>
+            <ArrowLeft size={16} aria-hidden="true" /> Back
+          </Button>
+          <Button loading={checking} onClick={handleContinue}>
+            Continue to summary <ArrowRight size={16} aria-hidden="true" />
+          </Button>
         </div>
       </div>
     </div>
