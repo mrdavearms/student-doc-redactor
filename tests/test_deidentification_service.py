@@ -1013,7 +1013,7 @@ class TestUnreadPages:
         assert r.unread_pages == [2, 5]
         assert results.successfully_deidentified == 0
         assert any("pages 2, 5 could not be read" in w for w in r.ocr_warnings)
-        assert "- plan.pdf: NOT FULLY CHECKED: pages 2, 5 could not be read" in results.log_content
+        assert "- File 1 of 1, a PDF: NOT FULLY CHECKED: pages 2, 5 could not be read" in results.log_content
         assert "Billy" not in results.log_content
         assert str(tmp_path) not in results.log_content
 

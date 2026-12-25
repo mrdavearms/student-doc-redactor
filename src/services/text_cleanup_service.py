@@ -8,7 +8,10 @@ gets strings back and decides whether they are ever saved.
 
 from typing import List, Tuple
 
-from src.core.text_deidentifier import deidentify_text, verify_deidentified
+from src.core.pseudonym_map import is_person_category
+from src.core.text_deidentifier import (
+    deidentify_text, replace_in_original, verify_deidentified)
+from src.services.label_check import labels_naming_someone
 
 BLOCK_CHAR = '█'
 BLOCK_WIDTH = 6
@@ -41,6 +44,13 @@ class BlackoutMap:
         return BLOCK
 
 
+def _still_visible(cleaned: str, original: str, selected_texts: List[str], labels) -> List[str]:
+    """Checked in the result, and in the text as pasted with the same items gone."""
+    found = verify_deidentified(cleaned, selected_texts, labels=labels)
+    return found + [item for item in verify_deidentified(original, selected_texts, labels=labels)
+                    if item not in found]
+
+
 def blackout(text: str, selected_matches: List) -> Tuple[str, int, List[str]]:
     """
     Replace every selected PII string with a fixed-width block run.
@@ -53,7 +63,9 @@ def blackout(text: str, selected_matches: List) -> Tuple[str, int, List[str]]:
     selected_texts = [
         (getattr(m, 'text', '') or '').strip() for m in selected_matches
     ]
-    leftovers = verify_deidentified(cleaned, selected_texts, labels=[BLOCK])
+    leftovers = _still_visible(
+        cleaned, replace_in_original(text, selected_matches, BlackoutMap()),
+        selected_texts, [BLOCK])
     return cleaned, count, leftovers
 
 
@@ -85,5 +97,9 @@ def deidentify_paste(text: str, selected_matches: List, pmap) -> Tuple[str, int,
     # in the output, which verify would then misread as a leftover.
     labels = pmap.all_labels()
     selected_texts = [(getattr(m, 'text', '') or '').strip() for m in replaced]
-    leftovers = verify_deidentified(cleaned, selected_texts, labels=labels)
+    leftovers = _still_visible(
+        cleaned, replace_in_original(text, selected_matches, pmap), selected_texts, labels)
+    names = [t for t, m in zip(selected_texts, replaced)
+             if is_person_category(getattr(m, 'category', ''))]
+    leftovers += labels_naming_someone(pmap, names)
     return cleaned, count, leftovers

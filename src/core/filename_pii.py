@@ -24,7 +24,10 @@ from typing import Iterable, List, Optional
 
 from case_rules import EXACT_MAX_LEN
 from common_words import COMMON_WORDS
+from document_text import is_unseen, without_unseen
 from pii_detector import MIN_NAME_LENGTH, _normalise_text, generate_name_variations
+from pii_orchestrator import _NAME_TITLES
+from role_labels import is_job_title
 
 _APOSTROPHES = "['\u2018\u2019]"
 
@@ -35,6 +38,8 @@ def strip_names_from_filename(
     parent_names: Iterable[str] = (),
     family_names: Iterable[str] = (),
     organisation_names: Iterable[str] = (),
+    other_names: Iterable[str] = (),
+    exact: Iterable[str] = (),
 ) -> str:
     """
     Remove every name the user entered from a filename stem.
@@ -43,12 +48,94 @@ def strip_names_from_filename(
         stem: Filename without its extension.
         student_name, parent_names, family_names, organisation_names: as
             entered on the Setup screen. Blank entries are ignored.
+        other_names: people found in the documents.
+        exact: other text to remove, whole and never word by word.
 
     Returns:
         The cleaned stem, or "document" when too little is left.
     """
-    return strip_pii_from_filename(stem, _names_to_strip(
-        student_name, parent_names, family_names, organisation_names))
+    names = _names_to_strip(
+        student_name, [*parent_names, *family_names, *other_names], (), organisation_names)
+    names += [text for e in exact for text in _spellings(e)]
+    return strip_pii_from_filename(stem, names)
+
+
+# Two-letter words of file names. Any other two letters that spell a person's
+# name are taken for it in any case ("li report"); for these, see rule 7.
+_SHORT_WORDS = frozenset(
+    "ad ah am an as at be by de do dr eg go ha he hi id ie if in is it la le ma me mr ms my "
+    "no of oh ok on or pa pe re so st to tv up us vs we".split())
+
+
+def holds_name(stem: str, people: Iterable[str] = (), entries: Iterable[str] = ()) -> bool:
+    """
+    Whether a stem may still name somebody, after stripping. The caller then
+    does not use it at all, so in doubt this says yes. It is stricter than the
+    stripping: any one word of a name counts, in any case, also run together
+    with other words ("billyreport").
+
+    An everyday word that merely contains a name ("annual", for Ann) does not
+    count, or hardly any file could keep its name. Nor does a title or a role.
+
+    Args:
+        people: names entered or found.
+        entries: text added by hand. Any word of it counts, two-letter ones and
+            titles too.
+    """
+    looked_for = {w for name in people for w in _every_word(name)
+                  if w.lower() not in _SHORT_WORDS and w.lower().strip('.') not in _NAME_TITLES
+                  and not is_job_title(w)}
+    looked_for |= {w for entry in entries for w in _every_word(entry)}
+    looked_for = {re.sub(r"[\W_]+", "", _fold(w).lower()) for w in looked_for}
+    return any(_word_holds(word, name) for word in _stem_words(stem)
+               for name in looked_for if len(name) >= MIN_NAME_LENGTH)
+
+
+def _stem_words(stem: str) -> set:
+    """Its words in lowercase, as written and split where a capital starts one."""
+    text = unicodedata.normalize('NFC', stem).replace('_', ' ')
+    words = set()
+    for reading in (_without_hidden(text)[0],
+                    "".join(' ' if is_unseen(c) else c for c in text)):
+        reading = _fold(reading)
+        for written in (reading, reading.replace("'", ""), reading.replace("-", "")):
+            words |= {w.lower() for w in re.findall(r"[^\W\d_]+", written)}
+            words |= {w.lower() for w in re.findall(
+                r"[^\W\d_a-z]?[a-z]+|[^\W\d_a-z]+(?![a-z])", written)}
+    return words
+
+
+def _word_holds(word: str, name: str) -> bool:
+    if word in (name, name + "s"):
+        return word == name or not _is_ordinary(word)
+    if len(name) <= EXACT_MAX_LEN or name not in word or _is_ordinary(word):
+        return False
+    if not _is_ordinary(name):
+        return True
+    # An everyday word as a name counts beside another one ("willreport").
+    return (word.startswith(name) and _is_ordinary(word[len(name):])
+            or word.endswith(name) and _is_ordinary(word[:-len(name)]))
+
+
+def _every_word(entry: str) -> List[str]:
+    """Each word of some text, whole ("D'Arcy", "Al-Amin") and in its parts."""
+    words: List[str] = []
+    for spelt in _spellings(entry):
+        for word in spelt.split():
+            words += [word.strip(".,;:!?()[]{}<>'\""), *re.split(r"[\W_]+", word)]
+    return [w for w in dict.fromkeys(words) if len(w) >= MIN_NAME_LENGTH]
+
+
+def _spellings(name: Optional[str]) -> List[str]:
+    """
+    An entered name as detection reads it. A character that takes no room may
+    have been pasted in with it, inside a word or where a space should be.
+    """
+    name = name or ''
+    readings = [without_unseen(name),
+                "".join(c for c in name if not is_unseen(c)),
+                "".join(' ' if is_unseen(c) else c for c in name)]
+    return [r for r in dict.fromkeys(_normalise_text(r).strip() for r in readings) if r]
 
 
 def _names_to_strip(student_name, parent_names, family_names, organisation_names) -> List[str]:
@@ -57,20 +144,15 @@ def _names_to_strip(student_name, parent_names, family_names, organisation_names
     # Nicknames are redacted in the document for the student only.
     people = [(student_name, True)]
     people += [(name, False) for name in [*parent_names, *family_names]]
-    for person, is_student in people:
-        person = _normalise_text(person or '').strip()   # as detection does
-        if not person:
-            continue
+    for person, is_student in [(s, flag) for name, flag in people for s in _spellings(name)]:
         variations, nicknames = generate_name_variations(
             person, include_nicknames=is_student)
         names += variations + nicknames
         names += [w for w in (p.strip(',.;()') for p in person.split())
                   if len(w) >= MIN_NAME_LENGTH]
-    for org in organisation_names:
-        org = _normalise_text(org or '').strip()
-        if org:
-            names.append(org)
-            names += [w for w in org.split() if len(w) >= 3]
+    for org in (s for name in organisation_names for s in _spellings(name)):
+        names.append(org)
+        names += [w for w in org.split() if len(w) >= 3]
     return list(dict.fromkeys(names))
 
 
@@ -146,18 +228,55 @@ def _name_end(text: str, hit: re.Match, name: str) -> Optional[int]:
     return next((e for e in ends if _is_word_break(text, e, case_counts)), None)
 
 
-def _cut_name(text: str, name: str) -> str:
-    """`text` with every occurrence of `name` replaced by a gap."""
-    name = _fold(unicodedata.normalize('NFC', name))
-    folded, pattern = _fold(text), _name_pattern(name)
-    kept, done, pos = [], 0, 0
+def _without_hidden(text: str):
+    """
+    `text` with the characters that take no room left out, and where each
+    remaining character starts and ends in `text`. A letter and an accent that
+    one of them kept apart become one character again.
+    """
+    chars, places = [], []
+    for i, char in enumerate(text):
+        if is_unseen(char):
+            continue
+        if chars and unicodedata.combining(char):
+            joined = unicodedata.normalize('NFC', chars[-1] + char)
+            if len(joined) == 1:
+                chars[-1], places[-1] = joined, (places[-1][0], i + 1)
+                continue
+        chars.append(char)
+        places.append((i, i + 1))
+    return "".join(chars), places
+
+
+def _find_name(text: str, name: str):
+    """(start, end) of every place `name` stands as a word of its own."""
+    folded, pattern, pos = _fold(text), _name_pattern(name), 0
     while hit := pattern.search(folded, pos):
         end = _name_end(folded, hit, name)
         if end is None or hit.end() == hit.start():
             pos = hit.start() + 1
             continue
-        kept += [text[done:hit.start()], _GAP]
-        done = pos = end
+        yield hit.start(), end
+        pos = end
+
+
+def _cut_name(text: str, name: str) -> str:
+    """
+    `text` with every occurrence of `name` replaced by a gap. A character that
+    takes no room is read both ways: as nothing ("Qui|ll") and as the space
+    between two words ("quill|report").
+    """
+    name = _fold(unicodedata.normalize('NFC', name))
+    joined, places = _without_hidden(text)
+    spans = [(places[start][0], places[end - 1][1]) for start, end in _find_name(joined, name)]
+    if len(joined) != len(text):
+        spaced = "".join(' ' if is_unseen(c) else c for c in text)
+        spans += _find_name(spaced, name)
+    kept, done = [], 0
+    for start, end in sorted(spans):
+        if end > done:
+            kept += [text[done:max(start, done)], _GAP]
+            done = end
     return "".join(kept) + text[done:]
 
 
@@ -183,10 +302,15 @@ def strip_pii_from_filename(stem: str, name_variations: List[str]) -> str:
     result = unicodedata.normalize('NFC', stem).replace('_', ' ')
 
     # Sort longest-first: strip "Joe Bloggs" before "Joe" to avoid orphaned fragments
-    for variation in sorted(name_variations, key=len, reverse=True):
-        if len(variation) >= MIN_NAME_LENGTH:
+    variations = sorted(
+        {s for v in name_variations for s in _spellings(v) if len(s) >= MIN_NAME_LENGTH},
+        key=lambda v: (-len(v), v))
+    before = None
+    while result != before:   # taking one name out can join the halves of another
+        before = result
+        for variation in variations:
             result = _cut_name(result, variation)
-    result = result.replace(_GAP, '')
+        result = _without_hidden(result.replace(_GAP, ''))[0]
 
     # Remove possessive remnants: "Joe's" → "'s" → ""
     result = re.sub(_APOSTROPHES + r"s\b", '', result)

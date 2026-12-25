@@ -24,11 +24,17 @@ _project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_project_root / "src" / "core"))
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.services.conversion_service import ConversionService
-from src.core.document_converter import clear_conversions
+from src.core.document_converter import (
+    PreparationSuperseded,
+    clear_conversions,
+    preparation,
+)
 from src.services.detection_service import DetectionService
 from src.services.redaction_service import RedactionService, RedactionRequest
 from src.services.deidentification_service import (
@@ -50,6 +56,7 @@ from src.core.text_pdf import render as render_text_pdf
 from backend import API_VERSION
 from backend.run_state import RunInProgress, RunState, path_key
 from backend.schemas import (
+    UNUSABLE_PATH,
     ConversionResultsResponse,
     DependencyStatusResponse,
     DiscardResponse,
@@ -74,6 +81,7 @@ from backend.schemas import (
     OcrWarning,
     OpenFolderRequest,
     PIIMatchResponse,
+    PreparedDocument,
     PreviewRequest,
     PreviewResponse,
     ReadOutputRequest,
@@ -141,6 +149,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def refuse_bad_request(request: Request, exc: RequestValidationError):
+    """A path no file can have is a 400 in plain words. The rest is as usual."""
+    if any(e["type"] == UNUSABLE_PATH for e in exc.errors()):
+        return JSONResponse(status_code=400, content={
+            "detail": "That file or folder name can't be used. Choose it again."})
+    return await request_validation_exception_handler(request, exc)
+
 
 # ── In-memory cache for detection results ─────────────────────────────────
 # The detection step produces PIIMatch objects with bboxes etc. that the
@@ -400,7 +418,39 @@ def check_dependencies():
 
 # ── Folder Processing ────────────────────────────────────────────────────
 
+def _prepare(folder: Path, convert) -> ConversionResultsResponse:
+    """
+    Convert and check, then make the results the ones detection may read. Only
+    the newest preparation gets that far, and only if the user has not started
+    over since: an older one's copies are already gone.
+    """
+    def publish():
+        # A scan of the files this replaces must not end up in the cache.
+        _begin_detection()
+        _register_processable(results)
+        _remember_unprocessed(folder, results)
+        _allow_open(folder)
+
+    try:
+        with _not_during_a_run(), preparation() as prep:
+            results = convert(ConversionService())
+            prep.finish(publish)
+    except PreparationSuperseded:
+        raise HTTPException(
+            status_code=409,
+            detail="A newer preparation has started, or this one was discarded. "
+                   "These results are out of date.",
+        ) from None
+    return _conversion_response(results)
+
+
 def _conversion_response(results) -> ConversionResultsResponse:
+    stats = getattr(results, "source_stats", {})
+    documents = []
+    for p in [*results.pdf_files, *results.converted_files]:
+        size, changed = stats.get(p) or (None, None)
+        documents.append(PreparedDocument(
+            path=str(p), source_size=size, source_mtime_ns=changed))
     return ConversionResultsResponse(
         pdf_files=[str(p) for p in results.pdf_files],
         converted_files=[str(p) for p in results.converted_files],
@@ -409,6 +459,7 @@ def _conversion_response(results) -> ConversionResultsResponse:
         ],
         password_protected=[str(p) for p in results.password_protected],
         skipped_files=[SkippedFile(**f) for f in results.skipped_files],
+        documents=documents,
         total_files=results.total_files,
         processable_count=results.processable_count,
         flagged_count=results.flagged_count,
@@ -424,18 +475,11 @@ def process_folder(req: ProcessFolderRequest):
         raise HTTPException(status_code=400, detail=f"Folder not found: {req.folder_path}")
 
     try:
-        with _not_during_a_run():
-            service = ConversionService()
-            results = service.process_folder(folder)
-            _register_processable(results)
-            _remember_unprocessed(folder, results)
-            _allow_open(folder)
+        return _prepare(folder, lambda service: service.process_folder(folder))
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Folder processing failed: {e}") from e
-
-    return _conversion_response(results)
 
 
 @app.post("/api/file/process", response_model=ConversionResultsResponse)
@@ -446,18 +490,11 @@ def process_file(req: ProcessFileRequest):
         raise HTTPException(status_code=400, detail="File not found.")
 
     try:
-        with _not_during_a_run():
-            service = ConversionService()
-            results = service.process_file(file_path)
-            _register_processable(results)
-            _remember_unprocessed(file_path.parent, results)
-            _allow_open(file_path.parent)
+        return _prepare(file_path.parent, lambda service: service.process_file(file_path))
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"File processing failed: {e}") from e
-
-    return _conversion_response(results)
 
 
 # ── PII Detection ────────────────────────────────────────────────────────
@@ -786,16 +823,19 @@ def discard_detection():
 
 def _forget_everything() -> None:
     global _conversion_unprocessed, _detection_unprocessed
-    _begin_detection()
-    _conversion_unprocessed = None
-    _detection_unprocessed = []
-    _run_state.forget_outputs()
-    _detection_cache.clear()
-    _previewable.clear()
-    _processable.clear()
-    # The converted PDFs of Word files are unredacted copies; starting over
-    # means they are no longer needed (rule 66).
-    clear_conversions()
+    try:
+        # The converted PDFs of Word files are unredacted copies; starting over
+        # means they are no longer needed (rule 66). First, because it also
+        # stops a preparation still going from filling in the rest again.
+        clear_conversions()
+    finally:
+        _begin_detection()
+        _conversion_unprocessed = None
+        _detection_unprocessed = []
+        _run_state.forget_outputs()
+        _detection_cache.clear()
+        _previewable.clear()
+        _processable.clear()
 
 
 # ── Redaction ─────────────────────────────────────────────────────────────
@@ -843,15 +883,32 @@ def _resolve_cached_selections(documents: List[str], selected_keys: List[str]):
             )
         detected_pii[Path(doc_path_str)] = cached
 
+    selected = set(selected_keys)
     user_selections: Dict[str, bool] = {}
     for doc_path_str in documents:
         doc_path = Path(doc_path_str)
         matches = detected_pii[doc_path].get("matches", [])
         for idx in range(len(matches)):
             # The frontend sends keys as "doc_path_idx"
-            user_selections[f"{doc_path}_{idx}"] = f"{doc_path_str}_{idx}" in selected_keys
+            user_selections[f"{doc_path}_{idx}"] = f"{doc_path_str}_{idx}" in selected
 
     return detected_pii, user_selections
+
+
+def _refuse_unknown_keys(documents: List[str], selected_keys: List[str]) -> None:
+    """
+    400 if anything selected is not in the scan results. Passed over, it would
+    be left readable in a run that says it worked.
+    """
+    known = {f"{doc}_{i}" for doc in documents
+             for i in range(len(_detection_cache.get(doc, {}).get("matches", [])))}
+    unknown = len(set(selected_keys) - known)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{unknown} of the selected items {'is' if unknown == 1 else 'are'} not in "
+                   "the scan results, so nothing was changed. Scan again, then review.",
+        )
 
 
 def _typed_lowercase_words(detected_pii: Dict[Path, dict], user_selections: Dict[str, bool]):
@@ -886,6 +943,7 @@ def _redact(req: RedactRequest) -> RedactionResultsResponse:
     detected_pii, user_selections = _resolve_cached_selections(
         req.documents, req.selected_keys
     )
+    _refuse_unknown_keys(req.documents, req.selected_keys)
 
     unprocessed, unprocessed_known = _unprocessed_for(folder_path)
 
@@ -1076,6 +1134,7 @@ def clean_text(req: CleanTextRequest):
             detail="No cached detection data for the pasted text. Run detection first.",
         )
 
+    _refuse_unknown_keys([PASTE_KEY], req.selected_keys)
     text = cached["text_data"]["pages"][1]["text"]
     matches = cached["matches"]
     chosen = set(req.selected_keys)
@@ -1186,6 +1245,14 @@ def save_text(req: SaveTextRequest):
     if out.is_symlink():
         raise HTTPException(status_code=400, detail="Unsupported file type.")
 
+    try:
+        req.text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise HTTPException(
+            status_code=400,
+            detail="That text has a character that can't be saved. Clean the text again.",
+        ) from None
+
     unsupported: list = []
     try:
         if req.kind == "txt":
@@ -1225,6 +1292,7 @@ def deidentify_documents(req: DeidentifyRequestBody):
 
 def _deidentify(req: DeidentifyRequestBody) -> DeidentifyResultsResponse:
     request = _deidentify_request_from(req)
+    _refuse_unknown_keys(req.documents, req.selected_keys)
     unprocessed, request.unprocessed_files_known = _unprocessed_for(request.folder_path)
     # Paths only: the reasons can quote a path, and this log is shareable.
     request.unprocessed_files = [Path(p) for p, _ in unprocessed]

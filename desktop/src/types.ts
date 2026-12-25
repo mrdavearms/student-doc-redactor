@@ -77,6 +77,16 @@ export interface SkippedFile {
   reason: 'unsupported_type' | 'subfolder' | 'hidden_or_lock';
 }
 
+/** One entry of pdf_files or converted_files, and the file it came from. */
+export interface PreparedDocument {
+  path: string;
+  /** Of the file in the chosen folder, not of a converted copy. */
+  source_size?: number | null;
+  /** Nanoseconds, so past what a number holds exactly. Compare it only with
+   *  another one that arrived the same way. */
+  source_mtime_ns?: number | null;
+}
+
 export interface ConversionResults {
   pdf_files: string[];
   converted_files: string[];
@@ -84,6 +94,7 @@ export interface ConversionResults {
   password_protected: string[];
   /** Entries nobody looked at. Not in any of the counts below. */
   skipped_files?: SkippedFile[];
+  documents?: PreparedDocument[];
   total_files: number;
   processable_count: number;
   flagged_count: number;
