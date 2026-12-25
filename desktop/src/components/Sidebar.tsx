@@ -1,13 +1,13 @@
 import { motion } from 'framer-motion';
-import { Check, FolderOpen, RefreshCw, Search, ShieldCheck, PartyPopper, ExternalLink, Info, BookOpen, Bot, UserRound } from 'lucide-react';
+import { Check, FolderOpen, RefreshCw, Search, ShieldCheck, FileCheck2, ExternalLink, Info, BookOpen, Bot, UserRound } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useStore } from '../store';
 import { screensFor, type Screen } from '../types';
 import AboutModal from './AboutModal';
 import Walkthrough from './Walkthrough';
+import { RedactionBar } from './ui';
+import { WALKTHROUGH_STORAGE_KEY } from '../lib/walkthrough';
 import type { UpdateState } from '../hooks/useUpdater';
-
-const WALKTHROUGH_STORAGE_KEY = 'walkthrough_dismissed';
 
 // On macOS the window uses titleBarStyle 'hiddenInset': there is no native
 // title bar, so the logo block is the only thing the user can drag the window
@@ -25,8 +25,11 @@ const ICONS: Record<Screen, React.ReactNode> = {
   people_review: <UserRound size={18} />,
   no_pii_found: <Search size={18} />,
   final_confirmation: <ShieldCheck size={18} />,
-  completion: <PartyPopper size={18} />,
+  completion: <FileCheck2 size={18} />,
 };
+
+const FOOTER_LINK =
+  'flex min-h-6 items-center gap-1.5 rounded-control text-xs text-navy-muted hover:text-white hover:underline';
 
 interface SidebarProps {
   updateState: UpdateState;
@@ -62,31 +65,34 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
   }, []);
 
   return (
-    <aside className="w-64 h-full shrink-0 bg-white border-r border-slate-200 flex flex-col">
+    <aside className="on-navy flex h-full w-64 shrink-0 flex-col bg-navy text-white">
       {/* Logo / Title */}
-      <div className={`shrink-0 px-6 pb-6 border-b border-slate-100 ${IS_MAC ? 'pt-10 drag-region' : 'pt-6'}`}>
-        <h1 className="text-lg tracking-tight">
-          <span className="font-bold text-primary-600">Redact</span>
-          <span className="text-slate-300 mx-1.5 font-light">|</span>
-          <span className="font-light text-slate-400">Tool</span>
-        </h1>
-        <p className="text-[10px] text-slate-400 mt-1 tracking-widest uppercase">Protect student privacy</p>
+      <div className={`shrink-0 border-b border-white/15 px-6 pb-3 ${IS_MAC ? 'pt-10 drag-region' : 'pt-6'}`}>
+        <p className="font-serif text-lg font-bold">Redaction Tool</p>
+        {/* A line of text, blacked out. */}
+        <div className="my-1 flex gap-1" aria-hidden="true">
+          <RedactionBar className="h-2 w-14" />
+          <RedactionBar className="h-2 w-6" />
+          <RedactionBar className="h-2 w-10" />
+        </div>
+        <p className="text-xs text-navy-muted">Protect student privacy</p>
       </div>
 
       {/* Chosen pathway */}
       {showModeBadge && (
-        <div className="shrink-0 px-4 pt-4">
-          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-100">
-            <span className={isDeidentify ? 'text-primary-500' : 'text-emerald-500'}>
+        <div className="shrink-0 px-4 pt-2">
+          <div className="flex items-center gap-2 rounded-control border border-white/20 px-3 py-1.5">
+            <span className="text-navy-muted" aria-hidden="true">
               {isDeidentify ? <Bot size={14} /> : <ShieldCheck size={14} />}
             </span>
-            <span className="text-[12px] text-slate-500 flex-1 leading-tight">
+            <span className="flex-1 text-xs leading-tight text-white">
               {isDeidentify ? 'De-identify for AI' : 'Redact documents'}
             </span>
             {!isProcessing && (
               <button
+                type="button"
                 onClick={() => navigateTo('mode_selection')}
-                className="text-[11px] text-slate-400 hover:text-primary-500 underline transition-colors"
+                className="min-h-6 min-w-6 rounded-control px-1 text-xs text-navy-muted underline hover:text-white"
               >
                 change
               </button>
@@ -98,49 +104,47 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
       {/* Steps. The only part of the sidebar that scrolls: on a short window
           (minHeight is 600, and a 1366x768 laptop at 125% gives ~614) the
           footer must stay reachable, so the ladder gives way instead. */}
-      <nav className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-2">
-        <ul className="space-y-0.5">
+      <nav aria-label="Progress" className="min-h-0 flex-1 overflow-y-auto px-4 pb-1 pt-2">
+        <ol className="space-y-0.5">
           {steps.map((screen, idx) => {
             const isActive = screen.key === effectiveScreen;
             const isCompleted = idx < currentIdx;
-            const isFuture = idx > currentIdx;
 
             return (
-              <li key={screen.key} className="relative">
+              <li key={screen.key} className="relative" aria-current={isActive ? 'step' : undefined}>
                 {/* Active highlight */}
                 {isActive && (
                   <motion.div
                     layoutId="activeStep"
-                    className="absolute inset-0 bg-primary-50 rounded-lg"
+                    className="absolute inset-0 rounded-control bg-white/12"
                     transition={{ type: 'spring', stiffness: 350, damping: 30 }}
                   />
                 )}
 
                 <div
-                  className={`
-                    relative flex items-center gap-3 px-3 py-2 rounded-lg
-                    transition-colors duration-150
-                    ${isActive ? 'text-primary-700 font-medium' : ''}
-                    ${isCompleted ? 'text-slate-600' : ''}
-                    ${isFuture ? 'text-slate-300' : ''}
-                  `}
+                  className={`relative flex items-center gap-3 px-3 py-2 ${
+                    isActive ? 'font-semibold text-white' : isCompleted ? 'text-white' : 'text-navy-muted'
+                  }`}
                 >
                   {/* Step indicator */}
                   <div
-                    className={`
-                      w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold
-                      transition-all duration-200 shrink-0
-                      ${isActive ? 'bg-primary-600 text-white shadow-sm' : ''}
-                      ${isCompleted ? 'bg-emerald-500 text-white' : ''}
-                      ${isFuture ? 'bg-slate-100 text-slate-300 border border-slate-200' : ''}
-                    `}
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold ${
+                      isActive
+                        ? 'border-white bg-white text-navy'
+                        : isCompleted
+                          ? 'border-navy-muted text-white'
+                          : 'border-white/25 text-navy-muted'
+                    }`}
                   >
-                    {isCompleted ? <Check size={14} strokeWidth={3} /> : screen.step}
+                    {isCompleted ? <Check size={14} strokeWidth={3} aria-hidden="true" /> : screen.step}
                   </div>
 
                   {/* Label + icon */}
-                  <span className="flex-1 text-sm">{screen.label}</span>
-                  <span className={`${isFuture ? 'opacity-30' : 'opacity-60'}`}>
+                  <span className="flex-1 text-sm">
+                    {screen.label}
+                    {isCompleted && <span className="sr-only"> (done)</span>}
+                  </span>
+                  <span className={isActive ? 'text-white' : 'text-navy-muted'} aria-hidden="true">
                     {ICONS[screen.key]}
                   </span>
                 </div>
@@ -150,44 +154,35 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
                     so an unpositioned connector gets painted over and the
                     active step's line disappears. */}
                 {idx < steps.length - 1 && (
-                  <div className="relative ml-[22px] w-px h-2 my-0">
-                    <div
-                      className={`w-full h-full ${
-                        isCompleted ? 'bg-emerald-300' : 'bg-slate-200'
-                      }`}
-                    />
+                  <div className="relative my-0 ml-[26px] h-2 w-px" aria-hidden="true">
+                    <div className={`h-full w-full ${isCompleted ? 'bg-navy-muted' : 'bg-white/20'}`} />
                   </div>
                 )}
               </li>
             );
           })}
-        </ul>
+        </ol>
       </nav>
 
       {/* Footer */}
-      <div className="shrink-0 px-6 py-4 border-t border-slate-100 space-y-2">
+      <div className="shrink-0 space-y-0.5 border-t border-white/15 px-6 py-2">
         <div className="flex items-center justify-between">
-          <p className="text-[10px] text-slate-400 uppercase tracking-widest font-medium">{appVersion ? `v${appVersion}` : 'v—'}</p>
-          <button
-            onClick={() => setAboutOpen(true)}
-            className="flex items-center gap-1 text-[12px] text-slate-400 hover:text-primary-500 transition-colors btn-press"
-          >
-            <Info size={12} />
+          <p className="text-xs text-navy-muted">{appVersion ? `Version ${appVersion}` : 'Version —'}</p>
+          <button type="button" onClick={() => setAboutOpen(true)} className={FOOTER_LINK}>
+            <Info size={12} aria-hidden="true" />
             About
           </button>
         </div>
-        <button
-          onClick={() => setWalkthroughOpen(true)}
-          className="flex items-center gap-1.5 text-[12px] text-slate-400 hover:text-primary-500 transition-colors btn-press"
-        >
-          <BookOpen size={10} />
+        <button type="button" onClick={() => setWalkthroughOpen(true)} className={FOOTER_LINK}>
+          <BookOpen size={12} aria-hidden="true" />
           Quick Guide
         </button>
         <button
+          type="button"
           onClick={() => window.electronAPI?.openExternal('https://github.com/mrdavearms/student-doc-redactor')}
-          className="flex items-center gap-1.5 text-[12px] text-slate-400 hover:text-primary-500 transition-colors btn-press"
+          className={FOOTER_LINK}
         >
-          <ExternalLink size={10} />
+          <ExternalLink size={12} aria-hidden="true" />
           Report issues on GitHub
         </button>
       </div>

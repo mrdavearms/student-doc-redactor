@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { AlertCircle, ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
+import { OctagonAlert, ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
+import { Button, Card } from './ui';
 
 interface Props {
   error: Error;
@@ -10,39 +11,40 @@ export default function ErrorFallback({ error, onReset }: Props) {
   const [showDetails, setShowDetails] = useState(false);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-8">
-      <div className="max-w-md w-full bg-white rounded-xl border border-slate-200 p-8 text-center">
-        <div className="w-14 h-14 rounded-full bg-red-100 flex items-center justify-center mx-auto mb-4">
-          <AlertCircle size={28} className="text-red-600" />
+    <main className="flex min-h-screen items-center justify-center bg-paper p-8">
+      <Card className="w-full max-w-md p-8 text-center">
+        <div role="alert">
+          <OctagonAlert size={32} aria-hidden="true" className="mx-auto mb-3 text-danger" />
+          <h1 className="mb-2 font-serif text-lg font-bold">Something went wrong</h1>
+          <p className="mb-6 text-sm text-muted">
+            The app hit an unexpected problem. Your files are unaffected. Click below to start over.
+          </p>
         </div>
-        <h1 className="text-xl font-semibold text-slate-800 mb-2">Something went wrong</h1>
-        <p className="text-sm text-slate-500 mb-6">
-          The app hit an unexpected problem. Your files are unaffected. Click below to start over.
-        </p>
 
-        <button
-          onClick={onReset}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium
-                     bg-primary-600 text-white hover:bg-primary-700 shadow-sm hover:shadow transition-all"
-        >
-          <RotateCcw size={16} /> Start over
-        </button>
+        <Button onClick={onReset}>
+          <RotateCcw size={16} aria-hidden="true" /> Start over
+        </Button>
 
-        <button
-          onClick={() => setShowDetails((v) => !v)}
-          className="mt-4 mx-auto flex items-center gap-1 text-xs text-slate-400 hover:text-slate-600"
-        >
-          {showDetails ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-          Technical details
-        </button>
+        <div>
+          <Button
+            variant="quiet"
+            size="sm"
+            className="mt-3"
+            aria-expanded={showDetails}
+            onClick={() => setShowDetails((v) => !v)}
+          >
+            {showDetails ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+            Technical details
+          </Button>
+        </div>
 
         {showDetails && (
-          <pre className="mt-3 text-[12px] text-left bg-slate-50 rounded-lg p-3 overflow-x-auto text-slate-600 whitespace-pre-wrap">
+          <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-control border border-line bg-paper p-3 text-left font-mono text-xs">
             {error.message}
             {error.stack ? `\n\n${error.stack}` : ''}
           </pre>
         )}
-      </div>
-    </div>
+      </Card>
+    </main>
   );
 }

@@ -2,6 +2,7 @@ import { motion } from 'framer-motion';
 import { Download, CheckCircle, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useStore } from '../store';
 import type { UpdateState } from '../hooks/useUpdater';
+import { Button, Progress } from './ui';
 
 interface UpdateCardProps {
   updateState: UpdateState;
@@ -35,12 +36,10 @@ export default function UpdateCard({
     return null;
   }
 
-  const tone =
-    status === 'ready'
-      ? { bg: 'bg-emerald-50', border: 'border-emerald-300', icon: 'text-emerald-600', head: 'text-emerald-900', body: 'text-emerald-800' }
-      : status === 'error'
-      ? { bg: 'bg-amber-50', border: 'border-amber-300', icon: 'text-amber-600', head: 'text-amber-900', body: 'text-amber-800' }
-      : { bg: 'bg-blue-50', border: 'border-blue-300', icon: 'text-blue-600', head: 'text-blue-900', body: 'text-blue-800' };
+  // Green is kept for verified results, so an update uses neutral and amber only.
+  const isError = status === 'error';
+  const tone = isError ? 'border-warning bg-warning-tint' : 'border-accent bg-surface';
+  const iconTone = isError ? 'text-warning' : 'text-accent';
 
   const version = 'version' in updateState && updateState.version ? updateState.version : null;
 
@@ -67,52 +66,40 @@ export default function UpdateCard({
       initial={{ opacity: 0, y: -10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.25 }}
-      className={`mb-6 rounded-xl border-2 ${tone.border} ${tone.bg} px-6 py-5 shadow-sm`}
+      className={`mb-6 rounded-card border-2 px-6 py-5 ${tone}`}
     >
       <div className="flex items-start gap-4">
-        <div className={`shrink-0 mt-0.5 ${tone.icon}`}>
-          {status === 'ready' && <CheckCircle size={28} />}
-          {status === 'downloading' && <RefreshCw size={28} className="animate-spin" />}
-          {status === 'available' && <Download size={28} />}
-          {status === 'error' && <AlertTriangle size={28} />}
+        <div className={`mt-0.5 shrink-0 ${iconTone}`} aria-hidden="true">
+          {status === 'ready' && <CheckCircle size={24} />}
+          {status === 'downloading' && <RefreshCw size={24} className="animate-spin" />}
+          {status === 'available' && <Download size={24} />}
+          {status === 'error' && <AlertTriangle size={24} />}
         </div>
 
         <div className="min-w-0 flex-1">
-          <h3 className={`text-lg font-bold tracking-tight ${tone.head}`}>{heading}</h3>
-          <p className={`mt-1 text-sm ${tone.body}`}>{detail}</p>
+          <div role="status">
+            <h2 className="font-serif text-lg font-semibold text-ink">{heading}</h2>
+            <p className="mt-1 text-sm text-ink">{detail}</p>
+          </div>
 
           {status === 'downloading' && (
             <div className="mt-3">
-              <div className="h-2 w-full rounded-full bg-blue-100 overflow-hidden">
-                <motion.div
-                  className="h-full rounded-full bg-blue-500"
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.max(updateState.percent, 2)}%` }}
-                  transition={{ duration: 0.3 }}
-                />
-              </div>
-              <p className="mt-1.5 text-xs text-blue-700">{updateState.percent}% complete</p>
+              <Progress label="Downloading the update" value={updateState.percent} hideLabel />
+              <p className="mt-1.5 text-xs text-muted">{updateState.percent}% complete</p>
             </div>
           )}
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
             {status === 'ready' && (
               <>
-                <button
-                  onClick={onRestart}
-                  disabled={isProcessing}
-                  className="px-5 py-2.5 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors btn-press"
-                >
+                <Button onClick={onRestart} disabled={isProcessing}>
                   Restart &amp; install now
-                </button>
-                <button
-                  onClick={onDismiss}
-                  className="text-sm text-slate-500 hover:text-slate-700 transition-colors"
-                >
+                </Button>
+                <Button variant="quiet" onClick={onDismiss}>
                   Not now
-                </button>
+                </Button>
                 {isProcessing && (
-                  <span className="text-xs text-slate-500">
+                  <span className="text-xs text-muted">
                     Finish the documents you’re working on first.
                   </span>
                 )}
@@ -121,18 +108,10 @@ export default function UpdateCard({
 
             {(status === 'available' || status === 'error') && (
               <>
-                <button
-                  onClick={onDownloadLatest}
-                  className="px-5 py-2.5 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors btn-press"
-                >
-                  Download the update
-                </button>
-                <button
-                  onClick={onDismiss}
-                  className="text-sm text-slate-500 hover:text-slate-700 transition-colors"
-                >
+                <Button onClick={onDownloadLatest}>Download the update</Button>
+                <Button variant="quiet" onClick={onDismiss}>
                   Not now
-                </button>
+                </Button>
               </>
             )}
           </div>
