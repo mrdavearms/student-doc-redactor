@@ -139,8 +139,9 @@ describe('restoreNames: replacing', () => {
 describe('restoreNames: reporting', () => {
   it('lists labels the key does not hold, once each', () => {
     const r = restore('[Teacher 3] met [Teacher 3], [Carer] and [Student and Parent 1].');
-    expect(r.text).toBe('[Teacher 3] met [Teacher 3], [Carer] and [Student and Parent 1].');
-    expect(r.unknownLabels).toEqual(['[Teacher 3]', '[Carer]', '[Student and Parent 1]']);
+    // Two of the key's own labels in one bracket are both put back.
+    expect(r.text).toBe('[Teacher 3] met [Teacher 3], [Carer] and Mei Li and Grace Young.');
+    expect(r.unknownLabels).toEqual(['[Teacher 3]', '[Carer]']);
   });
 
   it('lists key labels the answer never used', () => {

@@ -3,7 +3,7 @@ import { ArrowLeft, Copy, Lock, RotateCcw, Save } from 'lucide-react';
 import { useStore } from '../store';
 import { hasSensitive, peekSensitive } from '../lib/pasteResult';
 import {
-  keyFromEntries, parseKeyFile, restoreNames, type KeyResult, type NameKey, type RestoreResult,
+  keyFromEntries, parseKeyFile, restoreNames, type KeyResult, type LooseMention, type NameKey, type RestoreResult,
 } from '../lib/restoreNames';
 import { Alert, Button, Card, Field, LiveRegion, PageHeader, TextArea, TextInput } from '../components/ui';
 
@@ -23,6 +23,24 @@ function summaryOf(result: RestoreResult): string {
   const total = result.replaced.reduce((sum, r) => sum + r.count, 0);
   if (total === 0) return 'No labels were turned back into names.';
   return total === 1 ? '1 label turned back into a name.' : `${total} labels turned back into names.`;
+}
+
+/** A long answer can hold thousands; the rest are counted, never dropped quietly. */
+const MOST_SHOWN = 100;
+
+function Mentions({ label, mentions }: { label: string; mentions: LooseMention[] }) {
+  const rest = mentions.length - MOST_SHOWN;
+  return (
+    <ul className="mt-1 max-h-48 space-y-1 overflow-auto" tabIndex={0} aria-label={label}>
+      {mentions.slice(0, MOST_SHOWN).map((m) => (
+        <li key={m.label} className="break-words">
+          <span className="font-mono">{m.label}</span>, {plural(m.count, 'time')}:{' '}
+          {m.excerpts.map((x) => `“${x}”`).join(' ')}
+        </li>
+      ))}
+      {rest > 0 && <li>And {rest} more like these. Search the answer for “[” to find them.</li>}
+    </ul>
+  );
 }
 
 /**
@@ -135,6 +153,7 @@ export default function RestoreNames() {
   };
 
   const summary = result ? summaryOf(result) : '';
+  const toCheck = result && result.checkThese.length + result.looseMentions.length + result.unknownLabels.length > 0;
   const count = nameKey?.key.size ?? 0;
 
   return (
@@ -250,17 +269,20 @@ export default function RestoreNames() {
             </Alert>
           )}
 
+          {result.checkThese.length > 0 && (
+            <Alert tone="warning" title="Check these: a label mixed with other words">
+              <p>
+                The app could not safely tell what should go here, so these were left as they are. Edit your
+                copy where a name belongs.
+              </p>
+              <Mentions label="Labels mixed with other words" mentions={result.checkThese} />
+            </Alert>
+          )}
+
           {result.looseMentions.length > 0 && (
             <Alert tone="warning" title="Check these: written without brackets">
               <p>They may be ordinary words, so nothing was changed. Edit your copy if a name belongs there.</p>
-              <ul className="mt-1 max-h-48 space-y-1 overflow-auto" tabIndex={0} aria-label="Labels written without brackets">
-                {result.looseMentions.map((m) => (
-                  <li key={m.label} className="break-words">
-                    <span className="font-mono">{m.label}</span>, {plural(m.count, 'time')}:{' '}
-                    {m.excerpts.map((x) => `“${x}”`).join(' ')}
-                  </li>
-                ))}
-              </ul>
+              <Mentions label="Labels written without brackets" mentions={result.looseMentions} />
             </Alert>
           )}
 
@@ -308,7 +330,7 @@ export default function RestoreNames() {
         </Button>
       </div>
 
-      <LiveRegion message={copied ? 'Answer copied.' : summary} />
+      <LiveRegion message={copied ? 'Answer copied.' : `${summary}${toCheck ? ' Some labels need checking.' : ''}`} />
     </div>
   );
 }

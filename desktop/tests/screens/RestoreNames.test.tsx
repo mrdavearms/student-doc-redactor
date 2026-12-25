@@ -165,6 +165,18 @@ describe('RestoreNames: warnings and problems', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it('lists labels mixed with other words, and does not call them missing', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<RestoreNames />);
+    await loadKey(user);
+    await restore(user, '[Student] is well. [Parent 1 (mother)] agreed.');
+    expect(screen.getByText('Check these: a label mixed with other words')).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Labels mixed with other words' })).toHaveTextContent('[Parent 1 (mother)], 1 time: “');
+    expect(screen.getByText(/In the key but not in this answer/)).not.toHaveTextContent('[Parent 1]');
+    expect(screen.getAllByRole('status').map((e) => e.textContent).join(' ')).toMatch(/1 label turned back into a name\. Some labels need checking\./);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it('says so when the answer holds no labels', async () => {
     const user = userEvent.setup();
     render(<RestoreNames />);
