@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { Button, Card, Field, LiveRegion, TextInput } from '../ui';
 import { SelectInput } from './SelectInput';
 import { ReviewRow } from './ReviewRow';
@@ -32,6 +32,8 @@ export function ReviewItems({ doc, groups, still }: {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<ReviewKind | 'all'>('all');
   const [bulkMessage, setBulkMessage] = useState('');
+
+  const search = useRef<HTMLInputElement>(null);
 
   const kinds = useMemo(() => kindCounts(groups), [groups]);
   const shown = useMemo(() => filterGroups(groups, query, kind), [groups, query, kind]);
@@ -86,6 +88,7 @@ export function ReviewItems({ doc, groups, still }: {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Search these items">
             <TextInput
+              ref={search}
               type="search"
               value={query}
               autoComplete="off"
@@ -124,7 +127,13 @@ export function ReviewItems({ doc, groups, still }: {
             variant="secondary"
             size="sm"
             className="mt-2"
-            onClick={() => { setQuery(''); setKind('all'); }}
+            onClick={() => {
+              // This button goes with the message, so focus needs a new home.
+              search.current?.focus();
+              setQuery('');
+              setKind('all');
+              setBulkMessage(`Showing all ${rows(groups.length)}.`);
+            }}
           >
             Show everything
           </Button>

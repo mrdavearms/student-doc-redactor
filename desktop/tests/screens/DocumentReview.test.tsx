@@ -132,6 +132,8 @@ describe('DocumentReview: search, filter and bulk ticks', () => {
     await userEvent.type(screen.getByRole('searchbox'), 'zzz');
     await userEvent.click(await screen.findByRole('button', { name: 'Show everything' }));
     await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(4));
+    expect(screen.getByRole('searchbox')).toHaveFocus();
+    expect(announced()).toContain('Showing all 4 rows.');
   });
 
   it('handles 2,000 different items', async () => {
