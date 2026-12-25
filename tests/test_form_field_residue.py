@@ -201,3 +201,145 @@ def test_strings_are_read_in_every_pdf_spelling():
     with fitz.open() as doc:
         assert read(doc, "array", r"[(a \(b\) c)(\117\047Brien)<FEFF005A00EB>]") == [
             "a (b) c", "O'Brien", "Z\u00eb"]
+        # The same byte is a different quote in the two encodings: try both.
+        assert "O\u2019Brien" in read(doc, "array", r"[(O\220Brien)]")
+        assert "O\u2019Brien" in read(doc, "array", r"[(O\222Brien)]")
+        assert "O\u2019Brien" in read(doc, "string", "O\u2122Brien")
+        assert read(doc, "array", "[<EFBBBF5AC3AB>]") == ["Z\u00eb"]
+        assert read(doc, "array", "[<FEFF001B0065006E001B005A00EB>]") == ["Z\u00eb"]
+        # Outside Latin-1 altogether.
+        assert read(doc, "array", r"[(\225ukasz)]")[0] == "\u0141ukasz"
+
+
+def _stream(doc, body, header="<<>>"):
+    x = doc.get_new_xref()
+    doc.update_object(x, header)
+    doc.update_stream(x, body, new=True)
+    return x
+
+
+def _nested(doc, w):
+    """The name is drawn by a form inside a form, which also refers back."""
+    outer = int(doc.xref_get_key(w[0], "AP/N")[1].split()[0])
+    font = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>"
+    head = "<</Type/XObject/Subtype/Form/BBox[0 0 300 20]/Resources<<%s>>>>"
+    inner = _stream(doc, f"BT /F 12 Tf 0 4 Td ({NAME}) Tj ET /O Do".encode(),
+                    head % f"{font}/XObject<</O {outer} 0 R>>")
+    middle = _stream(doc, b"/I Do", head % f"/XObject<</I {inner} 0 R>>")
+    doc.xref_set_key(outer, "Resources", f"<</XObject<</M {middle} 0 R>>>>")
+    doc.update_stream(outer, b"/M Do")
+
+
+HIDING_MORE = {
+    "any stream value, raw": lambda doc, w: doc.xref_set_key(
+        w[0], "V", f"{_stream(doc, b'a < b ' + NAME.encode() + b' > c')} 0 R"),
+    "rich text string": lambda doc, w: doc.xref_set_key(
+        w[0], "RV", "(<p>Bil<b>ly</b> Bloggs</p>)"),
+    "rich text split by tags": lambda doc, w: doc.xref_set_key(
+        w[0], "RV", "(<p>Billy</p><p>Bloggs</p>)"),
+    "rich text entities": lambda doc, w: doc.xref_set_key(
+        w[0], "RV", "(<p>Bill&#121; Bloggs</p>)"),
+    "contents": lambda doc, w: doc.xref_set_key(w[0], "Contents", f"({NAME})"),
+    "nested forms": _nested,
+}
+
+
+@pytest.mark.parametrize("where", HIDING_MORE)
+def test_removed_and_checked_in_less_usual_places(tmp_path, where):
+    _form(tmp_path / "in.pdf", [("A", "x"), ("Score", "85")], HIDING_MORE[where])
+    clean, failures = _verify(tmp_path / "in.pdf")
+    assert not clean
+    assert "Form field (text): a selected item is still stored in it" in failures
+    values, raw = _redact(tmp_path)
+    assert values == ["85"]
+    assert b"Bloggs" not in raw
+
+
+@pytest.mark.parametrize("texts", [(), (NAME,)])
+def test_scripts_and_actions_go_from_every_field(tmp_path, texts):
+    def add(doc, w):
+        script = f"<</S/JavaScript/JS(var n = 'Billy' + 'Bloggs')>>"
+        doc.xref_set_key(w[0], "A", script)
+        doc.xref_set_key(w[1], "AA", f"<</K {script}>>")
+    _form(tmp_path / "in.pdf", [("A", "x"), ("Score", "85")], add)
+    assert _verify(tmp_path / "in.pdf", ["Priya"])[1] == [
+        "Form field (text): a script or action is still attached"] * 2
+    values, raw = _redact(tmp_path, texts)
+    assert values == ["x", "85"]
+    assert b"JavaScript" not in raw
+
+
+def _unreadable_font(doc, w):
+    """Glyph numbers in a font that does not say which letters they are."""
+    descriptor = ("<</Type/FontDescriptor/FontName/ABCDEF+Made/Flags 4/ItalicAngle 0"
+                  "/Ascent 800/Descent -200/CapHeight 700/StemV 80/FontBBox[0 0 1000 1000]>>")
+    font = ("<</Type/Font/Subtype/Type0/BaseFont/ABCDEF+Made/Encoding/Identity-H"
+            "/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/ABCDEF+Made"
+            "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>"
+            f"/FontDescriptor {descriptor}>>]>>")
+    ap = int(doc.xref_get_key(w[0], "AP/N")[1].split()[0])
+    doc.xref_set_key(ap, "Resources", f"<</Font<</F {font}>>>>")
+    doc.update_stream(ap, b"BT /F 12 Tf 0 4 Td <002500260027> Tj ET")
+
+
+def _unreadable_embedded_font(doc, w):
+    """The same with the font inside the file, as a PDF printer leaves it."""
+    page = doc[0]
+    page.insert_font("F9", fontbuffer=fitz.Font("cjk").buffer)
+    font = [f[0] for f in page.get_fonts() if f[4] == "F9"][0]
+    doc.xref_set_key(font, "ToUnicode", "null")
+    ap = int(doc.xref_get_key(w[0], "AP/N")[1].split()[0])
+    doc.xref_set_key(ap, "Resources", f"<</Font<</F {font} 0 R>>>>")
+    doc.update_stream(ap, b"BT /F 12 Tf 0 4 Td <002500260027> Tj ET")
+
+
+@pytest.mark.parametrize("why", ["unreadable font", "unreadable embedded font", "hidden", "no view", "layer"])
+def test_an_appearance_nobody_can_vouch_for_is_dropped(tmp_path, why):
+    edit = {"unreadable font": _unreadable_font,
+            "unreadable embedded font": _unreadable_embedded_font,
+            "hidden": lambda doc, w: doc.xref_set_key(w[0], "F", "2"),
+            "no view": lambda doc, w: doc.xref_set_key(w[0], "F", "36"),
+            "layer": lambda doc, w: doc.xref_set_key(
+                w[0], "OC", f"{doc.add_ocg('x', on=False)} 0 R")}[why]
+    _form(tmp_path / "in.pdf", [("A", "plain"), ("Score", "85")], edit)
+    assert _verify(tmp_path / "in.pdf")[1] == [
+        "Form field (text): its stored picture cannot be checked"]
+    values, raw = _redact(tmp_path)
+    assert values == ["plain", "85"]           # the value itself stays
+    with fitz.open(str(tmp_path / "out.pdf")) as doc:
+        first, second = [w.xref for w in doc[0].widgets()]
+        assert doc.xref_get_key(first, "AP")[0] == "null"
+        assert doc.xref_get_key(second, "AP")[0] != "null"
+        assert doc.xref_get_key(doc.pdf_catalog(), "AcroForm/NeedAppearances")[1] == "true"
+
+
+def test_a_field_with_no_object_of_its_own_is_never_passed(tmp_path):
+    def inline(doc, w):
+        doc.xref_set_key(doc[0].xref, "Annots",
+                         f"[{doc.xref_object(w[0], compressed=True)}]")
+    _form(tmp_path / "in.pdf", [("A", NAME)], inline)
+    assert "Form fields stored in a way that cannot be checked" in _verify(
+        tmp_path / "in.pdf")[1]
+    ok, msg = PDFRedactor().redact_pdf(
+        tmp_path / "in.pdf", tmp_path / "out.pdf", [RedactionItem(page_num=1, text=NAME)])
+    assert not ok and "cannot be checked" in msg
+
+
+def test_the_redacted_form_keeps_its_look(tmp_path):
+    """Tick boxes, lists and buttons with nothing in them are left as drawn."""
+    doc = fitz.open()
+    page = doc.new_page()
+    for i, (kind, value) in enumerate([
+            (fitz.PDF_WIDGET_TYPE_CHECKBOX, True), (fitz.PDF_WIDGET_TYPE_COMBOBOX, "Red"),
+            (fitz.PDF_WIDGET_TYPE_LISTBOX, "Blue"), (fitz.PDF_WIDGET_TYPE_TEXT, "caf\u00e9 \u2019")]):
+        w = fitz.Widget()
+        w.field_name, w.field_type, w.field_value = f"f{i}", kind, value
+        w.choice_values = ["Red", "Blue"] if value in ("Red", "Blue") else None
+        w.rect = fitz.Rect(72, 100 + 40 * i, 200, 125 + 40 * i)
+        page.add_widget(w)
+    before = page.get_pixmap().samples
+    doc.save(str(tmp_path / "in.pdf"))
+    doc.close()
+    _redact(tmp_path)
+    with fitz.open(str(tmp_path / "out.pdf")) as doc:
+        assert doc[0].get_pixmap().samples == before

@@ -403,12 +403,19 @@ class PDFRedactor:
             # Runs on EVERY page to catch PII in form fields, link URIs,
             # and annotation text on pages without detected PII items.
             all_texts_list = list(all_redacted_texts)
+            # The form is read from the source: no stage above changes a
+            # field, and reading it needs a handle of its own.
+            with fitz.open(str(input_pdf)) as reader:
+                if all_texts_list and form_fields.has_inline_fields(reader):
+                    raise RuntimeError(
+                        "the form in this PDF is stored in a way that cannot be checked")
+                form = form_fields.read_form(reader)
             for page in doc:
-                self._delete_pii_widgets(page, all_texts_list)
+                self._delete_pii_widgets(page, all_texts_list, form)
                 self._delete_pii_links(page, all_texts_list)
                 self._delete_pii_annotations(page, all_texts_list)
 
-            self._clear_pii_fields(doc, all_texts_list)
+            self._clear_pii_fields(doc, all_texts_list, form)
 
             # ── Stage 6: Bookmarks ──
             self._redact_bookmarks(doc, all_texts_list)
@@ -1031,7 +1038,8 @@ class PDFRedactor:
 
         return redacted_count
 
-    def _delete_pii_widgets(self, page: fitz.Page, redacted_texts: list):
+    def _delete_pii_widgets(self, page: fitz.Page, redacted_texts: list,
+                            form: Dict[int, form_fields.Field]):
         """
         Delete form widgets that hold any of the redacted texts.
 
@@ -1044,18 +1052,18 @@ class PDFRedactor:
 
         Raises if a widget cannot be deleted, which fails the document.
         """
-        doc = page.parent
         xrefs = [a[0] for a in page.annot_xrefs() if a[1] == fitz.PDF_ANNOT_WIDGET]
         if not xrefs or not redacted_texts:
             return
-        # An appearance in an embedded font can only be read as page text. The
-        # page's own text is redacted by now, so a hit here is a widget's.
+        # A box with no stored appearance is drawn from its value as the page
+        # is read. The page's own text is redacted by now, so a hit here is a
+        # widget's.
         page_text = page.get_text()
         shown = [t for t in redacted_texts if _pii_visible_in_text(t, page_text)]
 
         for xref in xrefs:
-            strings = [s for owner in (xref, *form_fields.parents(doc, xref))
-                       for s in form_fields.value_strings(doc, owner)]
+            strings = [s for owner in (xref, *form[xref].parents)
+                       for s in form[owner].values]
             holds = _field_holds(redacted_texts, strings)
             if not holds and shown:
                 box_text = page.get_text(clip=page.load_widget(xref).rect)
@@ -1088,23 +1096,31 @@ class PDFRedactor:
             )
 
     @staticmethod
-    def _clear_pii_fields(doc: fitz.Document, redacted_texts: list):
+    def _clear_pii_fields(doc: fitz.Document, redacted_texts: list,
+                          form: Dict[int, form_fields.Field]):
         """
-        Blank selected texts in the form fields that are left.
+        Blank what is left of the form that must not be passed on.
 
         A deleted widget can inherit its value from a parent field, and a form
         can list a field that is on no page; neither goes with a widget. A
         field's own name and tooltip are blanked without deleting the field.
+        An appearance nobody can read, or that the page never shows, goes too:
+        no check could vouch for it.
         """
-        # XFA is a second copy of the form, answers included.
+        # XFA is a second copy of the form, answers included, and a script can
+        # hold anything. Like /Names, a redacted copy has no use for either.
         form_fields.strip_xfa(doc)
-        if not redacted_texts:
-            return
-        for xref in form_fields.all_field_xrefs(doc):
-            if _field_holds(redacted_texts, form_fields.value_strings(doc, xref)):
+        for xref, field in form.items():
+            if field.has_action:
+                form_fields.clear_actions(doc, xref)
+            if not redacted_texts:
+                continue
+            if _field_holds(redacted_texts, field.values):
                 form_fields.clear_values(doc, xref)
-            if _field_holds(redacted_texts, form_fields.label_strings(doc, xref)):
+            if _field_holds(redacted_texts, field.labels):
                 form_fields.clear_labels(doc, xref)
+            if field.drop_appearance:
+                form_fields.clear_appearance(doc, xref)
 
     def _delete_pii_links(self, page: fitz.Page, redacted_texts: list):
         """Remove link annotations whose URIs contain PII."""
@@ -1337,7 +1353,7 @@ class PDFRedactor:
         try:
             doc = fitz.open(str(pdf_path))
             failures.extend(self._image_residue(doc, redacted_texts))
-            failures.extend(self._field_residue(doc, redacted_texts))
+            failures.extend(self._field_residue(pdf_path, redacted_texts))
             failures.extend(self._info_residue(doc))
             if doc.embfile_count() > 0:
                 failures.append(
@@ -1387,21 +1403,25 @@ class PDFRedactor:
         return failures
 
     @staticmethod
-    def _field_residue(doc: fitz.Document, redacted_texts: List[str]) -> List[str]:
-        """Selected texts left in a form field, hidden ones included. Same
-        rule and same strings as the deletion (_field_holds). Names the kind
-        of field, never what it holds."""
+    def _field_residue(pdf_path: Path, redacted_texts: List[str]) -> List[str]:
+        """Selected texts left in a form field, hidden ones included, and
+        anything _clear_pii_fields should have taken out. Same rule and same
+        strings as the removal (_field_holds, read_form). Names the kind of
+        field, never what it holds."""
         failures = []
-        for xref in form_fields.all_field_xrefs(doc):
-            strings = (form_fields.value_strings(doc, xref)
-                       + form_fields.label_strings(doc, xref))
-            if _field_holds(redacted_texts, strings):
-                failures.append(
-                    f"Form field ({form_fields.field_kind(doc, xref)}): "
-                    "a selected item is still stored in it"
-                )
-        if form_fields.has_xfa(doc):
-            failures.append("Form data (XFA) still present")
+        with fitz.open(str(pdf_path)) as doc:   # read_form needs its own handle
+            if form_fields.has_xfa(doc):
+                failures.append("Form data (XFA) still present")
+            if form_fields.has_inline_fields(doc):
+                failures.append("Form fields stored in a way that cannot be checked")
+            for field in form_fields.read_form(doc).values():
+                where = f"Form field ({field.kind}): "
+                if _field_holds(redacted_texts, field.values + field.labels):
+                    failures.append(where + "a selected item is still stored in it")
+                if field.drop_appearance:
+                    failures.append(where + "its stored picture cannot be checked")
+                if field.has_action:
+                    failures.append(where + "a script or action is still attached")
         return failures
 
     @classmethod
