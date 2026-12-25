@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useStore } from '../store';
 import { friendlyError } from '../lib/errorMessage';
+import { detectionIsCurrent, detectionKey, sourceKey, splitNames } from '../lib/runSource';
 import { allDocumentsFailed, failedDocumentsMessage } from '../lib/failedDocuments';
 import type { DetectionResults } from '../types';
 
@@ -43,9 +44,7 @@ export type DetectionOutcome = 'ran' | 'reused' | 'declined' | 'failed' | 'abort
 export function useDetection() {
   const abortRef = useRef<AbortController | null>(null);
   const {
-    studentName, parentNames, familyNames, organisationNames,
-    detectionResults, detectionParamsKey, userSelections,
-    setDetectionResults, setDetectionParamsKey,
+    setDetectionResults, setDetectionParamsKey, keepDetectionForCurrentFiles,
     setLoading, setError, navigateTo,
   } = useStore();
 
@@ -77,12 +76,23 @@ export function useDetection() {
   };
 
   const runDetection = async (source: DetectionSource): Promise<DetectionOutcome> => {
-    const parentList = parentNames.split(',').map((n) => n.trim()).filter(Boolean);
-    const familyList = familyNames.split(',').map((n) => n.trim()).filter(Boolean);
-    const orgList = organisationNames.split(',').map((n) => n.trim()).filter(Boolean);
+    // One request at a time, whatever was pressed twice.
+    if (abortRef.current && !abortRef.current.signal.aborted) return 'aborted';
+
+    const before = useStore.getState();
+    const {
+      studentName, detectionResults, detectionParamsKey, userSelections, currentScreen,
+    } = before;
+    const parentList = splitNames(before.parentNames);
+    const familyList = splitNames(before.familyNames);
+    const orgList = splitNames(before.organisationNames);
+    const madeFor = detectionKey(before);
 
     const paramsKey = JSON.stringify({
       ...source.fingerprint,
+      // Two folders can convert to the same file paths, so the paths alone
+      // do not say which documents these are.
+      source: sourceKey(before),
       student: studentName.trim(),
       parents: parentList,
       family: familyList,
@@ -94,12 +104,14 @@ export function useDetection() {
     // fingerprint is only set by a run that actually published, and is cleared
     // on abort and on any doubt about the cache, so a match means the backend
     // still holds this run.
-    if (detectionResults && detectionParamsKey && paramsKey === detectionParamsKey) {
-      const totalMatches = detectionResults.documents.reduce(
+    const sameInputs = Boolean(detectionResults && detectionParamsKey && paramsKey === detectionParamsKey);
+    const reuse = (): DetectionOutcome => {
+      const totalMatches = detectionResults!.documents.reduce(
         (sum, d) => sum + d.matches.length, 0);
       navigateTo(totalMatches === 0 ? 'no_pii_found' : 'document_review');
       return 'reused';
-    }
+    };
+    if (sameInputs && detectionIsCurrent(before)) return reuse();
 
     // Inputs changed — re-detection will reset review work. Warn if any exists.
     if (detectionResults) {
@@ -107,7 +119,19 @@ export function useDetection() {
         Object.values(userSelections).some((v) => v === false) ||
         detectionResults.documents.some((d) =>
           d.matches.some((m) => m.source === 'manual'));
-      if (hasReviewWork) {
+      if (hasReviewWork && sameInputs) {
+        // Same file names and same student, but the files were prepared again.
+        // Their content may differ, and only the user can say.
+        const readAgain = confirm(
+          'Have any of these documents changed since you reviewed them? ' +
+          'Press OK to read them again. This will reset your review choices and remove any items you added by hand. ' +
+          'Press Cancel only if nothing has changed, to keep your review.'
+        );
+        if (!readAgain) {
+          keepDetectionForCurrentFiles();
+          return reuse();
+        }
+      } else if (hasReviewWork) {
         const proceed = confirm(
           'Your details have changed, so the app needs to look for personal information again. ' +
           'This will reset your review choices and remove any items you added by hand. Continue?'
@@ -118,7 +142,16 @@ export function useDetection() {
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    // From here the engine may replace what it holds, even if this answer is
+    // never used. Items are sent by position, so the old list must not be run.
+    useStore.setState({ detectionMadeFor: '', detectionParamsKey: '' });
     setLoading(true, source.message);
+    // The page is only aborted once it has faded out, so an answer can still
+    // arrive after the user has left. It must also match what was asked for.
+    const stillWanted = () => {
+      const now = useStore.getState();
+      return !ctrl.signal.aborted && now.currentScreen === currentScreen && detectionKey(now) === madeFor;
+    };
     try {
       const detection = await source.run({
         student_name: studentName,
@@ -128,7 +161,7 @@ export function useDetection() {
       }, ctrl.signal);
 
       // If the user navigated away (Back) mid-request, do not force-navigate.
-      if (ctrl.signal.aborted) return 'aborted';
+      if (!stillWanted()) return 'aborted';
 
       // Nothing was scanned at all. Going on to "nothing to redact" would
       // call an unread folder clean; stay here and say which files failed.
@@ -137,7 +170,7 @@ export function useDetection() {
         return 'failed';
       }
 
-      setDetectionResults(detection);
+      setDetectionResults(detection, madeFor);
       setDetectionParamsKey(paramsKey);
       const totalMatches = detection.documents.reduce((sum, d) => sum + d.matches.length, 0);
       if (totalMatches === 0) {
@@ -147,7 +180,7 @@ export function useDetection() {
       }
       return 'ran';
     } catch (e) {
-      if ((e as { name?: string })?.name !== 'AbortError') {
+      if ((e as { name?: string })?.name !== 'AbortError' && stillWanted()) {
         setError(friendlyError(e));
         return 'failed';
       }
@@ -158,7 +191,12 @@ export function useDetection() {
       // cancel, and if this request was instead superseded by a newer one
       // (StrictMode's double-invoke), the newer request's own loading state
       // is still live and must not be stomped on here.
-      if (!ctrl.signal.aborted) setLoading(false);
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+        // Finished: nothing is left to cancel. Without this, leaving the screen
+        // "cancelled" the completed run and threw its fingerprint away.
+        if (abortRef.current === ctrl) abortRef.current = null;
+      }
     }
   };
 

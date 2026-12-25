@@ -41,7 +41,7 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
 
   const addTo = async (path: string, typed: string, pageNum: number): Promise<string> => {
     // Read fresh each time: this runs in a loop while the store changes.
-    const { detectionResults, addManualMatch, setSelections, pastedText } = useStore.getState();
+    const { detectionResults, detectionMadeFor, addManualMatch, setSelections, pastedText } = useStore.getState();
     const target = detectionResults?.documents.find((d) => d.path === path);
     if (!target) throw new Error('no cached detection data');
 
@@ -55,10 +55,12 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
     }
 
     const { match, index } = await api.addManualPII({ doc_path: path, text: typed, page_num: pageNum });
-    const now = useStore.getState().detectionResults?.documents.find((d) => d.path === path);
+    const later = useStore.getState();
+    const now = later.detectionResults?.documents.find((d) => d.path === path);
     // The engine finds a ticked item by its position in ITS list. If the two
     // lists have drifted apart, this item would look ticked and not be sent.
-    if (now?.matches.length !== index) throw new Error('no cached detection data');
+    // The same if the answer belongs to a search that has been replaced.
+    if (now !== target || later.detectionMadeFor !== detectionMadeFor || now.matches.length !== index) throw new Error('no cached detection data');
     addManualMatch(path, match, index);
 
     const capitals = match.common_word
@@ -86,11 +88,14 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
     if (badText || badPage) return;
 
     const targets = everywhere ? [doc, ...others] : [doc];
+    const startedFor = useStore.getState().detectionMadeFor;
     const results: AddResult[] = [];
     setOutcome(null);
     setProgress({ done: 0, total: targets.length });
     onBusyChange(true);
     for (const target of targets) {
+      // Another search has replaced this one: the rest belongs to the old list.
+      if (useStore.getState().detectionMadeFor !== startedFor) return;
       try {
         // The page is where it was seen in THIS document; the others may be shorter.
         const message = await addTo(target.path, typed, target.path === doc.path && !isPaste ? pageNum : 1);

@@ -7,7 +7,7 @@ import PasteCompletion from '../../src/pages/PasteCompletion';
 import RedactionProgress from '../../src/components/RedactionProgress';
 import { useStore } from '../../src/store';
 import { api, RunInProgressError } from '../../src/api';
-import { clearSensitive, holdSensitive } from '../../src/lib/pasteResult';
+import { clearSensitive, holdSensitive, peekSensitive } from '../../src/lib/pasteResult';
 import type { DeidentifyResults, RunProgress, RedactionResults } from '../../src/types';
 import { axeViolations } from '../helpers/a11y';
 import {
@@ -36,6 +36,7 @@ function ready(names = ['a.pdf', 'b.pdf']) {
     detectionResults: detection(names), conversionResults: conversion(),
     userSelections: Object.fromEntries(names.map((n) => [`/s/${n}_0`, true])),
   });
+  useStore.getState().keepDetectionForCurrentFiles(); // the search was for these
 }
 
 const flags = () => setRunInProgress.mock.calls.map((c) => (c as unknown as [boolean])[0]);
@@ -235,11 +236,20 @@ describe('RedactionProgress', () => {
 });
 
 describe('PasteCompletion', () => {
-  const show = (leftovers: string[] = [], replacements = 2) => {
-    useStore.setState({ inputMode: 'paste', workflowMode: 'deidentify', pasteOutput: { text: '[Student] reads.', replacements, leftovers } });
+  // Counts go in the store; the names themselves stay in lib/pasteResult.
+  const show = (replacements = 2) => {
+    const { leftovers, leftover_name_warnings } = peekSensitive();
+    useStore.setState({
+      inputMode: 'paste', workflowMode: 'deidentify',
+      pasteOutput: {
+        text: '[Student] reads.', replacements,
+        leftoverCount: leftovers.length, possibleNameCount: leftover_name_warnings.length,
+      },
+    });
     return render(<PasteCompletion />);
   };
-  const hold = (names: string[] = []) => holdSensitive({
+  const hold = (names: string[] = [], leftovers: string[] = []) => holdSensitive({
+    leftovers,
     key_entries: [{ label: '[Student]', real_name: 'Mei Li' }], ambiguity_notes: [], leftover_name_warnings: names,
   });
   const tone = () => screen.getByTestId('verdict').getAttribute('data-tone');
@@ -262,8 +272,8 @@ describe('PasteCompletion', () => {
   });
 
   it('is red with leftovers', async () => {
-    hold(['Priya']);
-    const { container } = show(['Mei']);
+    hold(['Priya'], ['Mei']);
+    const { container } = show();
     expect(tone()).toBe('danger');
     expect(screen.getByRole('region', { name: 'Before you share' })).toHaveTextContent('"Priya"');
     expect(await axeViolations(container)).toEqual([]);

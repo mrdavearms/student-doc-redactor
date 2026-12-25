@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { useStore } from '../store';
 import { api } from '../api';
+import { useStillHere } from '../hooks/useStillHere';
 import { friendlyError } from '../lib/errorMessage';
 import type { PersonInfo } from '../types';
 import { effectiveRoleMap } from '../lib/peopleRoles';
@@ -21,6 +22,7 @@ export default function PeopleReview() {
     acceptSuggestedRoles, peopleAutoSkippedKey, setPeopleAutoSkippedKey,
   } = useStore();
 
+  const stillHere = useStillHere();
   const isPaste = inputMode === 'paste';
   const fetchPeople = isPaste ? api.textPeople : api.deidentifyPeople;
   const fetchLabels = isPaste ? api.textLabels : api.deidentifyLabels;
@@ -91,13 +93,15 @@ export default function PeopleReview() {
     let cancelled = false;
     fetchPeople(requestBody())
       .then((res) => {
-        if (cancelled) return;
+        // This screen can still be fading out: an empty answer then would
+        // move the user on from wherever they went.
+        if (cancelled || !stillHere()) return;
         setPeople(res.people);
         setRoleOptions(res.roles);
         setLabels(Object.fromEntries(res.people.map((p) => [p.full_name, p.label])));
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (cancelled || !stillHere()) return;
         // The backend cache may be gone — force a fresh detection next time,
         // or the wizard loops with no way forward (CLAUDE.md rule 41).
         if (/no cached detection data/i.test((e as Error)?.message ?? '')) {
@@ -105,7 +109,7 @@ export default function PeopleReview() {
         }
         setLoadFailed(friendlyError(e));
       })
-      .finally(() => { if (!cancelled) setLoading(false); });
+      .finally(() => { if (!cancelled && stillHere()) setLoading(false); });
     return () => { cancelled = true; };
   }, [attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -260,7 +264,7 @@ export default function PeopleReview() {
       } catch { /* preview only: the run itself applies the same check */ } finally {
         setChecking(false);
       }
-      if (useStore.getState().currentScreen !== 'people_review') return;
+      if (!stillHere()) return;
     }
     // What the lists SHOW is what the run uses, so commit it.
     acceptSuggestedRoles(effectiveRoleMap(people ?? [], chosen, ignoredPeople));
