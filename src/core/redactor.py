@@ -368,6 +368,13 @@ def _visible_names(texts: List[str], haystack: str) -> List[str]:
             if len(t.strip()) >= 2 and _pii_visible_in_text(t, readings)]
 
 
+def _match_key(text: str) -> str:
+    """One key for texts every matcher treats alike: "Li" and "LI" are two
+    texts (rule 7), "Zorro" and "ZORRO" one."""
+    folded = _fold_text(text.strip())
+    return folded if case_mode(folded) == EXACT else folded.lower()
+
+
 # How the text layer is read for matching. The same for removal and for the
 # check, so what one sees the other does.
 _TEXT_FLAGS = fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_PRESERVE_LIGATURES
@@ -541,8 +548,8 @@ class PDFRedactor:
                 if item.bbox:
                     bbox_items_by_page.setdefault(item.page_num, []).append(item)
                 text = item.text.strip()
-                if text and text.lower() not in seen_texts:
-                    seen_texts.add(text.lower())
+                if text and _match_key(text) not in seen_texts:
+                    seen_texts.add(_match_key(text))
                     search_texts.append(text)
 
             ocr_redacted_count = 0
@@ -1066,10 +1073,19 @@ class PDFRedactor:
         """
         redacted_count = 0
 
+        # The words as one text, for names whose parts OCR joins or divides
+        # differently from the way they were selected.
+        joined, owner = "", []   # owner[i]: which word character i belongs to
+        for index, (word, _) in enumerate(ocr_words):
+            joined += word + " "
+            owner += [index] * (len(word) + 1)
+        readings = _Readings(joined)
+
         for item in items:
             pii_text = item.text.strip()
             if len(pii_text) < 2:
                 continue
+            drawn = set()   # indexes of the words covered for this item
 
             # Two-letter PII keeps its case ("Do" the surname, not "do"), so
             # the OCR word is compared as written too — see _is_case_sensitive_pii.
@@ -1079,7 +1095,7 @@ class PDFRedactor:
 
             if len(pii_words) == 1:
                 # Single-word PII: match individual OCR words
-                for ocr_word, pixel_bbox in ocr_words:
+                for index, (ocr_word, pixel_bbox) in enumerate(ocr_words):
                     # A lowercase "young" is the word, not the surname Young
                     # (case_rules). Checked before every branch below, the
                     # fuzzy one included: "young" is one letter from "Young"
@@ -1104,6 +1120,7 @@ class PDFRedactor:
                             fill="black",
                         )
                         redacted_count += 1
+                        drawn.add(index)
             else:
                 # Multi-word PII (e.g. "Joe Bloggs"): find consecutive OCR words
                 for start_idx in range(len(ocr_words) - len(pii_words) + 1):
@@ -1130,6 +1147,22 @@ class PDFRedactor:
                             fill="black",
                         )
                         redacted_count += 1
+                        drawn.update(range(start_idx, start_idx + len(pii_words)))
+
+            # "Smith-Jones" for "Smith Jones" and the reverse, and a comma
+            # inside an address: the verifiers read these as the same text.
+            if len([t for t in re.split(_PII_SEP + r"+", _fold_text(pii_text)) if t]) > 1:
+                for start, end in _name_spans(pii_text, readings):
+                    words = set(owner[start:end]) - drawn
+                    for index in words:
+                        x0, y0, x1, y1 = ocr_words[index][1]
+                        draw.rectangle(
+                            [x0 - padding, y0 - padding, x1 + padding, y1 + padding],
+                            fill="black",
+                        )
+                    if words:
+                        redacted_count += 1
+                        drawn |= words
 
         return redacted_count
 
