@@ -24,6 +24,8 @@ _project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_project_root / "src" / "core"))
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -54,6 +56,7 @@ from src.core.text_pdf import render as render_text_pdf
 from backend import API_VERSION
 from backend.run_state import RunInProgress, RunState, path_key
 from backend.schemas import (
+    UNUSABLE_PATH,
     ConversionResultsResponse,
     DependencyStatusResponse,
     DiscardResponse,
@@ -146,6 +149,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def refuse_bad_request(request: Request, exc: RequestValidationError):
+    """A path no file can have is a 400 in plain words. The rest is as usual."""
+    if any(e["type"] == UNUSABLE_PATH for e in exc.errors()):
+        return JSONResponse(status_code=400, content={
+            "detail": "That file or folder name can't be used. Choose it again."})
+    return await request_validation_exception_handler(request, exc)
+
 
 # ── In-memory cache for detection results ─────────────────────────────────
 # The detection step produces PIIMatch objects with bboxes etc. that the
@@ -870,15 +883,32 @@ def _resolve_cached_selections(documents: List[str], selected_keys: List[str]):
             )
         detected_pii[Path(doc_path_str)] = cached
 
+    selected = set(selected_keys)
     user_selections: Dict[str, bool] = {}
     for doc_path_str in documents:
         doc_path = Path(doc_path_str)
         matches = detected_pii[doc_path].get("matches", [])
         for idx in range(len(matches)):
             # The frontend sends keys as "doc_path_idx"
-            user_selections[f"{doc_path}_{idx}"] = f"{doc_path_str}_{idx}" in selected_keys
+            user_selections[f"{doc_path}_{idx}"] = f"{doc_path_str}_{idx}" in selected
 
     return detected_pii, user_selections
+
+
+def _refuse_unknown_keys(documents: List[str], selected_keys: List[str]) -> None:
+    """
+    400 if anything selected is not in the scan results. Passed over, it would
+    be left readable in a run that says it worked.
+    """
+    known = {f"{doc}_{i}" for doc in documents
+             for i in range(len(_detection_cache.get(doc, {}).get("matches", [])))}
+    unknown = len(set(selected_keys) - known)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{unknown} of the selected items {'is' if unknown == 1 else 'are'} not in "
+                   "the scan results, so nothing was changed. Scan again, then review.",
+        )
 
 
 def _typed_lowercase_words(detected_pii: Dict[Path, dict], user_selections: Dict[str, bool]):
@@ -913,6 +943,7 @@ def _redact(req: RedactRequest) -> RedactionResultsResponse:
     detected_pii, user_selections = _resolve_cached_selections(
         req.documents, req.selected_keys
     )
+    _refuse_unknown_keys(req.documents, req.selected_keys)
 
     unprocessed, unprocessed_known = _unprocessed_for(folder_path)
 
@@ -1099,6 +1130,7 @@ def clean_text(req: CleanTextRequest):
             detail="No cached detection data for the pasted text. Run detection first.",
         )
 
+    _refuse_unknown_keys([PASTE_KEY], req.selected_keys)
     text = cached["text_data"]["pages"][1]["text"]
     matches = cached["matches"]
     chosen = set(req.selected_keys)
@@ -1209,6 +1241,14 @@ def save_text(req: SaveTextRequest):
     if out.is_symlink():
         raise HTTPException(status_code=400, detail="Unsupported file type.")
 
+    try:
+        req.text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise HTTPException(
+            status_code=400,
+            detail="That text has a character that can't be saved. Clean the text again.",
+        ) from None
+
     unsupported: list = []
     try:
         if req.kind == "txt":
@@ -1248,6 +1288,7 @@ def deidentify_documents(req: DeidentifyRequestBody):
 
 def _deidentify(req: DeidentifyRequestBody) -> DeidentifyResultsResponse:
     request = _deidentify_request_from(req)
+    _refuse_unknown_keys(req.documents, req.selected_keys)
     unprocessed, request.unprocessed_files_known = _unprocessed_for(request.folder_path)
     # Paths only: the reasons can quote a path, and this log is shareable.
     request.unprocessed_files = [Path(p) for p, _ in unprocessed]

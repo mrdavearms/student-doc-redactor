@@ -3,8 +3,35 @@ Pydantic request/response models for the FastAPI backend.
 These translate between JSON-friendly shapes and the service layer's dataclasses.
 """
 
-from pydantic import BaseModel
-from typing import Dict, List, Optional
+import errno
+import os
+
+from pydantic import AfterValidator, BaseModel
+from pydantic_core import PydanticCustomError
+from typing import Annotated, Dict, List, Optional
+
+UNUSABLE_PATH = "unusable_path"
+
+
+def _usable_path(value: str) -> str:
+    """
+    Refuse what no file can be called: a NUL, half a character, too long a
+    name. Each made some later step raise, a few of them half way through.
+    Whether the file exists is for the route to say.
+    """
+    try:
+        os.lstat(value)
+    except ValueError:
+        raise PydanticCustomError(UNUSABLE_PATH, "unusable path") from None
+    except OSError as e:
+        if e.errno == errno.ENAMETOOLONG:
+            raise PydanticCustomError(UNUSABLE_PATH, "unusable path") from None
+    return value
+
+
+# For every path in a request. /api/preview keeps a plain string: it answers
+# 403 to anything it did not offer.
+RequestPath = Annotated[str, AfterValidator(_usable_path)]
 
 
 # ── Dependency Check ──────────────────────────────────────────────────────
@@ -22,12 +49,12 @@ class DependencyStatusResponse(BaseModel):
 # ── Folder Processing (Conversion) ────────────────────────────────────────
 
 class ProcessFolderRequest(BaseModel):
-    folder_path: str
+    folder_path: RequestPath
 
 
 class ProcessFileRequest(BaseModel):
     """Single-document mode — one file instead of a whole folder."""
-    file_path: str
+    file_path: RequestPath
 
 
 class SkippedFile(BaseModel):
@@ -61,7 +88,7 @@ class ConversionResultsResponse(BaseModel):
 # ── PII Detection ─────────────────────────────────────────────────────────
 
 class DetectPIIRequest(BaseModel):
-    pdf_paths: List[str]
+    pdf_paths: List[RequestPath]
     student_name: str
     parent_names: List[str] = []
     family_names: List[str] = []
@@ -118,7 +145,7 @@ class SaveTextRequest(BaseModel):
     is byte-for-byte what the user was shown and approved.
     """
     text: str
-    path: str
+    path: RequestPath
     kind: str  # 'pdf' | 'txt'
 
 
@@ -191,14 +218,14 @@ class AddManualPIIResponse(BaseModel):
 # ── Redaction ─────────────────────────────────────────────────────────────
 
 class RedactRequest(BaseModel):
-    folder_path: str
+    folder_path: RequestPath
     student_name: str
-    documents: List[str]  # PDF paths
+    documents: List[RequestPath]  # PDF paths
     selected_keys: List[str]  # ["<doc_path>_<idx>", ...]
     folder_action: Optional[str] = None  # 'overwrite' | 'new' | None
-    custom_output_path: Optional[str] = None  # User-chosen output folder
+    custom_output_path: Optional[RequestPath] = None  # User-chosen output folder
     # User-chosen output filename from the Save As dialog (single document only)
-    custom_output_filename: Optional[str] = None
+    custom_output_filename: Optional[RequestPath] = None
     parent_names: List[str] = []
     family_names: List[str] = []
     organisation_names: List[str] = []
@@ -265,13 +292,13 @@ class DeidentifyRequestBody(BaseModel):
     reinterpreted: it drops header/footer-zone text from the output instead of
     blanking those zones in a PDF.
     """
-    folder_path: str
+    folder_path: RequestPath
     student_name: str
-    documents: List[str]
+    documents: List[RequestPath]
     selected_keys: List[str]  # ["<doc_path>_<idx>", ...]
     folder_action: Optional[str] = None
-    custom_output_path: Optional[str] = None
-    custom_output_filename: Optional[str] = None
+    custom_output_path: Optional[RequestPath] = None
+    custom_output_filename: Optional[RequestPath] = None
     parent_names: List[str] = []
     family_names: List[str] = []
     organisation_names: List[str] = []
@@ -367,8 +394,8 @@ class RunProgressResponse(BaseModel):
 
 
 class ReadOutputRequest(BaseModel):
-    output_folder: str
-    file_path: str
+    output_folder: RequestPath
+    file_path: RequestPath
 
 
 class ReadOutputResponse(BaseModel):
@@ -391,7 +418,7 @@ class PreviewResponse(BaseModel):
 # ── Utility ───────────────────────────────────────────────────────────────
 
 class OpenFolderRequest(BaseModel):
-    folder_path: str
+    folder_path: RequestPath
 
 
 class HealthResponse(BaseModel):
@@ -407,7 +434,7 @@ class HealthResponse(BaseModel):
 # ── Cleanup ──────────────────────────────────────────────────────────────
 
 class CleanupListRequest(BaseModel):
-    output_path: str
+    output_path: RequestPath
 
 
 class CleanupListResponse(BaseModel):
@@ -415,8 +442,8 @@ class CleanupListResponse(BaseModel):
 
 
 class CleanupRequest(BaseModel):
-    output_folder: str
-    file_paths: List[str]
+    output_folder: RequestPath
+    file_paths: List[RequestPath]
 
 
 class CleanupFailure(BaseModel):
