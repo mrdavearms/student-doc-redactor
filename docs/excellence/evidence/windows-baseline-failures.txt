@@ -1,0 +1,565 @@
+================================== FAILURES ===================================
+___________________ test_detect_bad_path_still_returns_400 ____________________
+
+    def test_detect_bad_path_still_returns_400():
+        """A genuine client error (missing file) must remain a 400, not become a 500."""
+        resp = client.post("/api/pii/detect", json={
+            "pdf_paths": ["/no/such/file.pdf"],
+            "student_name": "Joe Bloggs",
+            "parent_names": [],
+            "family_names": [],
+            "organisation_names": [],
+        })
+>       assert resp.status_code == 400
+E       assert 403 == 400
+E        +  where 403 = <Response [403 Forbidden]>.status_code
+
+tests\test_backend_redact.py:195: AssertionError
+_ TestPrivateProfile.test_soffice_gets_a_profile_under_the_temp_root_not_the_users_folder _
+
+self = <test_document_converter.TestPrivateProfile object at 0x0000016E4982F110>
+tmp_path = WindowsPath('C:/Users/runneradmin/AppData/Local/Temp/pytest-of-runneradmin/pytest-0/test_soffice_gets_a_profile_un0')
+
+    def test_soffice_gets_a_profile_under_the_temp_root_not_the_users_folder(self, tmp_path):
+        calls = []
+        docx = tmp_path / "docs" / "Billy Bob report.docx"
+        docx.parent.mkdir()
+        with patch('document_converter.subprocess.run', _run_recording(calls)):
+            _converter().convert_to_pdf(docx, tmp_path / "out")
+    
+        cmd = calls[0]
+        env_args = [a for a in cmd if a.startswith('-env:UserInstallation=')]
+        assert len(env_args) == 1, cmd
+        uri = env_args[0].split('=', 1)[1]
+        assert uri.startswith('file://')
+        profile = Path(uri[len('file://'):])
+>       assert profile.is_relative_to(document_converter._temp_root())
+E       AssertionError: assert False
+E        +  where False = is_relative_to(WindowsPath('C:/Users/RUNNER~1/AppData/Local/Temp/redaction-tool-py-lk2r45l9'))
+E        +    where is_relative_to = WindowsPath('/C:/Users/RUNNER~1/AppData/Local/Temp/redaction-tool-py-lk2r45l9/lo-profile').is_relative_to
+E        +    and   WindowsPath('C:/Users/RUNNER~1/AppData/Local/Temp/redaction-tool-py-lk2r45l9') = <function _temp_root at 0x0000016E4946DEE0>()
+E        +      where <function _temp_root at 0x0000016E4946DEE0> = document_converter._temp_root
+
+tests\test_document_converter.py:49: AssertionError
+__________ TestLockedProfile.test_profile_written_before_conversion ___________
+
+self = <test_document_converter.TestLockedProfile object at 0x0000016E493A0410>
+tmp_path = WindowsPath('C:/Users/runneradmin/AppData/Local/Temp/pytest-of-runneradmin/pytest-0/test_profile_written_before_co0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000016E1BDE60B0>
+
+    def test_profile_written_before_conversion(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(document_converter, '_TEMP_ROOT', tmp_path / 'root')
+        (tmp_path / 'root').mkdir()
+        seen = {}
+    
+        def fake_run(cmd, **kwargs):
+            uri = [a for a in cmd if a.startswith('-env:UserInstallation=')][0]
+            profile = Path(uri.split('=', 1)[1][len('file://'):])
+            xcu = profile / 'user' / 'registrymodifications.xcu'
+            seen['text'] = xcu.read_text(encoding='utf-8') if xcu.exists() else None
+            return SimpleNamespace(returncode=1, stdout='', stderr='x')
+    
+        with patch('document_converter.subprocess.run', fake_run):
+            _converter().convert_to_pdf(tmp_path / 'Billy Bob.docx', tmp_path / 'out')
+    
+>       assert seen['text'] is not None, "profile was not written before soffice ran"
+E       AssertionError: profile was not written before soffice ran
+E       assert None is not None
+
+tests\test_document_converter.py:152: AssertionError
+_ TestEndToEndWithRealTesseract.test_name_and_phone_in_a_pasted_screenshot_are_found_and_redacted _
+
+self = <test_image_ocr_detection.TestEndToEndWithRealTesseract object at 0x0000016E493A2490>
+tmp_path = WindowsPath('C:/Users/runneradmin/AppData/Local/Temp/pytest-of-runneradmin/pytest-0/test_name_and_phone_in_a_paste0')
+
+    def test_name_and_phone_in_a_pasted_screenshot_are_found_and_redacted(self, tmp_path):
+        pdf = tmp_path / "report.pdf"
+        _pdf_with_image(pdf, image=_png(["From: Priya Raman", "Phone: 0412 345 678"]))
+    
+        # Regex-only detection so the test does not depend on spaCy: the
+        # teacher is entered as a parent name, the phone is structured PII.
+        service = DetectionService(student_name="Billy Bob", parent_names=["Priya Raman"])
+        matches = service.detect_all([pdf]).pii_by_document[pdf].matches
+        texts = {m.text for m in matches}
+>       assert "Priya Raman" in texts
+E       AssertionError: assert 'Priya Raman' in {'0412345 678', 'Billy', 'Billy Bob', 'Bob', 'Paman', 'Priya', ...}
+
+tests\test_image_ocr_detection.py:156: AssertionError
+------------------------------ Captured log call ------------------------------
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - CreditCardRecognizer supported languages: es, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - CreditCardRecognizer supported languages: it, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - CreditCardRecognizer supported languages: pl, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - EsNifRecognizer supported languages: es, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - EsNieRecognizer supported languages: es, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - ItDriverLicenseRecognizer supported languages: it, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - ItFiscalCodeRecognizer supported languages: it, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - ItVatCodeRecognizer supported languages: it, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - ItIdentityCardRecognizer supported languages: it, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - ItPassportRecognizer supported languages: it, registry supported languages: en
+WARNING  presidio-analyzer:recognizers_loader_utils.py:168 Recognizer not added to registry because language is not supported by registry - PlPeselRecognizer supported languages: pl, registry supported languages: en
+WARNING  presidio-analyzer:spacy_nlp_engine.py:272 Entity CARDINAL is not mapped to a Presidio entity, but keeping anyway. Add to `NerModelConfiguration.labels_to_ignore` to remove.
+__________ TestSessionStateInit.test_organisation_names_initialised ___________
+
+args = (<test_session_state.TestSessionStateInit object at 0x0000016E4C375A90>,)
+keywargs = {}
+
+    @wraps(func)
+    def patched(*args, **keywargs):
+>       with self.decoration_helper(patched,
+                                    args,
+                                    keywargs) as (newargs, newkeywargs):
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\unittest\mock.py:1429: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\contextlib.py:141: in __enter__
+    return next(self.gen)
+           ^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\unittest\mock.py:1411: in decoration_helper
+    arg = exit_stack.enter_context(patching)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\contextlib.py:530: in enter_context
+    result = _enter(cm)
+             ^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\unittest\mock.py:1487: in __enter__
+    self.target = self.getter()
+                  ^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\pkgutil.py:513: in resolve_name
+    mod = importlib.import_module(modname)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+name = 'streamlit', package = None
+
+    def import_module(name, package=None):
+        """Import a module.
+    
+        The 'package' argument is required when performing a relative import. It
+        specifies the package to use as the anchor point from which to resolve the
+        relative import to an absolute import.
+    
+        """
+        level = 0
+        if name.startswith('.'):
+            if not package:
+                raise TypeError("the 'package' argument is required to perform a "
+                                f"relative import for {name!r}")
+            for character in name:
+                if character != '.':
+                    break
+                level += 1
+>       return _bootstrap._gcd_import(name[level:], package, level)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ModuleNotFoundError: No module named 'streamlit'
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\importlib\__init__.py:88: ModuleNotFoundError
+_________ TestSessionStateInit.test_redact_header_footer_initialised __________
+
+args = (<test_session_state.TestSessionStateInit object at 0x0000016E4C375BD0>,)
+keywargs = {}
+
+    @wraps(func)
+    def patched(*args, **keywargs):
+>       with self.decoration_helper(patched,
+                                    args,
+                                    keywargs) as (newargs, newkeywargs):
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\unittest\mock.py:1429: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\contextlib.py:141: in __enter__
+    return next(self.gen)
+           ^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\unittest\mock.py:1411: in decoration_helper
+    arg = exit_stack.enter_context(patching)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\contextlib.py:530: in enter_context
+    result = _enter(cm)
+             ^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\unittest\mock.py:1487: in __enter__
+    self.target = self.getter()
+                  ^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\pkgutil.py:513: in resolve_name
+    mod = importlib.import_module(modname)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+name = 'streamlit', package = None
+
+    def import_module(name, package=None):
+        """Import a module.
+    
+        The 'package' argument is required when performing a relative import. It
+        specifies the package to use as the anchor point from which to resolve the
+        relative import to an absolute import.
+    
+        """
+        level = 0
+        if name.startswith('.'):
+            if not package:
+                raise TypeError("the 'package' argument is required to perform a "
+                                f"relative import for {name!r}")
+            for character in name:
+                if character != '.':
+                    break
+                level += 1
+>       return _bootstrap._gcd_import(name[level:], package, level)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ModuleNotFoundError: No module named 'streamlit'
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\importlib\__init__.py:88: ModuleNotFoundError
+____________ TestFileEndpoints.test_validate_reports_missing_file _____________
+
+self = <test_single_document.TestFileEndpoints object at 0x0000016E4BF33680>
+
+    def test_validate_reports_missing_file(self):
+        body = client.post("/api/file/validate",
+                           json={"file_path": "/no/such/file.pdf"}).json()
+>       assert body["exists"] is False
+               ^^^^^^^^^^^^^^
+E       KeyError: 'exists'
+
+tests\test_single_document.py:116: KeyError
+____________ TestFolderHolds.test_folder_holds_symlink_then_dotdot ____________
+
+self = <test_single_document.TestFolderHolds object at 0x0000016E4C2F6060>
+tmp_path = WindowsPath('C:/Users/runneradmin/AppData/Local/Temp/pytest-of-runneradmin/pytest-0/test_folder_holds_symlink_then0')
+
+    def test_folder_holds_symlink_then_dotdot(self, tmp_path):
+        from src.core.redactor import folder_holds
+        out = tmp_path / "out"
+        elsewhere = tmp_path / "elsewhere"
+        (elsewhere / "dir").mkdir(parents=True)
+        (elsewhere / "src").mkdir()
+        out.mkdir()
+        (out / "link").symlink_to(elsewhere / "dir", target_is_directory=True)
+        # Really tmp/elsewhere/src: ".." is applied AFTER the link is followed.
+        inner = out / "link" / ".." / "src"
+        assert folder_holds(elsewhere, inner) is True
+>       assert folder_holds(out, inner) is False
+E       AssertionError: assert True is False
+E        +  where True = <function folder_holds at 0x0000016E48F8EC00>(WindowsPath('C:/Users/runneradmin/AppData/Local/Temp/pytest-of-runneradmin/pytest-0/test_folder_holds_symlink_then0/out'), WindowsPath('C:/Users/runneradmin/AppData/Local/Temp/pytest-of-runneradmin/pytest-0/test_folder_holds_symlink_then0/out/link/../src'))
+
+tests\test_single_document.py:343: AssertionError
+_____________ TestWidgetRedaction.test_non_pii_widgets_preserved ______________
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpgd8sego9'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x0000016E1E118900>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            if not isinstance(err, FileNotFoundError):
+                onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except FileNotFoundError:
+                    continue
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpgd8sego9\\input.pdf'
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\shutil.py:625: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_widget_redaction.TestWidgetRedaction object at 0x0000016E4C377D90>
+
+    def test_non_pii_widgets_preserved(self):
+        """Widgets that don't contain redacted PII should remain untouched."""
+>       with tempfile.TemporaryDirectory() as tmp:
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_widget_redaction.py:69: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:952: in __exit__
+    self.cleanup()
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:956: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:936: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\shutil.py:790: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\shutil.py:629: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpgd8sego9\\input.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        # On DragonFly BSD, UF_NOUNLINK removal fails with EISDIR, not EPERM.
+        if isinstance(exc, (PermissionError, IsADirectoryError)):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpgd8sego9\\input.pdf'
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:911: PermissionError
+__________ TestWidgetRedaction.test_multiple_pii_widgets_all_deleted __________
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp5ny_o45q'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x0000016E1E11B420>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            if not isinstance(err, FileNotFoundError):
+                onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except FileNotFoundError:
+                    continue
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp5ny_o45q\\input.pdf'
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\shutil.py:625: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_widget_redaction.TestWidgetRedaction object at 0x0000016E4C318180>
+
+    def test_multiple_pii_widgets_all_deleted(self):
+        """All widgets containing any redacted PII should be deleted."""
+>       with tempfile.TemporaryDirectory() as tmp:
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_widget_redaction.py:118: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:952: in __exit__
+    self.cleanup()
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:956: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:936: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\shutil.py:790: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\shutil.py:629: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp5ny_o45q\\input.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        # On DragonFly BSD, UF_NOUNLINK removal fails with EISDIR, not EPERM.
+        if isinstance(exc, (PermissionError, IsADirectoryError)):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp5ny_o45q\\input.pdf'
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\tempfile.py:911: PermissionError
+___________ TestZoneRedaction.test_header_text_removed_when_enabled ___________
+
+self = <test_zone_redaction.TestZoneRedaction object at 0x0000016E4C464050>
+
+    def test_header_text_removed_when_enabled(self):
+        """Text in top 12% of page should be gone after zone redaction."""
+>       pdf_path = _create_pdf_with_text([
+            ("SCHOOL LETTERHEAD", 0.05),   # In header zone (5% from top)
+            ("Main body text here", 0.50),  # In body (50%)
+        ])
+
+tests\test_zone_redaction.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_zone_redaction.py:34: in _create_pdf_with_text
+    doc.save(tmp.name)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\__init__.py:6528: in save
+    mupdf.pdf_save_document(pdf, filename, opts)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+doc = <pymupdf.mupdf.PdfDocument; proxy of <Swig Object of type 'mupdf::PdfDocument *' at 0x0000016E1E18D3B0> >
+filename = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp_fzk9z9_.pdf'
+opts = (do_incremental=0 do_pretty=0 do_ascii=0 do_compress=0 do_compress_images=0 do_compress_fonts=0 do_decompress=0 do_gar...ions=4095 opwd_utf8= upwd_utf8= do_snapshot=0 do_preserve_metadata=1 do_use_objstms=0 compression_effort=0 do_labels=0)
+
+    def pdf_save_document(doc, filename, opts):
+        r"""Class-aware wrapper for `::pdf_save_document()`."""
+>       return _mupdf.pdf_save_document(doc, filename, opts)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pymupdf.mupdf.FzErrorSystem: code=2: cannot remove file 'C:\Users\RUNNER~1\AppData\Local\Temp\tmp_fzk9z9_.pdf': Permission denied
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\mupdf.py:57790: FzErrorSystem
+___________ TestZoneRedaction.test_footer_text_removed_when_enabled ___________
+
+self = <test_zone_redaction.TestZoneRedaction object at 0x0000016E4C464410>
+
+    def test_footer_text_removed_when_enabled(self):
+        """Text in bottom 8% of page should be gone after zone redaction."""
+>       pdf_path = _create_pdf_with_text([
+            ("Main body text here", 0.50),
+            ("123 School St, Sydney NSW 2000", 0.96),  # In footer zone
+        ])
+
+tests\test_zone_redaction.py:66: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_zone_redaction.py:34: in _create_pdf_with_text
+    doc.save(tmp.name)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\__init__.py:6528: in save
+    mupdf.pdf_save_document(pdf, filename, opts)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+doc = <pymupdf.mupdf.PdfDocument; proxy of <Swig Object of type 'mupdf::PdfDocument *' at 0x0000016E1C41C0B0> >
+filename = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp0vmflby7.pdf'
+opts = (do_incremental=0 do_pretty=0 do_ascii=0 do_compress=0 do_compress_images=0 do_compress_fonts=0 do_decompress=0 do_gar...ions=4095 opwd_utf8= upwd_utf8= do_snapshot=0 do_preserve_metadata=1 do_use_objstms=0 compression_effort=0 do_labels=0)
+
+    def pdf_save_document(doc, filename, opts):
+        r"""Class-aware wrapper for `::pdf_save_document()`."""
+>       return _mupdf.pdf_save_document(doc, filename, opts)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pymupdf.mupdf.FzErrorSystem: code=2: cannot remove file 'C:\Users\RUNNER~1\AppData\Local\Temp\tmp0vmflby7.pdf': Permission denied
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\mupdf.py:57790: FzErrorSystem
+___________ TestZoneRedaction.test_zones_not_redacted_when_disabled ___________
+
+self = <test_zone_redaction.TestZoneRedaction object at 0x0000016E4C3182B0>
+
+    def test_zones_not_redacted_when_disabled(self):
+        """When redact_header_footer=False, header/footer text should survive."""
+>       pdf_path = _create_pdf_with_text([
+            ("SCHOOL LETTERHEAD", 0.05),
+            ("Main body text here", 0.50),
+        ])
+
+tests\test_zone_redaction.py:88: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_zone_redaction.py:34: in _create_pdf_with_text
+    doc.save(tmp.name)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\__init__.py:6528: in save
+    mupdf.pdf_save_document(pdf, filename, opts)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+doc = <pymupdf.mupdf.PdfDocument; proxy of <Swig Object of type 'mupdf::PdfDocument *' at 0x0000016E1E3A2B30> >
+filename = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpktb07125.pdf'
+opts = (do_incremental=0 do_pretty=0 do_ascii=0 do_compress=0 do_compress_images=0 do_compress_fonts=0 do_decompress=0 do_gar...ions=4095 opwd_utf8= upwd_utf8= do_snapshot=0 do_preserve_metadata=1 do_use_objstms=0 compression_effort=0 do_labels=0)
+
+    def pdf_save_document(doc, filename, opts):
+        r"""Class-aware wrapper for `::pdf_save_document()`."""
+>       return _mupdf.pdf_save_document(doc, filename, opts)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pymupdf.mupdf.FzErrorSystem: code=2: cannot remove file 'C:\Users\RUNNER~1\AppData\Local\Temp\tmpktb07125.pdf': Permission denied
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\mupdf.py:57790: FzErrorSystem
+___________ TestZoneRedaction.test_zone_redaction_default_is_false ____________
+
+self = <test_zone_redaction.TestZoneRedaction object at 0x0000016E4C3183E0>
+
+    def test_zone_redaction_default_is_false(self):
+        """Default behaviour should NOT redact zones (backwards compatible)."""
+>       pdf_path = _create_pdf_with_text([
+            ("SCHOOL LETTERHEAD", 0.05),
+            ("Main body text here", 0.50),
+        ])
+
+tests\test_zone_redaction.py:109: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_zone_redaction.py:34: in _create_pdf_with_text
+    doc.save(tmp.name)
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\__init__.py:6528: in save
+    mupdf.pdf_save_document(pdf, filename, opts)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+doc = <pymupdf.mupdf.PdfDocument; proxy of <Swig Object of type 'mupdf::PdfDocument *' at 0x0000016E1E5872F0> >
+filename = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpxfv56m3m.pdf'
+opts = (do_incremental=0 do_pretty=0 do_ascii=0 do_compress=0 do_compress_images=0 do_compress_fonts=0 do_decompress=0 do_gar...ions=4095 opwd_utf8= upwd_utf8= do_snapshot=0 do_preserve_metadata=1 do_use_objstms=0 compression_effort=0 do_labels=0)
+
+    def pdf_save_document(doc, filename, opts):
+        r"""Class-aware wrapper for `::pdf_save_document()`."""
+>       return _mupdf.pdf_save_document(doc, filename, opts)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pymupdf.mupdf.FzErrorSystem: code=2: cannot remove file 'C:\Users\RUNNER~1\AppData\Local\Temp\tmpxfv56m3m.pdf': Permission denied
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\mupdf.py:57790: FzErrorSystem
+___________ TestZoneRedaction.test_zone_redaction_runs_on_all_pages ___________
+
+self = <test_zone_redaction.TestZoneRedaction object at 0x0000016E4C2E43B0>
+
+    def test_zone_redaction_runs_on_all_pages(self):
+        """Zone redaction should apply to EVERY page, not just pages with PII."""
+        doc = fitz.open()
+        for i in range(3):
+            page = doc.new_page(width=595, height=842)
+            page.insert_text(fitz.Point(50, 42), f"HEADER PAGE {i+1}", fontsize=12)
+            page.insert_text(fitz.Point(50, 421), f"Body page {i+1}", fontsize=12)
+    
+        tmp = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False)
+>       doc.save(tmp.name)
+
+tests\test_zone_redaction.py:138: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\__init__.py:6528: in save
+    mupdf.pdf_save_document(pdf, filename, opts)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+doc = <pymupdf.mupdf.PdfDocument; proxy of <Swig Object of type 'mupdf::PdfDocument *' at 0x0000016E1E95A0B0> >
+filename = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpyb92av7j.pdf'
+opts = (do_incremental=0 do_pretty=0 do_ascii=0 do_compress=0 do_compress_images=0 do_compress_fonts=0 do_decompress=0 do_gar...ions=4095 opwd_utf8= upwd_utf8= do_snapshot=0 do_preserve_metadata=1 do_use_objstms=0 compression_effort=0 do_labels=0)
+
+    def pdf_save_document(doc, filename, opts):
+        r"""Class-aware wrapper for `::pdf_save_document()`."""
+>       return _mupdf.pdf_save_document(doc, filename, opts)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pymupdf.mupdf.FzErrorSystem: code=2: cannot remove file 'C:\Users\RUNNER~1\AppData\Local\Temp\tmpyb92av7j.pdf': Permission denied
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\pymupdf\mupdf.py:57790: FzErrorSystem
+============================== warnings summary ===============================
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\anyio\pytest_plugin.py:14
+  C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\anyio\pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\fastapi\testclient.py:1
+  C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_common_word_names.py::TestScannedPageLowercaseMisread::test_redact_succeeds_and_warns
+  C:\hostedtoolcache\windows\Python\3.13.17\x64\Lib\site-packages\_pytest\fixtures.py:1392: PytestRemovedIn10Warning: Class-scoped fixtures defined as instance methods are deprecated.
+  Instance attributes set in the 'misread' fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use a @classmethod decorator below @pytest.fixture and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [1] tests\test_document_converter.py:229: LibreOffice not installed
+SKIPPED [1] tests\test_document_converter.py:267: LibreOffice not installed
+15 failed, 969 passed, 2 skipped, 3 warnings in 60.34s (0:01:00)
+##[error]Process completed with exit code 1.

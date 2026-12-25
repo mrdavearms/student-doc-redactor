@@ -19,6 +19,8 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 ## Wave 2
 
+- W Windows test failures (new, found by the first Windows run): TODO. Baseline run 51757045719 on the v1.9.7 code: Windows 15 failed / 969 passed; macOS 2 failed (both Streamlit tests, removed by D). Log: `evidence/windows-baseline-failures.txt`
+
 - E Engine interface: TODO
 - F First screens: TODO
 
