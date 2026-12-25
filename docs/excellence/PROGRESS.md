@@ -24,6 +24,8 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 - E Engine interface: DOING
 - F First screens: DOING
 
+- A2 Fixes from the independent review of A: DOING. Confirmed findings: (1 HIGH, old) a form field can keep a name and the file passes; (2, old) stored image skipped when the render cannot read it; (3, new) failed Save As re-run leaves an older file under the trusted name; (4, old) rotated scanned pages damaged; (6) names left in filenames (capitals two-letter, joined, accent variants); (8) log lost if chmod refused. Finding 5 (case collision in redact) and 7 (de-identify wiring) are with E. Reviewer scripts: scratchpad `review-a/`
+
 ## Wave 3
 
 - G Review screen: TODO
