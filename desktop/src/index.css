@@ -1,51 +1,122 @@
 @import "tailwindcss";
 
+/*
+ * "Ink and Paper" design tokens (docs/excellence/PLAN.md).
+ * The hex values are read by tests/ui/contrast.test.ts, so keep one token per
+ * line in the form `--color-name: #RRGGBB;`.
+ */
 @theme {
-  --color-primary-50: #eff6ff;
-  --color-primary-100: #dbeafe;
-  --color-primary-200: #bfdbfe;
-  --color-primary-300: #93c5fd;
-  --color-primary-400: #60a5fa;
-  --color-primary-500: #3b82f6;
-  --color-primary-600: #2563eb;
-  --color-primary-700: #1d4ed8;
-  --color-primary-800: #1e40af;
-  --color-primary-900: #1e3a8a;
+  --color-paper: #F7F5F0;
+  --color-surface: #FFFFFF;
+  --color-ink: #1C2331;
+  --color-muted: #545B69;
+  --color-accent: #14666B;
+  --color-accent-strong: #0F4F53;
+  --color-success: #1E6B45;
+  --color-success-tint: #E6F2EA;
+  --color-warning: #8A5300;
+  --color-warning-tint: #FBF0DA;
+  --color-danger: #A52A2A;
+  --color-danger-tint: #FBE9E7;
+  --color-navy: #1B2747;
+  --color-navy-muted: #B9C2D6;
+  --color-highlight: #FCE9A8;
+  --color-line: #D9D5CC;
+  --color-control-line: #7F8593;
+  --color-bar: #111111;
 
-  --color-surface: #f8fafc;
-  --color-surface-raised: #ffffff;
+  /* Old ramp, re-pointed to the accent family so pages that have not moved to
+     the tokens above still look coherent. Do not use in new work. */
+  --color-primary-50: #EEF5F5;
+  --color-primary-100: #DFEDED;
+  --color-primary-200: #BAD7D8;
+  --color-primary-300: #8FBDBF;
+  --color-primary-400: #3F878C;
+  --color-primary-500: #176E73;
+  --color-primary-600: #14666B;
+  --color-primary-700: #0F4F53;
+  --color-primary-800: #0C4043;
+  --color-primary-900: #093134;
 
-  --color-success: #10b981;
-  --color-warning: #f59e0b;
-  --color-danger: #ef4444;
+  --color-surface-raised: #FFFFFF;
 
-  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Scale: 12 / 14 / 16 / 20 / 28. Nothing smaller than 12. */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.75rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.125rem;
+
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --shadow-dialog: 0 18px 48px rgb(28 35 49 / 0.24);
+
+  --animate-indeterminate: indeterminate 1.4s ease-in-out infinite;
+  --animate-dialog-in: dialog-in 0.16s ease-out;
+
+  @keyframes indeterminate {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(300%); }
+  }
+  @keyframes dialog-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
 }
 
 html, body, #root {
   height: 100%;
   margin: 0;
   padding: 0;
-  font-family: var(--font-sans);
-  background-color: var(--color-surface);
-  -webkit-font-smoothing: antialiased;
 }
 
-::-webkit-scrollbar { width: 6px; }
+@layer base {
+  html, body, #root {
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /* The accent ring disappears against navy. */
+  .on-navy :focus-visible {
+    outline-color: var(--color-surface);
+  }
+
+  /* A page heading takes focus only so screen readers announce the new screen. */
+  [data-page-heading]:focus {
+    outline: none;
+  }
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--color-control-line); }
 
 /* Micro-interactions */
 .btn-press { transition: transform 0.1s ease; }
 .btn-press:active { transform: scale(0.98); }
 
-/* Card elevation */
+/* Card (pages not yet on <Card>) */
 .card-elevated {
-  background: white;
-  border-radius: 0.75rem;
-  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-  ring: 1px rgb(241 245 249);  /* slate-100 */
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
 }
 
 /* Skeleton loader pulse */
@@ -55,10 +126,30 @@ html, body, #root {
 }
 .skeleton {
   animation: skeleton-pulse 1.5s ease-in-out infinite;
-  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
-  background-size: 200% 100%;
-  border-radius: 0.5rem;
+  background: var(--color-line);
+  border-radius: var(--radius-control);
 }
 
 .drag-region { -webkit-app-region: drag; }
 .no-drag { -webkit-app-region: no-drag; }
+
+/* Windows high contrast removes backgrounds: keep bars visible. */
+@media (forced-colors: active) {
+  .ui-progress-track { border: 1px solid CanvasText; }
+  .ui-progress-fill { background: Highlight; forced-color-adjust: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  /* A stopped indeterminate bar would sit off-screen: show a still one. */
+  .ui-progress-indeterminate {
+    animation: none !important;
+    width: 100% !important;
+    opacity: 0.45;
+  }
+}
