@@ -191,6 +191,9 @@ export interface DeidentifyDocumentResult {
   /** As on DocumentResult: can be true while `success` is true. */
   not_fully_checked?: boolean;
   unread_pages?: number[];
+  /** As on DocumentResult. */
+  stale_output_exists?: boolean;
+  stale_output_warning?: string | null;
 }
 
 export interface PersonInfo {

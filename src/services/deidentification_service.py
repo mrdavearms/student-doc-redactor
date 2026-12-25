@@ -44,6 +44,7 @@ from src.core.text_deidentifier import (
     strip_labels,
     verify_deidentified,
 )
+from src.services.earlier_outputs import OLDER_FILE_LOG_REASON, stale_warning
 from src.services.unchecked import (
     UNPROCESSED_UNKNOWN_NAME,
     UNPROCESSED_UNKNOWN_REASON,
@@ -132,6 +133,10 @@ class DeidentifyDocumentResult:
     # checked file was written"; fully_successful is a clean result.
     unread_pages: List[int] = field(default_factory=list)
     not_fully_checked: bool = False
+    # As on the redact service's DocumentResult: this document failed, and an
+    # older file this run did not write is still there under its trusted name.
+    stale_output_exists: bool = False
+    stale_output_warning: Optional[str] = None
 
     @property
     def fully_successful(self) -> bool:
@@ -379,6 +384,10 @@ class DeidentificationService:
                 logger.add_flagged_file(
                     safe_name, f"De-identification failed ({type(e).__name__})"
                 )
+            if not doc_result.success and filename_override:
+                self._note_stale_output(
+                    output_folder / filename_override, doc,
+                    f"{self._safe_stem(doc, request)}.pdf", logger, doc_result)
             results.document_results.append(doc_result)
 
         self._log_unprocessed(request, logger)
@@ -406,6 +415,20 @@ class DeidentificationService:
             results.log_path = None
 
         return results
+
+    @staticmethod
+    def _note_stale_output(output_path: Path, doc: Path, safe_name: str,
+                           logger: RedactionLogger,
+                           result: DeidentifyDocumentResult) -> None:
+        """
+        Say so when a failed document leaves an older file under the trusted
+        name. The screen names the file; the shareable log does not.
+        """
+        if not output_path.exists() or is_same_file(output_path, doc):
+            return
+        result.stale_output_exists = True
+        result.stale_output_warning = stale_warning([output_path.name], "de-identified")
+        logger.add_flagged_file(safe_name, OLDER_FILE_LOG_REASON)
 
     # ── Setup helpers ────────────────────────────────────────────────────
 

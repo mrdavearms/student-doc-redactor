@@ -304,6 +304,9 @@ class DeidentifyDocumentResultResponse(BaseModel):
     # As on DocumentResultResponse: can be True while success is True.
     not_fully_checked: bool = False
     unread_pages: List[int] = []
+    # As on DocumentResultResponse.
+    stale_output_exists: bool = False
+    stale_output_warning: Optional[str] = None
 
 
 class DeidentifyResultsResponse(BaseModel):
