@@ -256,25 +256,46 @@ class DocumentConverter:
         except Exception as e:
             return False, f"Error during conversion: {str(e)}", None
 
-    def check_pdf_password_protected(self, pdf_path: Path) -> Tuple[bool, str]:
+    def check_pdf(self, pdf_path: Path) -> Tuple[str, str]:
         """
-        Check if a PDF is password protected
+        Whether a PDF can be read, and if not, the real cause.
 
         Args:
             pdf_path: Path to PDF file
 
         Returns:
-            Tuple of (is_protected, message)
+            Tuple of (status, message). status is 'ok', 'password_protected'
+            or 'unreadable'. The message never holds the path, which routinely
+            contains the student's name.
         """
         try:
-            doc = fitz.open(str(pdf_path))
-            if doc.is_encrypted:
-                doc.close()
-                return True, "PDF is password protected"
-            doc.close()
-            return False, "PDF is accessible"
-        except Exception as e:
-            return True, f"Error checking PDF: {str(e)}"
+            # Read a byte first: PyMuPDF reports a file it may not read with
+            # the same error as a damaged one.
+            with open(pdf_path, 'rb') as f:
+                f.read(1)
+            with fitz.open(str(pdf_path)) as doc:
+                if doc.is_encrypted:
+                    return 'password_protected', "PDF is password protected"
+                if doc.is_pdf and len(doc) > 0:
+                    return 'ok', "PDF is accessible"
+        except OSError as e:
+            return 'unreadable', (
+                f"This file could not be opened ({type(e).__name__}). It may be in "
+                "use, not downloaded yet, or you may not have permission to read it."
+            )
+        except Exception:
+            pass
+        return 'unreadable', "This file is damaged, or is not really a PDF."
+
+    def _sort_pdf(self, pdf_path: Path, results: Dict) -> None:
+        """Put one PDF in the right list. A damaged PDF is a failed file."""
+        status, message = self.check_pdf(pdf_path)
+        if status == 'ok':
+            results['pdf_files'].append(pdf_path)
+        elif status == 'password_protected':
+            results['password_protected'].append(pdf_path)
+        else:
+            results['failed_conversions'].append((pdf_path, message))
 
     def process_file(self, file_path: Path) -> Dict:
         """
@@ -309,11 +330,7 @@ class DocumentConverter:
             else:
                 results['failed_conversions'].append((file_path, message))
         elif suffix == '.pdf':
-            is_protected, message = self.check_pdf_password_protected(file_path)
-            if is_protected:
-                results['password_protected'].append(file_path)
-            else:
-                results['pdf_files'].append(file_path)
+            self._sort_pdf(file_path, results)
         else:
             results['failed_conversions'].append(
                 (file_path, f"Unsupported file type: {file_path.suffix or 'no extension'}")
@@ -377,12 +394,8 @@ class DocumentConverter:
             else:
                 results['failed_conversions'].append((word_file, message))
 
-        # Check PDF files for password protection
+        # Check each PDF opens
         for pdf_file in pdf_files:
-            is_protected, message = self.check_pdf_password_protected(pdf_file)
-            if is_protected:
-                results['password_protected'].append(pdf_file)
-            else:
-                results['pdf_files'].append(pdf_file)
+            self._sort_pdf(pdf_file, results)
 
         return results
