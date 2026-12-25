@@ -17,6 +17,7 @@ import pytesseract
 
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
+from text_extractor import OCR_TIMEOUT_SECONDS
 
 
 def is_same_file(a: Path, b: Path) -> bool:
@@ -751,7 +752,8 @@ class PDFRedactor:
             if ocr_cache is not None and xref in ocr_cache:
                 ocr_words = ocr_cache[xref]
             else:
-                ocr_data = pytesseract.image_to_data(pil_img, output_type=pytesseract.Output.DICT)
+                ocr_data = pytesseract.image_to_data(
+                    pil_img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
                 ocr_words = []
                 for i in range(len(ocr_data['text'])):
                     word = ocr_data['text'][i].strip()
@@ -933,7 +935,8 @@ class PDFRedactor:
         img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
 
         # OCR with word-level bounding boxes
-        ocr_data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
+        ocr_data = pytesseract.image_to_data(
+            img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
 
         # Build list of (word_text, pixel_bbox) from OCR output
         ocr_words = []
@@ -1232,7 +1235,7 @@ class PDFRedactor:
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
 
                 # OCR the rendered image
-                ocr_text = pytesseract.image_to_string(img)
+                ocr_text = pytesseract.image_to_string(img, timeout=OCR_TIMEOUT_SECONDS)
 
                 # Check each redacted string (whole-word — see _pii_visible_in_text)
                 for text in redacted_texts:
@@ -1304,7 +1307,8 @@ class PDFRedactor:
                     continue
                 if xref in skip:
                     continue
-                ocr_text = pytesseract.image_to_string(self._image_for_ocr(doc, xref))
+                ocr_text = pytesseract.image_to_string(
+                    self._image_for_ocr(doc, xref), timeout=OCR_TIMEOUT_SECONDS)
                 for text in texts:
                     if _pii_visible_in_text(text, ocr_text):
                         failures.append(
