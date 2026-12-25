@@ -375,7 +375,7 @@ class PDFRedactor:
                     redacted_rects = [
                         a.rect for a in page.annots(types=[fitz.PDF_ANNOT_REDACT])
                     ]
-                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+                    self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
                     self._blank_image_band(page, redacted_rects)
 
             # ── Stage 2: Embedded-image OCR scan ──
@@ -462,11 +462,30 @@ class PDFRedactor:
             return
         for rect in redacted_rects:
             page.add_redact_annot(_widen_for_image(rect, page), fill=None)
-        page.apply_redactions(
+        self._apply_redactions(
+            page,
             images=fitz.PDF_REDACT_IMAGE_PIXELS,
             graphics=fitz.PDF_REDACT_LINE_ART_NONE,
             text=fitz.PDF_REDACT_TEXT_NONE,
         )
+
+    @staticmethod
+    def _apply_redactions(page: fitz.Page, **kwargs):
+        """
+        page.apply_redactions with the page's rotation off meanwhile.
+
+        On a page with both a rotation and a crop box, PyMuPDF draws the black
+        boxes out of place by the crop's offset: it removes the right text and
+        covers the wrong spot, and header zones leave a strip showing.
+        """
+        rotation = page.rotation
+        if rotation:
+            page.set_rotation(0)
+        try:
+            page.apply_redactions(**kwargs)
+        finally:
+            if rotation:
+                page.set_rotation(rotation)
 
     def _redact_bbox(self, page: fitz.Page, bbox: Tuple[float, float, float, float]):
         """
@@ -614,7 +633,7 @@ class PDFRedactor:
             page.add_redact_annot(header_rect, fill=(0, 0, 0))
             page.add_redact_annot(footer_rect, fill=(0, 0, 0))
             # IMAGE_PIXELS, not NONE: see the main loop in redact_pdf.
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+            self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
 
     @staticmethod
     def _replace_page_with_image(page: fitz.Page, png: bytes) -> None:
@@ -624,13 +643,20 @@ class PDFRedactor:
         the content stream leaves the original image listed in /Resources, and
         editing a dictionary shared with other pages would strip their images.
         """
-        page_rect = page.rect
         page.clean_contents()
         doc = page.parent
         for content_xref in page.get_contents():
             doc.update_stream(content_xref, b"")
         doc.xref_set_key(page.xref, "Resources", "<<>>")
-        page.insert_image(page_rect, stream=png, overlay=True)
+        # `png` is the page as displayed, and insert_image works on the
+        # unrotated page, so the picture is turned to match: without that a
+        # /Rotate page came out sideways or upside down, and cut off. The
+        # rotation is taken off meanwhile because, on a page that also has a
+        # crop box, insert_image misplaces the picture while it is on.
+        rotation = page.rotation
+        page.set_rotation(0)
+        page.insert_image(page.rect, stream=png, overlay=True, rotate=rotation)
+        page.set_rotation(rotation)
 
     def _check_tesseract(self) -> bool:
         """Whether Tesseract is installed and accessible (memoised per instance)."""
