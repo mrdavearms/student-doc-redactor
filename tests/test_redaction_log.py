@@ -123,6 +123,16 @@ class TestSecondRunKeepsTheFirst:
         assert path.is_file() and not path.is_symlink()
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+    def test_a_refused_permission_copy_does_not_lose_the_log(self, tmp_path, monkeypatch):
+        """Some network shares refuse chmod; that alone must not matter."""
+        _run(tmp_path)
+        def refuse(*a, **k):
+            raise PermissionError(1, "Operation not permitted")
+        monkeypatch.setattr(os, "chmod", refuse)
+        results = _run(tmp_path)
+        assert results.log_path is not None
+        assert (tmp_path / "redaction_log.txt").read_text(encoding="utf-8").count("END OF LOG") == 2
+
     @pytest.mark.parametrize("mode", [0o600, 0o640])
     def test_the_logs_permissions_are_kept(self, tmp_path, mode):
         _, path = self._save(tmp_path, "first.pdf")

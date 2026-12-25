@@ -7,6 +7,7 @@ Supports both text-layer redaction and OCR-based image redaction for scanned pag
 import io
 import os
 import re
+import unicodedata
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
@@ -16,6 +17,7 @@ from PIL import Image, ImageDraw
 import pytesseract
 
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
+import form_fields
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
 from text_extractor import OCR_TIMEOUT_SECONDS
 
@@ -83,6 +85,11 @@ FOOTER_ZONE_FRACTION = 0.08   # bottom 8%
 # text box, so the image pixels are blanked over a wider band than the text.
 IMAGE_BLANK_VPAD_RATIO = 0.2  # added above AND below, x the rect's height
 IMAGE_BLANK_HPAD_PT = 2.0     # added each side, in points
+
+# What the scanned-page redaction and verify_redaction_ocr render at, and how
+# much finer a stored image may be before the render counts as losing detail.
+RENDER_DPI = 300
+RENDER_SLACK = 1.1
 
 
 @dataclass
@@ -258,6 +265,24 @@ def _pii_visible_in_text(pii_text: str, haystack: str, any_case: bool = False) -
     return False
 
 
+def _field_holds(texts: List[str], strings: List[str]) -> bool:
+    """
+    Whether any string a form field keeps contains any selected text.
+
+    The ONE rule for form fields: _delete_pii_widgets deletes by it and
+    verify_no_hidden_residue checks by it, so a field it clears cannot be
+    reported. Any case, as in all Stage 5 cleanup (rule 7a's exception:
+    over-removal only), but whole words, so "Joe" keeps a field saying
+    "Joelle". Apostrophes, line breaks, runs of spaces, hyphens and
+    underscores are read as in _pii_visible_in_text.
+    """
+    def plain(text):
+        return unicodedata.normalize('NFKC', text).replace('_', ' ')
+    haystacks = [plain(s) for s in strings if s]
+    return any(_pii_visible_in_text(plain(t), h, any_case=True)
+               for t in texts for h in haystacks)
+
+
 class PDFRedactor:
     """Handles permanent redaction of PDF documents"""
 
@@ -327,7 +352,11 @@ class PDFRedactor:
                     ocr_redacted_count += ocr_hits
                     # This page's whole content was just rendered and OCR'd at
                     # 300 DPI — Stage 2 would only re-OCR the same pixels.
-                    ocr_handled_pages.add(page.number)
+                    # Unless nothing was found and the stored picture holds
+                    # more than the render shows: the residue check will read
+                    # it, so Stage 2 must have had its turn first.
+                    if ocr_hits or self._render_shows_the_page_image(page):
+                        ocr_handled_pages.add(page.number)
                     # No apply_redactions needed — _redact_ocr_page replaces the page image directly
                 else:
                     # Text-layer page: standard redaction
@@ -346,7 +375,7 @@ class PDFRedactor:
                     redacted_rects = [
                         a.rect for a in page.annots(types=[fitz.PDF_ANNOT_REDACT])
                     ]
-                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+                    self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
                     self._blank_image_band(page, redacted_rects)
 
             # ── Stage 2: Embedded-image OCR scan ──
@@ -374,10 +403,19 @@ class PDFRedactor:
             # Runs on EVERY page to catch PII in form fields, link URIs,
             # and annotation text on pages without detected PII items.
             all_texts_list = list(all_redacted_texts)
+            # The form is read from the source: no stage above changes a
+            # field, and reading it needs a handle of its own.
+            with fitz.open(str(input_pdf)) as reader:
+                if all_texts_list and form_fields.has_inline_fields(reader):
+                    raise RuntimeError(
+                        "the form in this PDF is stored in a way that cannot be checked")
+                form = form_fields.read_form(reader)
             for page in doc:
-                self._delete_pii_widgets(page, [t.lower() for t in all_texts_list])
+                self._delete_pii_widgets(page, all_texts_list, form)
                 self._delete_pii_links(page, all_texts_list)
                 self._delete_pii_annotations(page, all_texts_list)
+
+            self._clear_pii_fields(doc, all_texts_list, form)
 
             # ── Stage 6: Bookmarks ──
             self._redact_bookmarks(doc, all_texts_list)
@@ -431,11 +469,30 @@ class PDFRedactor:
             return
         for rect in redacted_rects:
             page.add_redact_annot(_widen_for_image(rect, page), fill=None)
-        page.apply_redactions(
+        self._apply_redactions(
+            page,
             images=fitz.PDF_REDACT_IMAGE_PIXELS,
             graphics=fitz.PDF_REDACT_LINE_ART_NONE,
             text=fitz.PDF_REDACT_TEXT_NONE,
         )
+
+    @staticmethod
+    def _apply_redactions(page: fitz.Page, **kwargs):
+        """
+        page.apply_redactions with the page's rotation off meanwhile.
+
+        On a page with both a rotation and a crop box, PyMuPDF draws the black
+        boxes out of place by the crop's offset: it removes the right text and
+        covers the wrong spot, and header zones leave a strip showing.
+        """
+        rotation = page.rotation
+        if rotation:
+            page.set_rotation(0)
+        try:
+            page.apply_redactions(**kwargs)
+        finally:
+            if rotation:
+                page.set_rotation(rotation)
 
     def _redact_bbox(self, page: fitz.Page, bbox: Tuple[float, float, float, float]):
         """
@@ -548,7 +605,7 @@ class PDFRedactor:
 
         if self._is_image_only_page(page):
             # PIL path — render, paint black rects, replace page image
-            dpi = 300
+            dpi = RENDER_DPI
             scale = dpi / 72
             pix = page.get_pixmap(dpi=dpi)
             img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
@@ -583,7 +640,7 @@ class PDFRedactor:
             page.add_redact_annot(header_rect, fill=(0, 0, 0))
             page.add_redact_annot(footer_rect, fill=(0, 0, 0))
             # IMAGE_PIXELS, not NONE: see the main loop in redact_pdf.
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+            self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
 
     @staticmethod
     def _replace_page_with_image(page: fitz.Page, png: bytes) -> None:
@@ -593,13 +650,20 @@ class PDFRedactor:
         the content stream leaves the original image listed in /Resources, and
         editing a dictionary shared with other pages would strip their images.
         """
-        page_rect = page.rect
         page.clean_contents()
         doc = page.parent
         for content_xref in page.get_contents():
             doc.update_stream(content_xref, b"")
         doc.xref_set_key(page.xref, "Resources", "<<>>")
-        page.insert_image(page_rect, stream=png, overlay=True)
+        # `png` is the page as displayed, and insert_image works on the
+        # unrotated page, so the picture is turned to match: without that a
+        # /Rotate page came out sideways or upside down, and cut off. The
+        # rotation is taken off meanwhile because, on a page that also has a
+        # crop box, insert_image misplaces the picture while it is on.
+        rotation = page.rotation
+        page.set_rotation(0)
+        page.insert_image(page.rect, stream=png, overlay=True, rotate=rotation)
+        page.set_rotation(rotation)
 
     def _check_tesseract(self) -> bool:
         """Whether Tesseract is installed and accessible (memoised per instance)."""
@@ -933,7 +997,7 @@ class PDFRedactor:
             pass  # binary_resolver not available — use system defaults
 
         # Render page at 300 DPI for high-quality OCR
-        dpi = 300
+        dpi = RENDER_DPI
         pix = page.get_pixmap(dpi=dpi)
         img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
 
@@ -974,78 +1038,89 @@ class PDFRedactor:
 
         return redacted_count
 
-    def _delete_pii_widgets(self, page: fitz.Page, redacted_texts: list):
+    def _delete_pii_widgets(self, page: fitz.Page, redacted_texts: list,
+                            form: Dict[int, form_fields.Field]):
         """
-        Delete form widgets whose field values contain any of the redacted texts.
+        Delete form widgets that hold any of the redacted texts.
 
         PDF form fields (AcroForm widgets) store values in annotation
         dictionaries, which apply_redactions() does not touch. The only
         reliable way to remove the data is to delete the widget entirely.
 
-        Args:
-            page: PyMuPDF page object (already redacted).
-            redacted_texts: Lowercased PII strings that were redacted on this page.
+        Widgets are told apart by xref, never by field name: a merged form can
+        use one name twice, and going by name deleted the wrong one.
+
+        Raises if a widget cannot be deleted, which fails the document.
         """
-        try:
-            widgets = list(page.widgets())
-        except Exception:
-            return  # Page has no widgets or widget API unavailable
+        xrefs = [a[0] for a in page.annot_xrefs() if a[1] == fitz.PDF_ANNOT_WIDGET]
+        if not xrefs or not redacted_texts:
+            return
+        # A box with no stored appearance is drawn from its value as the page
+        # is read. The page's own text is redacted by now, so a hit here is a
+        # widget's.
+        page_text = page.get_text()
+        shown = [t for t in redacted_texts if _pii_visible_in_text(t, page_text)]
 
-        # Collect field names to delete (don't modify iterator while iterating)
-        names_to_delete = []
-        for w in widgets:
-            val = (w.field_value or "").strip().lower()
-            if not val:
-                continue
-            for pii in redacted_texts:
-                # Word-boundary match, not raw substring: a short name like
-                # "Joe" must not delete a widget containing "Joelle" or "major".
-                if pii and re.search(r"\b" + re.escape(pii) + r"\b", val):
-                    names_to_delete.append(w.field_name)
-                    break
-
-        # Delete each widget in a fresh iterator pass to avoid invalidation
-        for name in names_to_delete:
-            try:
-                for w in page.widgets():
-                    if w.field_name == name:
-                        xref = w.xref  # capture before deletion
-                        # Not page.delete_widget(w): it also builds the NEXT
-                        # widget, which holds a second handle on the source PDF
-                        # that doc.close() does not release. On Windows that
-                        # left the teacher's original locked after the run.
-                        page.delete_annot(w._annot)
-                        self._clear_inherited_field_values(page.parent, xref, redacted_texts)
-                        break
-            except Exception:
-                pass  # Widget already removed or page changed
+        for xref in xrefs:
+            strings = [s for owner in (xref, *form[xref].parents)
+                       for s in form[owner].values]
+            holds = _field_holds(redacted_texts, strings)
+            if not holds and shown:
+                box_text = page.get_text(clip=page.load_widget(xref).rect)
+                holds = any(_pii_visible_in_text(t, box_text) for t in shown)
+            if holds:
+                self._delete_widget(page, xref)
 
     @staticmethod
-    def _clear_inherited_field_values(doc: fitz.Document, xref: int, redacted_texts: list):
-        """Null /V and /DV on any /Parent field of a deleted widget whose value holds PII.
+    def _delete_widget(page: fitz.Page, xref: int):
+        """Delete one widget, or raise. The message never says what it held."""
+        def present():
+            return xref in [a[0] for a in page.annot_xrefs()]
 
-        A kid widget can inherit its value from a parent field; deleting the
-        kid leaves the parent's /V in the file.
-        """
-        seen = set()
         try:
-            while True:
-                kind, ref = doc.xref_get_key(xref, "Parent")
-                if kind != "xref":
-                    return
-                xref = int(ref.split()[0])
-                if xref in seen:
-                    return
-                seen.add(xref)
-                for key in ("V", "DV"):
-                    k, val = doc.xref_get_key(xref, key)
-                    if k == "null":
-                        continue
-                    low = val.lower()
-                    if any(p and re.search(r"\b" + re.escape(p) + r"\b", low) for p in redacted_texts):
-                        doc.xref_set_key(xref, key, "null")
+            # Not page.delete_widget first: it also builds the NEXT widget,
+            # which holds a second handle on the source PDF that doc.close()
+            # does not release. On Windows that left the teacher's original
+            # locked after the run.
+            page.delete_annot(page.load_widget(xref)._annot)
         except Exception:
-            return
+            if present():
+                try:
+                    page.delete_widget(page.load_widget(xref))
+                except Exception:
+                    pass   # judged by the check below
+        if present():
+            raise RuntimeError(
+                f"a form field on page {page.number + 1} holds a selected item "
+                "and could not be removed"
+            )
+
+    @staticmethod
+    def _clear_pii_fields(doc: fitz.Document, redacted_texts: list,
+                          form: Dict[int, form_fields.Field]):
+        """
+        Blank what is left of the form that must not be passed on.
+
+        A deleted widget can inherit its value from a parent field, and a form
+        can list a field that is on no page; neither goes with a widget. A
+        field's own name and tooltip are blanked without deleting the field.
+        An appearance nobody can read, or that the page never shows, goes too:
+        no check could vouch for it.
+        """
+        # XFA is a second copy of the form, answers included, and a script can
+        # hold anything. Like /Names, a redacted copy has no use for either.
+        form_fields.strip_xfa(doc)
+        for xref, field in form.items():
+            if field.has_action:
+                form_fields.clear_actions(doc, xref)
+            if not redacted_texts:
+                continue
+            if _field_holds(redacted_texts, field.values):
+                form_fields.clear_values(doc, xref)
+            if _field_holds(redacted_texts, field.labels):
+                form_fields.clear_labels(doc, xref)
+            if field.drop_appearance:
+                form_fields.clear_appearance(doc, xref)
 
     def _delete_pii_links(self, page: fitz.Page, redacted_texts: list):
         """Remove link annotations whose URIs contain PII."""
@@ -1238,7 +1313,7 @@ class PDFRedactor:
                 page = doc[page_idx]
 
                 # Render page at 300 DPI for reliable OCR
-                pix = page.get_pixmap(dpi=300)
+                pix = page.get_pixmap(dpi=RENDER_DPI)
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
 
                 # OCR the rendered image
@@ -1278,6 +1353,7 @@ class PDFRedactor:
         try:
             doc = fitz.open(str(pdf_path))
             failures.extend(self._image_residue(doc, redacted_texts))
+            failures.extend(self._field_residue(pdf_path, redacted_texts))
             failures.extend(self._info_residue(doc))
             if doc.embfile_count() > 0:
                 failures.append(
@@ -1326,6 +1402,28 @@ class PDFRedactor:
             failures.append(f"Stored-image check could not run: {str(e)}")
         return failures
 
+    @staticmethod
+    def _field_residue(pdf_path: Path, redacted_texts: List[str]) -> List[str]:
+        """Selected texts left in a form field, hidden ones included, and
+        anything _clear_pii_fields should have taken out. Same rule and same
+        strings as the removal (_field_holds, read_form). Names the kind of
+        field, never what it holds."""
+        failures = []
+        with fitz.open(str(pdf_path)) as doc:   # read_form needs its own handle
+            if form_fields.has_xfa(doc):
+                failures.append("Form data (XFA) still present")
+            if form_fields.has_inline_fields(doc):
+                failures.append("Form fields stored in a way that cannot be checked")
+            for field in form_fields.read_form(doc).values():
+                where = f"Form field ({field.kind}): "
+                if _field_holds(redacted_texts, field.values + field.labels):
+                    failures.append(where + "a selected item is still stored in it")
+                if field.drop_appearance:
+                    failures.append(where + "its stored picture cannot be checked")
+                if field.has_action:
+                    failures.append(where + "a script or action is still attached")
+        return failures
+
     @classmethod
     def _images_the_render_shows(cls, doc: fitz.Document) -> set:
         """Images whose every pixel the 300 DPI page render shows, unhidden.
@@ -1353,6 +1451,13 @@ class PDFRedactor:
                 must_read.update(images)
         return candidates - must_read
 
+    @classmethod
+    def _render_shows_the_page_image(cls, page: fitz.Page) -> bool:
+        try:
+            return cls._sole_unhidden_image(page) is not None
+        except Exception:
+            return False
+
     @staticmethod
     def _sole_unhidden_image(page: fitz.Page) -> Optional[int]:
         """
@@ -1362,8 +1467,8 @@ class PDFRedactor:
         On a text-layer page the image can sit under a black box (the hidden
         residue the caller exists for). A second image, a shading or an
         annotation can cover it; a clip, a mask or transparency can hide part
-        of it; and a small, off-page, turned or squashed placement shows less
-        than the stored pixels hold.
+        of it; a small, off-page, turned or squashed placement shows less than
+        the stored pixels hold; and so does a picture finer than the render.
         """
         images = page.get_images(full=True)
         if len({img[0] for img in images}) != 1:
@@ -1410,7 +1515,13 @@ class PDFRedactor:
             return None
         width, height = images[0][2], images[0][3]
         across, down = shown.a / width, shown.d / height
-        return xref if abs(across - down) <= 0.01 * max(across, down) else None
+        if abs(across - down) > 0.01 * max(across, down):
+            return None
+
+        # Not squeezed: a sharp picture on a small page, or a 600 DPI scan,
+        # loses small print in the 300 DPI render that its own pixels keep.
+        finest = RENDER_DPI / 72 * RENDER_SLACK   # stored pixels per point
+        return xref if max(1 / across, 1 / down) <= finest else None
 
     @staticmethod
     def _image_for_ocr(doc: fitz.Document, xref: int) -> Image.Image:

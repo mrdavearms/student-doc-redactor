@@ -203,6 +203,10 @@ class DocumentResultResponse(BaseModel):
     # but the pages listed were never read.
     not_fully_checked: bool = False
     unread_pages: List[int] = []
+    # The document failed and an older file, not made by this run, is still
+    # there under the name the user chose. The warning says so in plain words.
+    stale_output_exists: bool = False
+    stale_output_warning: Optional[str] = None
 
 
 class OcrWarning(BaseModel):

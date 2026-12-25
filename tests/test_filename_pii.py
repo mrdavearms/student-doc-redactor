@@ -68,6 +68,64 @@ class TestStripNames:
         assert strip_names_from_filename("Mei Li", "Mei Li") == "document"
 
 
+class TestNamesAsPeopleReallyTypeThem:
+
+    @pytest.mark.parametrize("stem, student, expected", [
+        # Capitals
+        ("LI_Mei_Report", "Mei Li", "Report"),
+        ("LI, Mei Report", "Mei Li", "Report"),
+        ("NG Jo report", "Jo Ng", "report"),
+        ("DO report", "Anh Do", "report"),
+        # Joined to other words and numbers
+        ("BillyBob2025", "Billy Bob", "2025"),
+        ("billybob2025 plan", "Billy Bob", "2025 plan"),
+        ("Billy2025 plan", "Billy Bob", "2025 plan"),
+        ("2025Bob plan", "Billy Bob", "2025 plan"),
+        ("MeiLi Report", "Mei Li", "Report"),
+        ("LiMei Report", "Mei Li", "Report"),
+        ("Li2025 Report", "Mei Li", "2025 Report"),
+        ("IEPBilly final", "Billy Bob", "IEP final"),
+        ("BILLYReport final", "Billy Bob", "Report final"),
+        ("SmithJones report", "Ana Smith-Jones", "report"),
+        ("Plan.Billy.2025", "Billy Bob", "Plan..2025"),
+        # Accents, either way round
+        ("Zoe Report", "Zo\u00eb Bobbin", "Report"),
+        ("Zo\u00eb Report", "Zoe Bobbin", "Report"),
+        ("Do report", "Anh \u0110\u1ed7", "report"),
+        ("\uff22illy report", "Billy Bob", "report"),
+        # Apostrophes, hyphens and possessives
+        ("OBrien report", "Pat O'Brien", "report"),
+        ("O_Brien report", "Pat O'Brien", "report"),
+        ("O`Brien report", "Pat O'Brien", "report"),
+        ("O\u02bcBrien report", "Pat O'Brien", "report"),
+        ("Anna\u2010Lee report", "Anna-Lee Bobbin", "report"),
+        ("Billys report", "Billy Bob", "report"),
+        ("OBriens report", "Pat O'Brien", "report"),
+    ])
+    def test_it_goes(self, stem, student, expected):
+        assert strip_names_from_filename(stem, student) == expected
+
+    def test_a_parents_name_joined_up(self):
+        assert strip_names_from_filename(
+            "WilliamsSarah report", "Billy Bob", ["Sarah Williams"]) == "report"
+
+    @pytest.mark.parametrize("stem, student", [
+        ("Williamstown campus", "Sarah Williams"),
+        ("to do list", "Anh Do"),
+        ("Artwork folder", "Art Bobbin"),
+        ("Bobbin lace unit", "Billy Bob"),
+        ("Annual planning", "Ann Bobbin"),
+        ("Marks for term 1", "Mark Bobbin"),        # marks is a word
+        ("DoNotShare notes", "Anh Do"),             # two letters: whole words only
+        ("ALIGN LITERACY", "Mei Li"),
+        ("Reading plan", "Grace Read"),
+        ("another plan", "An Other"),               # joined, it is a word
+        ("Caf\u00e9 na\u00efve plan", "Billy Bob"),   # accents elsewhere stay
+    ])
+    def test_ordinary_words_stay(self, stem, student):
+        assert strip_names_from_filename(stem, student) == stem
+
+
 @pytest.mark.parametrize("filename, student, parents, gone", [
     ("Sarah meeting notes.pdf", "Billy Bob", ["Sarah Williams"], ["Sarah"]),
     ("Li report.pdf", "Mei Li", [], ["Li"]),
