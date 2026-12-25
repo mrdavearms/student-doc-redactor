@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { api, BackendUnreachableError, __resetApiTokenCache } from '../src/api';
+import { api, BackendUnreachableError, RunInProgressError, __resetApiTokenCache } from '../src/api';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -172,5 +172,61 @@ describe('health', () => {
   it('rejects a non-200 answer', async () => {
     vi.stubGlobal('fetch', () => Promise.resolve(new Response('nope', { status: 503 })));
     await expect(api.health()).rejects.toThrow();
+  });
+});
+
+describe('one run at a time', () => {
+  const params = {
+    folder_path: '/x', student_name: 'Joe Bloggs', parent_names: [], family_names: [],
+    organisation_names: [], redact_header_footer: false, documents: [], selected_keys: [],
+    folder_action: null,
+  };
+  const answer = (status: number, body: unknown) =>
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(body), { status }));
+
+  it.each(['redact', 'deidentify'] as const)('%s turns a busy engine into RunInProgressError', async (name) => {
+    answer(409, { detail: 'run_in_progress' });
+    await expect(api[name](params)).rejects.toBeInstanceOf(RunInProgressError);
+  });
+
+  it('leaves the other 409 (a newer scan) as a plain error', async () => {
+    answer(409, { detail: 'A newer scan has already started.' });
+    const e = await api.redact(params).catch((err) => err);
+    expect(e).not.toBeInstanceOf(RunInProgressError);
+    expect(e.message).toMatch(/newer scan/);
+  });
+
+  // The old 30-minute limit reported a healthy engine as dead and lost the
+  // results, while the run itself carried on.
+  it.each(['redact', 'deidentify'] as const)('%s never gives up on a long run', async (name) => {
+    vi.useFakeTimers();
+    let finish: (r: Response) => void = () => {};
+    vi.stubGlobal('fetch', (_url: string, opts: RequestInit = {}) =>
+      new Promise<Response>((resolve, reject) => {
+        finish = resolve;
+        opts.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+    );
+    let failure: unknown = null;
+    const p = api[name](params).catch((e) => { failure = e; });
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    expect(failure).toBeNull();
+    finish(new Response(JSON.stringify({ cancelled: false })));
+    await expect(p).resolves.toEqual({ cancelled: false });
+  });
+
+  it('reads the progress of a run', async () => {
+    const progress = { running: true, phase: 'deidentifying', document_index: 2,
+      document_count: 5, page: 3, page_count: 9 };
+    let url = '';
+    let method: string | undefined;
+    vi.stubGlobal('fetch', async (u: string, opts: RequestInit = {}) => {
+      url = u;
+      method = opts.method;
+      return new Response(JSON.stringify(progress));
+    });
+    await expect(api.getRunProgress()).resolves.toEqual(progress);
+    expect(url).toMatch(/\/api\/run\/progress$/);
+    expect(method ?? 'GET').toBe('GET');
   });
 });
