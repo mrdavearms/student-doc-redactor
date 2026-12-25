@@ -331,6 +331,23 @@ class PIIDetector:
     # Student ID pattern (3 uppercase letters + digits)
     STUDENT_ID_PATTERN = r'\b[A-Z]{3}\d{3,}\b'
 
+    # Victorian Student Number: nine digits, ONLY after its own label. A bare
+    # nine-digit number is never one. The value may sit on the label's line or
+    # at the start of the next one (a table or form cell), and may be printed
+    # "123 456 789". Separators never include a line break ([^\S\n]), so at
+    # most one lies between the label and the number.
+    VSN_PATTERN = (
+        r'(?i)(?<![A-Za-z0-9])'
+        r'(?:VSN|V\.S\.N\.?|Victorian\s+Student\s+(?:Number|No(?![A-Za-z])\.?)'
+        r'|Student\s+(?:Number|No(?![A-Za-z])\.?|I\.?D(?![A-Za-z])\.?))'
+        r'(?![A-Za-z])'
+        r'(?:\s*\(\s*V\.?S\.?N\.?\s*\))?'
+        r'(?:[^\S\n]*(?:Number(?![A-Za-z])|No(?![A-Za-z])\.?|[#:\-\u2013\u2014=|]))*'
+        r'[^\S\n]*(?:\n[^\S\n]*(?:[:\-\u2013\u2014|][^\S\n]*)?)?'
+        r'(?P<vsn>\d{9}|\d{3}[^\S\n]\d{3}[^\S\n]\d{3})'
+        r'(?![A-Za-z0-9])(?![,./\-]\d)'
+    )
+
     # NDIS participant number (9 digits, requires keyword)
     # Printed as "430 123 456" as often as "430123456".
     NDIS_PATTERN = r'(?i)(?:ndis|participant)\s*(?:number|no\.?|#)?\s*:?\s*(\d{3}\s?\d{3}\s?\d{3})\b'
@@ -488,6 +505,9 @@ class PIIDetector:
             matches.extend(self._detect_ndis(line, page_num, line_num))
             matches.extend(self._detect_abn(line, page_num, line_num))
             matches.extend(self._detect_passport(line, page_num, line_num))
+
+        # Whole text, not line by line: the label and number can be split.
+        matches.extend(self._detect_student_number(text, lines, page_num))
 
         return matches
 
@@ -660,6 +680,26 @@ class PIIDetector:
                 page_num=page_num,
                 line_num=line_num,
                 context=context
+            ))
+        return matches
+
+    def _detect_student_number(self, text: str, lines: list, page_num: int) -> List[PIIMatch]:
+        """Detect labelled Victorian Student Numbers (VSN_PATTERN)."""
+        matches = []
+        for m in re.finditer(self.VSN_PATTERN, text):
+            number = m.group('vsn')
+            # "123 456 789 0" is a longer number, not a VSN and a stray digit.
+            # A date or time in the next column does not count.
+            if not number.isdigit() and re.match(
+                    r'[^\S\n]\d+(?![\d/.\-:])', text[m.end():]):
+                continue
+            start = m.start('vsn')
+            line_idx = text.count('\n', 0, start)
+            column = start - (text.rfind('\n', 0, start) + 1)
+            matches.append(PIIMatch(
+                text=number, category='Student number', confidence=0.95,
+                page_num=page_num, line_num=line_idx + 1,
+                context=self._get_context(lines[line_idx], column, column + len(number))
             ))
         return matches
 

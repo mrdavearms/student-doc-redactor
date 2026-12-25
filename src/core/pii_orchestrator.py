@@ -285,6 +285,13 @@ class PIIOrchestrator:
         # otherwise displace the "Young" row on the same line.
         all_matches = [m for m in all_matches if case_allows(m.text, m.text)]
 
+        # spaCy tags the form label "VSN" as an organisation, which would black
+        # out the label (ticked by default) beside the number it introduces.
+        # Only the NER engine's guess: a user-entered "VSN" is still offered.
+        all_matches = [m for m in all_matches
+                       if not (m.source == 'presidio'
+                               and m.text.lower().rstrip('.:') in ('vsn', 'v.s.n'))]
+
         # Deduplicate and return
         return self._deduplicate(all_matches)
 
