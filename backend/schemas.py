@@ -4,7 +4,7 @@ These translate between JSON-friendly shapes and the service layer's dataclasses
 """
 
 from pydantic import BaseModel
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 
 # ── Dependency Check ──────────────────────────────────────────────────────
@@ -29,11 +29,19 @@ class ProcessFileRequest(BaseModel):
     file_path: str
 
 
+class SkippedFile(BaseModel):
+    """An entry in the folder that was not looked at."""
+    name: str
+    reason: str  # 'unsupported_type' | 'subfolder' | 'hidden_or_lock'
+
+
 class ConversionResultsResponse(BaseModel):
     pdf_files: List[str]
     converted_files: List[str]
     failed_conversions: List[Dict[str, str]]  # [{path, reason}]
     password_protected: List[str]
+    # Not in any of the counts below.
+    skipped_files: List[SkippedFile] = []
     total_files: int
     processable_count: int
     flagged_count: int
@@ -131,6 +139,10 @@ class DocumentPIIResponse(BaseModel):
     filename: str
     matches: List[PIIMatchResponse]
     ocr_pages: List[int]
+    # Pages (1-based) holding something nobody could read. When there are any,
+    # an empty `matches` does NOT mean the document is clean.
+    unread_pages: List[int] = []
+    not_fully_checked: bool = False
 
 
 class FailedDocument(BaseModel):
@@ -160,17 +172,10 @@ class AddManualPIIResponse(BaseModel):
 
 # ── Redaction ─────────────────────────────────────────────────────────────
 
-class RedactionSelection(BaseModel):
-    """One selected PII match to redact."""
-    doc_path: str
-    match_index: int
-
-
 class RedactRequest(BaseModel):
     folder_path: str
     student_name: str
     documents: List[str]  # PDF paths
-    detected_pii: Dict[str, List[Dict]]  # {doc_path: [match_dicts]}
     selected_keys: List[str]  # ["<doc_path>_<idx>", ...]
     folder_action: Optional[str] = None  # 'overwrite' | 'new' | None
     custom_output_path: Optional[str] = None  # User-chosen output folder
@@ -194,6 +199,10 @@ class DocumentResultResponse(BaseModel):
     ocr_warnings: List[str]
     error_message: Optional[str] = None
     quarantine_path: Optional[str] = None
+    # `success` can be True while this is True: a verified file was written,
+    # but the pages listed were never read.
+    not_fully_checked: bool = False
+    unread_pages: List[int] = []
 
 
 class OcrWarning(BaseModel):
@@ -288,6 +297,9 @@ class DeidentifyDocumentResultResponse(BaseModel):
     leftover_name_warnings: List[str] = []
     error_message: Optional[str] = None
     quarantine_path: Optional[str] = None
+    # As on DocumentResultResponse: can be True while success is True.
+    not_fully_checked: bool = False
+    unread_pages: List[int] = []
 
 
 class DeidentifyResultsResponse(BaseModel):
@@ -295,6 +307,7 @@ class DeidentifyResultsResponse(BaseModel):
     # Written next to the ORIGINALS, never into output_folder — everything in
     # the output folder must stay safe to upload.
     key_file_path: Optional[str] = None
+    key_file_name: Optional[str] = None  # unique per run
     # True when the user chose to write output into the folder holding the
     # originals. The folder then contains the originals and the key too, so the
     # UI must warn instead of reassuring.
@@ -307,6 +320,17 @@ class DeidentifyResultsResponse(BaseModel):
     verification_failures: List[Dict[str, str]]  # [{filename, message}]
     ocr_warnings: List[OcrWarning]
     cancelled: bool = False
+
+
+class RunProgressResponse(BaseModel):
+    """How far the current redact or de-identify run has got. No names."""
+    running: bool
+    # 'idle' | 'starting' | 'redacting' | 'deidentifying' | 'checking'
+    phase: str
+    document_index: int   # from 1; 0 before the first document
+    document_count: int
+    page: Optional[int] = None        # from 1; None when not known
+    page_count: Optional[int] = None
 
 
 class ReadOutputRequest(BaseModel):

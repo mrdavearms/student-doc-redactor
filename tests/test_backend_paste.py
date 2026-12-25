@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src', 'core'))
 
 import fitz
+import pytest
 from fastapi.testclient import TestClient
 from backend.main import app, PASTE_KEY, PASTE_MAX_CHARS, _detection_cache
 
@@ -105,7 +106,7 @@ def test_deidentify_refuses_the_reserved_key(tmp_path):
         'documents': [PASTE_KEY], 'selected_keys': [f'{PASTE_KEY}_0']})
     assert r.status_code == 400
     assert not (tmp_path / 'deidentified').exists()
-    assert not (tmp_path / 'DO-NOT-UPLOAD-name-key.txt').exists()
+    assert not list(tmp_path.glob('DO-NOT-UPLOAD-name-key*'))
     assert list(tmp_path.iterdir()) == []
 
 
@@ -300,6 +301,56 @@ def test_saving_pdf_produces_black_boxes_and_no_block_glyphs():
     doc.close()
     assert '█' not in extracted and '?' not in extracted
     assert len(drawings) >= 1
+
+
+@pytest.mark.parametrize('name, kind', [
+    ('run.command', 'txt'), ('out.pdf', 'txt'), ('out.txt', 'pdf'),
+    ('out', 'txt'), ('.txt', 'txt'), ('out.txt.app', 'txt'),
+])
+def test_the_file_type_must_match_what_is_saved(tmp_path, name, kind):
+    r = client.post('/api/text/save', json={'text': 'x', 'path': str(tmp_path / name), 'kind': kind})
+    assert r.status_code == 400
+    assert not (tmp_path / name).exists()
+
+
+def test_save_refuses_relative_climbing_and_missing_folders(tmp_path):
+    (tmp_path / 'a').mkdir()
+    for path in ('out.txt', f'{tmp_path}/a/../out.txt', f'{tmp_path}/new/out.txt',
+                 f'{tmp_path}/a\x00.txt'):
+        r = client.post('/api/text/save', json={'text': 'x', 'path': path, 'kind': 'txt'})
+        assert r.status_code == 400, path
+        assert str(tmp_path) not in r.json()['detail']
+    assert not (tmp_path / 'new').exists() and not (tmp_path / 'out.txt').exists()
+
+
+def test_save_never_writes_through_a_link(tmp_path):
+    target = tmp_path / 'script.sh'
+    target.write_text('original')
+    try:
+        (tmp_path / 'out.txt').symlink_to(target)
+    except OSError:
+        pytest.skip('this account may not create symlinks')
+    r = client.post('/api/text/save', json={'text': 'x', 'path': str(tmp_path / 'out.txt'), 'kind': 'txt'})
+    assert r.status_code == 400
+    assert target.read_text() == 'original'
+
+
+@pytest.mark.parametrize('path, ok', [
+    (r'C:\Users\Teacher\out.txt', True),
+    (r'C:\Users\Teacher\OUT.TXT', True),
+    (r'\\server\share\out.txt', True),
+    (r'C:\Users\Teacher\out.exe', False),
+    (r'C:\Users\Teacher\run.bat.', False),
+    (r'C:\Users\Teacher\out.txt ', False),
+    (r'C:\Users\Teacher\run.exe:x.txt', False),
+    (r'C:\Users\Teacher\CON.txt', False),
+    (r'C:\Users\..\Windows\out.txt', False),
+    (r'C:out.txt', False),
+    (r'\Users\out.txt', False),
+])
+def test_windows_save_paths(path, ok):
+    from backend.main import _save_path_problem
+    assert (_save_path_problem(path, 'txt', windows=True) is None) is ok
 
 
 def test_an_unknown_kind_is_rejected():
