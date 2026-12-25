@@ -528,19 +528,50 @@ class TestResidueVerifier:
         assert ocr.call_count == 1
         assert clean is False
 
-    @pytest.mark.parametrize("rebuilt, rotate", [(False, 0), (False, 90), (True, 0)])
-    def test_an_ordinary_scan_is_still_left_to_the_render(self, tmp_path, rebuilt, rotate):
-        """The speed-up must survive: nothing here hides a pixel."""
+    @pytest.mark.parametrize("rebuilt", [False, True])
+    def test_an_ordinary_scan_is_still_left_to_the_render(self, tmp_path, rebuilt):
+        """The speed-up must survive: the render shows all of it, upright."""
         pdf = tmp_path / "scan.pdf"
         make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
         with fitz.open(str(pdf)) as doc:
-            doc[0].set_rotation(rotate)
             if rebuilt:
                 PDFRedactor._replace_page_with_image(doc[0], text_png("clean"))
             data = doc.tobytes(garbage=4, clean=True)
         with fitz.open("pdf", data) as doc:
             assert PDFRedactor._images_the_render_shows(doc) == {
                 doc[0].get_images(full=True)[0][0]}
+
+    @pytest.mark.parametrize("placement", [
+        b"-595 0 0 842 595 0",      # mirrored
+        b"595 0 0 -842 0 842",      # upside down and mirrored
+        b"-595 0 0 -842 595 842",   # half turn
+        b"0 842 -595 0 595 0",      # quarter turn
+        b"560 30 -30 800 30 0",     # tilted
+        b"595 0 0 200 0 300",       # squashed, full width
+        b"595 0 0 780 0 30",        # slightly squashed, both sides page-sized
+        b"420 0 0 594 80 120",      # right shape, well short of the page
+    ])
+    def test_an_image_not_shown_upright_and_true_is_read(self, tmp_path, placement):
+        """The render's OCR may not manage text its own pixels hold plainly."""
+        pdf = tmp_path / "placed.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        with fitz.open(str(pdf)) as doc:
+            page = doc[0]
+            name = page.get_images(full=True)[0][7].encode()
+            doc.update_stream(page.get_contents()[0],
+                              b"q " + placement + b" cm /" + name + b" Do Q")
+            data = doc.tobytes()
+        with fitz.open("pdf", data) as doc:
+            assert PDFRedactor._images_the_render_shows(doc) == set()
+
+    @pytest.mark.parametrize("rotate", [90, 180, 270])
+    def test_an_image_on_a_rotated_page_is_read(self, tmp_path, rotate):
+        """/Rotate turns the page, so the picture is not shown as it is stored."""
+        pdf = tmp_path / "scan.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        with fitz.open(str(pdf)) as doc:
+            doc[0].set_rotation(rotate)
+            assert PDFRedactor._images_the_render_shows(doc) == set()
 
     def test_flags_partial_glyphs_outside_hidden_box(self, tmp_path):
         """The drawn name is taller than its 12pt hidden-text line, so the

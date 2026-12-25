@@ -1358,8 +1358,8 @@ class PDFRedactor:
         On a text-layer page the image can sit under a black box (the hidden
         residue the caller exists for). A second image, a shading or an
         annotation can cover it; a clip, a mask or transparency can hide part
-        of it; and a small or off-page placement shows less than the stored
-        pixels hold.
+        of it; and a small, off-page, turned or squashed placement shows less
+        than the stored pixels hold.
         """
         images = page.get_images(full=True)
         if len({img[0] for img in images}) != 1:
@@ -1387,14 +1387,26 @@ class PDFRedactor:
         if page.get_text("words") or page.get_drawings(extended=True):
             return None
 
-        rects = page.get_image_rects(xref)
-        if len(rects) != 1:
+        placed = page.get_image_rects(xref, transform=True)
+        if len(placed) != 1:
             return None
-        r, box = rects[0], page.cropbox
+        r, matrix = placed[0]
+        box = page.cropbox
         inside = (r.x0 >= box.x0 - 1 and r.y0 >= box.y0 - 1
                   and r.x1 <= box.x1 + 1 and r.y1 <= box.y1 + 1)
-        page_sized = r.width >= 0.9 * box.width or r.height >= 0.9 * box.height
-        return xref if inside and page_sized else None
+        page_sized = r.width >= 0.9 * box.width and r.height >= 0.9 * box.height
+        if not (inside and page_sized):
+            return None
+
+        # Shown as it is stored: not turned (by the page's /Rotate either),
+        # mirrored, tilted or squashed. The render's OCR can miss a name in a
+        # picture that is, though the picture's own pixels hold it plainly.
+        shown = matrix * page.rotation_matrix
+        if shown.a <= 0 or shown.d <= 0 or abs(shown.b) > 0.5 or abs(shown.c) > 0.5:
+            return None
+        width, height = images[0][2], images[0][3]
+        across, down = shown.a / width, shown.d / height
+        return xref if abs(across - down) <= 0.01 * max(across, down) else None
 
     @staticmethod
     def _image_for_ocr(doc: fitz.Document, xref: int) -> Image.Image:
