@@ -28,7 +28,9 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 - B2 Update and shutdown fixes: DONE, merged (all 9 review findings fixed; exit hang under heavy load NOT explained; after a force-kill the engine can be left running and block the next launch: not fixed). On the merge of G+B2: desktop 703 passed, lint 0 errors, build ok, verify:mac-updater passed. Still to test: real packaged build in /Applications, Windows quit/update, real drag and drop
 
-- E2 Engine follow-ups: DOING (de-identify stale-output fields; earlier run's output unflagged in folder mode; 409 on routes that disturb a run; 'Surname, First' form fields; Tesseract version timeout; verify_e2e extensions)
+- E2 Engine follow-ups: DONE, merged 21451ad (on the merge: pytest 1418 passed, verify_e2e passed, --leak exit 1, desktop 703 passed, build ok). New fields for screens: earlier_output_*, stale_output_* on de-identify, tesseract_message, discard `pending`. Open: Tesseract version calls without a time limit in text_extractor.py and redactor.py (~672); earlier-copy match is by cleaned file name
+- Review of first and finish screens (Opus): 4 HIGH (old) + 4 MEDIUM + 3 LOW, proofs in scratchpad review-fh/. FH2 fix agent DOING (also wires the E2 fields)
+- Engine items waiting for an E3 agent after J merges: 'Li' + 'LI' both selected (dedupe by lowercase acts on the first only); 'Mr Vo' not detected; Tesseract version time limits; engine left running after a force-kill blocks next launch (shell); unexplained docx conversion failure (seen 3 times)
 
 ## Wave 3
 
