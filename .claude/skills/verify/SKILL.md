@@ -5,7 +5,7 @@ description: End-to-end check of a Bulk Redaction Tool change on SYNTHETIC docum
 
 # Verify a change end to end
 
-Unit tests check functions. They cannot see a name left readable in a real redacted PDF, or a screen that renders wrong: there is no React-component harness in this repo. This skill checks both, on made-up documents, and reports only what it saw.
+Unit tests check functions. The screen tests (`cd desktop && npm test`, jsdom with an axe scan) check what a screen says and does against a fake engine. Neither can see a name left readable in a real redacted PDF, or a screen that looks wrong. This skill checks both, on made-up documents, and reports only what it saw.
 
 Never open, copy or use anything in `sample/`. It holds real student documents. Everything here is generated.
 
@@ -17,6 +17,7 @@ Everything runs locally. It costs nothing: no paid API, no GitHub Actions minute
 | --- | --- |
 | `src/` (detection, redactor, verifiers, de-identify, conversion) or `backend/` | Level 1 |
 | `desktop/src/` (screens, store, api.ts) | Level 2, plus Level 1 if it changes what is sent to the backend |
+| `desktop/electron/` updater files | `cd desktop && npm run verify:mac-updater` (macOS, one network call) as well |
 | `desktop/electron/`, signing, bundle scripts, `package.json` build config | Level 3 (release builds only; ask Dave first) |
 
 ## Level 1: the real backend on synthetic documents (about 1 minute)
@@ -29,9 +30,10 @@ It makes a temporary folder with a text-layer PDF, an image-only scan and (when 
 
 - a request without the token is refused with 401;
 - conversion, detection, `/api/redact` and `/api/deidentify` succeed for every document;
+- no page is reported unread, and no result is marked not fully checked or left over (a missing flag fails too);
 - no name, phone or email is readable in any redacted PDF, by the text layer and by Tesseract OCR of each page at 300 DPI;
 - the lowercase words "young" and "grace" survive (no over-redaction);
-- no de-identified `.txt` holds a name; the key file sits beside the originals, outside the output folder (rule 43); no output filename holds a name.
+- no de-identified `.txt` holds a name; the key file sits beside the originals, outside the output folder (rule 43), has the expected name and says who the labels stand for; no output filename holds a name.
 
 Exit codes: 0 passed, 1 a check failed (evidence folder printed and kept), 2 could not run.
 
@@ -63,12 +65,14 @@ Add a document or a name to `build_folder` / `NAME_WORDS` when a change is about
    ```bash
    venv/bin/python3.13 -c "import sys; sys.path.insert(0,'scripts'); import verify_e2e as v; from pathlib import Path; v.build_folder(Path('<scratchpad>/ui-docs'), False)"
    ```
-3. Drive the app with `scripts/cdp.mjs` (commands: `text`, `shot <file>`, `click '<button text>'`, `type '<css selector>' '<text>'`, `eval '<js>'`, `size <w> <h>`). The usual redact path:
+3. Drive the app with `scripts/cdp.mjs` (commands: `text`, `shot <file>`, `click '<button text>'`, `type '<css selector>' '<text>'`, `eval '<js>'`, `size <w> <h>`). `click` takes the first enabled button, link or label containing the text. The usual redact path:
    - `click 'Redact documents'` (or `'De-identify for AI'`)
    - `type 'input[placeholder^="/Users"]' '<folder>'`, `type 'input[placeholder="e.g., John Smith"]' 'Mei Li'`, `type 'input[placeholder="Jane Smith, Robert Smith"]' 'Grace Young'`
-   - `click 'Start Processing'`, then `click 'Continue'`, then `click 'Accept All & Continue to Summary'`, then `click 'Create Redacted Documents'`
+   - `click 'Start Processing'`, then `click 'Find personal information'`
+   - on the review screen, `click 'Next document'` until the button reads `Continue to summary`, then click that (`Skip to summary` jumps there). De-identify reads `Continue to who’s who` / `Skip to who’s who` (curly apostrophe), and the who's-who screen then has its own `Continue to summary`
+   - `click 'Black out and save'` (de-identify: `'Replace names and save'`)
    - between steps, poll `text` for the next screen's heading rather than sleeping a fixed time.
-4. Screenshot every screen the change touched (`shot`), then Read each PNG and look at it. For sidebar or layout changes, also check `size 900 600` (rule 74).
+4. Screenshot every screen the change touched (`shot`), then Read each PNG and look at it. For sidebar or layout changes, also check 900x600 (rule 74). A `size` set by `cdp.mjs` ends when that command ends, so a later `shot` is at the window's own size: set the size and take the screenshot over one DevTools connection, or say this was not checked.
 5. If you clear `walkthrough_dismissed` to see the first-run walkthrough, read its value first and put it back afterwards: it is Dave's dev profile.
 6. Stop Electron and Vite by their task ids, and confirm ports 8765, 5173 and 9333 are free.
 

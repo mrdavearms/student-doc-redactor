@@ -1,16 +1,17 @@
 # macOS updater checks
 
-Integration checks for the macOS self-updater (`electron/macUpdate.cjs` and
-`electron/macUpdateInstaller.cjs`). They are **not** part of `npm test`:
+Integration checks for the macOS self-updater (`electron/macUpdate.cjs`,
+`macUpdateInstaller.cjs`, `macSwap.cjs` and `updateState.cjs`). They are **not**
+part of `npm test`:
 
 - they only run on macOS (they use `hdiutil`, `ditto`, `PlistBuddy`, `codesign`)
 - one of them downloads a small file from the live GitHub release
 - `npm test` also runs on the Windows CI runner, where all of that fails
 
-The pure logic in `macUpdate.cjs` **is** unit-tested — see
-`desktop/tests/macUpdate.test.ts`. These cover the I/O half, which has no unit
-tests because mocking `hdiutil` and a half-gigabyte download would only test
-the mocks.
+The pure logic **is** unit-tested: `desktop/tests/macUpdate.test.ts`,
+`macSwap.test.ts` and `updateState.test.ts`. These scripts cover the I/O half,
+which has only a narrow unit test (`macUpdateInstaller.test.ts`) because mocking
+`hdiutil` and a half-gigabyte download would only test the mocks.
 
 ## Running them
 
@@ -29,7 +30,7 @@ directory and clean up after themselves; nothing in `/Applications` is touched.
 
 ## When to run them
 
-- After touching either updater module.
+- After touching any of the updater modules.
 - **After any electron-builder or electron bump** — `installer.mjs` exercises
   the real release manifest, so it catches asset-naming or format changes.
 - Before cutting a release that changes updater behaviour.
@@ -41,4 +42,4 @@ here: it needs a signed build installed in `/Applications`, a published release
 to update to, and a click. Do that by hand before shipping updater changes.
 The method that worked: build with the version set *below* the latest published
 release, ad-hoc sign it as CI does, install it, and let it update itself to the
-real release. See the Auto-Update section of the root `CLAUDE.md`.
+real release. See rule 91 and the Auto-Update section of `desktop/electron/CLAUDE.md`.
