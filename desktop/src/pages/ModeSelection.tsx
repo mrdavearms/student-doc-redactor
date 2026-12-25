@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowRight, Bot, ShieldCheck } from 'lucide-react';
 import { useStore } from '../store';
+import { detectionIsCurrent } from '../lib/runSource';
 import { Alert, Button, PageHeader, RedactionBar, cn } from '../components/ui';
 import type { WorkflowMode } from '../types';
 
@@ -42,7 +43,9 @@ export default function ModeSelection() {
   const navigateTo = useStore((s) => s.navigateTo);
   // Reached via the sidebar's "change" link mid-wizard? Offer a way back, so
   // peeking at the other option isn't a one-way trip through the whole flow.
-  const canGoBack = useStore((s) => s.detectionResults !== null);
+  // Only while the findings still belong to the source and names chosen now:
+  // this skips the search, so a corrected name would never be looked for.
+  const canGoBack = useStore(detectionIsCurrent);
 
   const choose = (mode: WorkflowMode) => {
     setWorkflowMode(mode);

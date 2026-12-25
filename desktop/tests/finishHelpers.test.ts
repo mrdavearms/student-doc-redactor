@@ -63,7 +63,7 @@ describe('whileRunInProgress', () => {
 describe('new engine messages', () => {
   it('words a busy engine, a refused folder and an unwritable key folder', () => {
     expect(friendlyError(new RunInProgressError())).toBe(
-      'The app is still working on the previous documents. Wait for it to finish.');
+      'The app is still finishing the last run. Wait for it to finish, then try again.');
     expect(friendlyError(new Error('That folder is not part of this session.'))).toContain('only open folders');
     expect(friendlyError(new Error('Saving failed: the name key cannot be written to /x. Permission denied')))
       .toContain("Couldn't save the file");
@@ -77,8 +77,9 @@ describe('staleOutput', () => {
     expect(staleOutput(redactDoc({ stale_output_exists: true }))).toBe(true);
   });
 
-  it('does not warn when de-identify says nothing, and honours the field when it does', () => {
+  it('treats silence from the de-identify engine as unknown too, and honours the field', () => {
     expect(staleOutput(deidDoc())).toBe(false);
+    expect(staleOutput(deidDoc({ stale_output_exists: undefined, stale_output_warning: undefined }))).toBeUndefined();
     expect(staleOutput({ ...deidDoc(), stale_output_exists: true } as never)).toBe(true);
     expect(staleOutput({ ...deidDoc(), stale_output_warning: 'Old file left.' } as never)).toBe(true);
   });

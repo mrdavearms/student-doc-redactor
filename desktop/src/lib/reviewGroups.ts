@@ -109,6 +109,16 @@ export function plainCategory(category: string): string {
   return category.replace('(user-provided)', '(name you entered)').replace('Parent/Guardian', 'Parent or guardian');
 }
 
+/** Counts under the words shown for each category, most first. */
+export function countsInPlainWords(counts: Record<string, number>): [string, number][] {
+  const plain = new Map<string, number>();
+  for (const [category, n] of Object.entries(counts)) {
+    const words = plainCategory(category);
+    plain.set(words, (plain.get(words) ?? 0) + n);
+  }
+  return [...plain].sort(([, a], [, b]) => b - a);
+}
+
 const CONFIDENCE_RANK: Record<string, number> = { low: 0, medium: 1, high: 2 };
 
 export function groupMatches(matches: PIIMatch[]): ReviewGroup[] {

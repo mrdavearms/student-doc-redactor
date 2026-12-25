@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { FolderOpen, FileText, ClipboardPaste, ArrowLeft, ArrowRight, Check, Upload } from 'lucide-react';
 import { useStore } from '../store';
 import { api, BackendUnreachableError } from '../api';
@@ -19,6 +19,7 @@ export default function FolderSelection() {
     setInputMode, setFilePath, setFileValid, setPastedText,
     setFolderPath, setStudentName, setParentNames, setFamilyNames,
     setOrganisationNames, setRedactHeaderFooter, setFolderValid, navigateTo,
+    setConversionResults, setAutoAdvancedKey, backendReachable,
   } = useStore();
 
   const isDeidentify = workflowMode === 'deidentify';
@@ -26,39 +27,52 @@ export default function FolderSelection() {
   const [validating, setValidating] = useState(false);
   const [fileProblem, setFileProblem] = useState<string | null>(null);
   const [dropProblem, setDropProblem] = useState<string | null>(null);
+  // The engine did not answer, so this path is neither right nor wrong yet.
+  const [unanswered, setUnanswered] = useState(false);
+  // The latest path check. A slow answer for an earlier path is ignored.
+  const latestCheck = useRef(0);
+  useEffect(() => () => { latestCheck.current++; }, []);
 
   const validateFolder = useCallback(async (path: string) => {
+    const mine = ++latestCheck.current;
     setFolderPath(path);
+    // The last path's answer says nothing about this one.
+    setFolderValid(false);
+    setUnanswered(false);
     if (!path.trim()) {
-      setFolderValid(false);
+      setValidating(false);
       return;
     }
     setValidating(true);
     try {
       const res = await api.validateFolder(path.trim());
+      if (mine !== latestCheck.current) return;
       setFolderValid(res.exists && res.is_directory);
     } catch (e) {
+      if (mine !== latestCheck.current) return;
       if (e instanceof BackendUnreachableError) {
         useStore.getState().setBackendReachable(false);
-        // Leave folderValid as-is so the false-negative message doesn't render.
-      } else {
-        setFolderValid(false);
+        setUnanswered(true); // not "Folder not found": nobody looked
       }
     } finally {
-      setValidating(false);
+      if (mine === latestCheck.current) setValidating(false);
     }
   }, [setFolderPath, setFolderValid]);
 
   const validateFile = useCallback(async (path: string) => {
+    const mine = ++latestCheck.current;
     setFilePath(path);
+    setFileValid(false);
+    setFileProblem(null);
+    setUnanswered(false);
     if (!path.trim()) {
-      setFileValid(false);
-      setFileProblem(null);
+      setValidating(false);
       return;
     }
     setValidating(true);
     try {
       const res = await api.validateFile(path.trim());
+      if (mine !== latestCheck.current) return;
       const ok = res.exists && res.is_file && res.supported;
       setFileValid(ok);
       if (ok) {
@@ -69,28 +83,41 @@ export default function FolderSelection() {
         setFileProblem('That file type is not supported — choose a PDF or Word document');
       }
     } catch (e) {
+      if (mine !== latestCheck.current) return;
       if (e instanceof BackendUnreachableError) {
         useStore.getState().setBackendReachable(false);
-        // Leave fileValid as-is so the false-negative message doesn't render.
+        setUnanswered(true);
       } else {
-        setFileValid(false);
         setFileProblem('Document not found — check the path');
       }
     } finally {
-      setValidating(false);
+      if (mine === latestCheck.current) setValidating(false);
     }
   }, [setFilePath, setFileValid]);
 
+  // Check a path nobody has an answer for: the engine is back, or the user
+  // left this screen before the answer came.
+  const checkPath = useRef(() => {});
+  useEffect(() => {
+    checkPath.current = () => {
+      if (inputMode === 'folder' && folderPath.trim() && !folderValid) validateFolder(folderPath);
+      if (inputMode === 'file' && filePath.trim() && !fileValid) validateFile(filePath);
+    };
+  });
+  useEffect(() => {
+    if (backendReachable) checkPath.current();
+  }, [backendReachable]);
+
   const handleBrowse = useCallback(async () => {
     const selected = await window.electronAPI?.selectFolder();
-    if (selected) {
+    if (selected && useStore.getState().inputMode === 'folder') {
       validateFolder(selected);
     }
   }, [validateFolder]);
 
   const handleBrowseFile = useCallback(async () => {
     const selected = await window.electronAPI?.selectFile?.();
-    if (selected) {
+    if (selected && useStore.getState().inputMode === 'file') {
       validateFile(selected);
     }
   }, [validateFile]);
@@ -102,6 +129,9 @@ export default function FolderSelection() {
     if (inputMode === 'paste') {
       api.discardText().catch(() => { /* best effort — nothing was saved */ });
     }
+    latestCheck.current++; // an answer still on its way was for the other choice
+    setValidating(false);
+    setUnanswered(false);
     setInputMode(mode);
   }, [inputMode, setInputMode]);
 
@@ -128,11 +158,18 @@ export default function FolderSelection() {
   const inputReady = isPasteMode
     ? pastedText.trim().length > 0 && !tooLong
     : isFileMode ? fileValid : folderValid;
-  const canProceed = inputReady && studentName.trim().length > 0;
+  const canProceed = inputReady && (isPasteMode || !validating) && studentName.trim().length > 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (canProceed) navigateTo(isPasteMode ? 'text_scan' : 'conversion_status');
+    if (!canProceed) return;
+    if (!isPasteMode) {
+      // Always look again: files may have been added, unlocked or edited
+      // since the last time.
+      setConversionResults(null);
+      setAutoAdvancedKey('');
+    }
+    navigateTo(isPasteMode ? 'text_scan' : 'conversion_status');
   };
 
   const example = (name: string) => (window.electronAPI?.platform === 'win32'
@@ -174,7 +211,10 @@ export default function FolderSelection() {
         <div role="group" aria-labelledby="what-heading" className="grid grid-cols-3 gap-3">
           <ModeCard
             selected={isFileMode}
-            onSelect={() => chooseDocuments('file')}
+            onSelect={() => {
+              chooseDocuments('file');
+              if (filePath.trim()) validateFile(filePath);
+            }}
             icon={<FileText size={20} aria-hidden="true" />}
             title="One document"
             subtitle="A single PDF or Word file"
@@ -234,7 +274,7 @@ export default function FolderSelection() {
                 key="file"
                 label="Document"
                 help="A PDF or Word file. Choose it, or type its full location."
-                error={!validating && filePath && !fileValid ? fileProblem : undefined}
+                error={!validating && !unanswered && filePath && !fileValid ? fileProblem : undefined}
               >
                 <div className="flex gap-2">
                   <TextInput
@@ -253,7 +293,7 @@ export default function FolderSelection() {
                 key="folder"
                 label="Folder"
                 help="The folder that holds the documents. Choose it, or type its full location."
-                error={!validating && folderPath && !folderValid ? 'Folder not found — check the path' : undefined}
+                error={!validating && !unanswered && folderPath && !folderValid ? 'Folder not found — check the path' : undefined}
               >
                 <div className="flex gap-2">
                   <TextInput

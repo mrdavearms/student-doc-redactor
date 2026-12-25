@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useStore } from '../store';
 import HelpTip from '../components/HelpTip';
 import DocumentCard from '../components/DocumentCard';
@@ -9,10 +9,17 @@ import { PageHeader } from '../components/ui';
 import { redactShareItems } from '../components/finishShareItems';
 import { runVerdict } from '../lib/finishDocuments';
 import { selectedCountsByPath, type DocumentSummaryMeta } from '../lib/documentSummary';
-import { documentsNotChecked, filesNeverOpened } from '../lib/finishNotChecked';
+import { tidyRun } from '../lib/finishReply';
+import { documentsNotChecked, filesNeverOpened, leftOutCount } from '../lib/finishNotChecked';
 
 export default function Completion() {
-  const { redactionResults, detectionResults, conversionResults, userSelections, reset } = useStore();
+  const reset = useStore((s) => s.reset);
+  // Taken once, when the screen opens. "Start again" clears the store while
+  // this is still fading out, and reading it live flashed "Not finished".
+  const [{ redactionResults, detectionResults, conversionResults, userSelections }] = useState(() => {
+    const s = useStore.getState();
+    return { ...s, redactionResults: s.redactionResults && tidyRun(s.redactionResults) };
+  });
 
   // Per-document category counts from detection results, keyed by path
   // (a filename repeats across a folder — see lib/documentSummary.ts).
@@ -43,9 +50,8 @@ export default function Completion() {
   const selectedCommonWord = !!detectionResults?.documents.some((d) =>
     d.matches.some((m, i) => m.common_word && userSelections[`${d.path}_${i}`])
   );
-  const listKnown = conversionResults !== null && detectionResults !== null;
   const neverOpened = filesNeverOpened(conversionResults, detectionResults);
-  const verdict = runVerdict(r, { notLookedAt: listKnown ? neverOpened.length : null });
+  const verdict = runVerdict(r, { notLookedAt: leftOutCount(conversionResults, detectionResults) });
   const items = redactShareItems(r, { selectedCommonWord, neverOpened: neverOpened.length });
 
   return (

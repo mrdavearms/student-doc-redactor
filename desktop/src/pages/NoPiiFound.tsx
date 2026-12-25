@@ -3,6 +3,8 @@ import { ArrowLeft, ArrowRight, Copy, RotateCcw } from 'lucide-react';
 import { useStore } from '../store';
 import { basename } from '../lib/paths';
 import { friendlyDocumentError } from '../lib/errorMessage';
+import { preparationProblem } from '../lib/conversionReason';
+import TechnicalDetail from '../components/TechnicalDetail';
 import {
   documentReadStates, namedSkipCount, pagesPhrase, skippedGroups,
 } from '../lib/firstScreensContract';
@@ -84,8 +86,8 @@ export default function NoPiiFound() {
   const failed = detectionResults.failed_documents;
   const skipped = skippedGroups(conversionResults);
   const notPrepared = [
-    ...(conversionResults?.failed_conversions ?? []).map((f) => ({ name: basename(f.path), why: f.reason })),
-    ...(conversionResults?.password_protected ?? []).map((p) => ({ name: basename(p), why: 'Password protected' })),
+    ...(conversionResults?.failed_conversions ?? []).map((f) => ({ name: basename(f.path), ...preparationProblem(f.reason) })),
+    ...(conversionResults?.password_protected ?? []).map((p) => ({ name: basename(p), plain: 'Password protected', technical: undefined })),
   ];
   const leftOut = notPrepared.length + namedSkipCount(skipped);
   // A skipped sub-folder or picture is worth saying, but only a document we
@@ -152,7 +154,10 @@ export default function NoPiiFound() {
         <Alert tone="warning" title={`${leftOut} item${leftOut === 1 ? ' was' : 's were'} not looked at`}>
           <ul className="my-1 max-h-40 space-y-1 overflow-y-auto" tabIndex={0}>
             {notPrepared.map((f) => (
-              <li key={f.name}><span className="break-all font-mono">{f.name}</span>: {f.why}</li>
+              <li key={f.name}>
+                <span className="break-all font-mono">{f.name}</span>: {f.plain}
+                <TechnicalDetail text={f.technical} />
+              </li>
             ))}
             {[...skipped.unsupported, ...skipped.other].map((n) => (
               <li key={n}><span className="break-all font-mono">{n}</span>: not a PDF or Word document</li>

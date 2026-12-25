@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Copy, Save, RotateCcw, KeyRound, Lock } from 'lucide-react';
 import { useStore } from '../store';
 import { api } from '../api';
+import { useStillHere } from '../hooks/useStillHere';
 import { friendlyError } from '../lib/errorMessage';
-import { peekSensitive, clearSensitive, hasSensitive } from '../lib/pasteResult';
+import { peekSensitive, hasSensitive } from '../lib/pasteResult';
 import { pasteVerdict } from '../lib/finishVerdict';
 import { BeforeYouShare, VerdictLine, type ShareItem } from '../components/FinishParts';
 import { Alert, Button, Card, LiveRegion, PageHeader } from '../components/ui';
@@ -21,8 +22,9 @@ import { Alert, Button, Card, LiveRegion, PageHeader } from '../components/ui';
  */
 export default function PasteCompletion() {
   const {
-    pasteOutput, workflowMode, clearPastedText, setPasteOutput, navigateTo, setError,
+    pasteOutput, workflowMode, clearPastedText, navigateTo, setError,
   } = useStore();
+  const stillHere = useStillHere();
   const [copied, setCopied] = useState(false);
   const [keyCopied, setKeyCopied] = useState(false);
   const [cleaning, setCleaning] = useState(false);
@@ -62,19 +64,22 @@ export default function PasteCompletion() {
   // the names themselves stay in the module-level holder. Snapshotted so the
   // verdict does not change while the screen fades out.
   const [nameCount] = useState(() =>
-    hasSensitive() ? peekSensitive().leftover_name_warnings.length : null);
+    hasSensitive() ? pasteOutput?.possibleNameCount ?? null : null);
 
   const isDeidentify = workflowMode === 'deidentify';
   // Real names — read from the module-level holder, never the store
   // (CLAUDE.md rule 24's precedent). Read without consuming: React may
   // render this component twice under StrictMode.
-  const { key_entries, ambiguity_notes, leftover_name_warnings } = peekSensitive();
+  const { key_entries, ambiguity_notes, leftover_name_warnings, leftovers } = peekSensitive();
 
   if (!display) {
     return <PageHeader title="Not finished" lead="Processing not complete." />;
   }
 
-  const { text, replacements, leftovers } = display;
+  const { text, replacements, leftoverCount } = display;
+  const verdict = pasteVerdict({ leftovers: leftoverCount, possibleNames: nameCount, replacements });
+  // Something may still show, or the app could not tell.
+  const unverified = leftoverCount !== 0 || nameCount !== 0;
 
   const copyMain = async () => {
     try {
@@ -102,24 +107,20 @@ export default function PasteCompletion() {
 
   const handleSave = async () => {
     const kind = isDeidentify ? 'txt' : 'pdf';
-    const suggested = isDeidentify
-      ? (leftovers.length ? 'cleaned-text.UNVERIFIED.txt' : 'cleaned-text.txt')
-      : 'redacted-text.pdf';
+    const suggested = `${isDeidentify ? 'cleaned-text' : 'redacted-text'}${unverified ? '.UNVERIFIED' : ''}.${kind}`;
     const path = await window.electronAPI?.saveFileAs?.(suggested, kind);
     if (!path) return;                       // user cancelled — stay put
     try {
       const result = await api.saveText(text, path, kind);
       setUnsupportedChars(result.unsupported_characters ?? []);
     } catch (e) {
-      setError(friendlyError(e));
+      if (stillHere()) setError(friendlyError(e));
     }
   };
 
   const handleCleanAnother = async () => {
     setCleaning(true);
-    clearPastedText();
-    clearSensitive();
-    setPasteOutput(null);
+    clearPastedText(); // the result, the findings and the name key go with it
     try {
       await api.discardText();
     } catch {
@@ -127,15 +128,11 @@ export default function PasteCompletion() {
     } finally {
       setCleaning(false);
     }
-    navigateTo('folder_selection');
+    if (stillHere()) navigateTo('folder_selection');
   };
 
-  const verdict = pasteVerdict({
-    leftovers: leftovers.length, possibleNames: nameCount, replacements,
-  });
-
   const items: ShareItem[] = [];
-  if (leftovers.length > 0) {
+  if (leftoverCount !== null && leftoverCount > 0) {
     items.push({
       id: 'leftovers',
       level: 'danger',
@@ -143,8 +140,8 @@ export default function PasteCompletion() {
       children: (
         <>
           <p>
-            These could not be confirmed as fully removed. Read the text below before sharing it
-            {isDeidentify ? ' — the Save button below now suggests an UNVERIFIED filename as a reminder.' : '.'}
+            These could not be confirmed as fully removed. Read the text below before sharing it.
+            The Save button below suggests an UNVERIFIED file name as a reminder.
           </p>
           <ul>{leftovers.map((l, i) => <li key={i}>{l}</li>)}</ul>
         </>
@@ -179,7 +176,9 @@ export default function PasteCompletion() {
     <div className="space-y-5">
       <PageHeader
         title={isDeidentify ? 'Your de-identified text' : 'Your blacked-out text'}
-        lead={`${replacements} spot${replacements === 1 ? '' : 's'} ${isDeidentify ? 'replaced with a label' : 'blacked out'} in your text.${replacements < selectedCount ? ' A lower number than what you selected is normal — some selected items shared the same text.' : ''}`}
+        lead={replacements === null
+          ? 'The app could not count what was removed. Read the text below.'
+          : `${replacements} spot${replacements === 1 ? '' : 's'} ${isDeidentify ? 'replaced with a label' : 'blacked out'} in your text.${replacements < selectedCount ? ' A lower number than what you selected is normal — some selected items shared the same text.' : ''}`}
       />
 
       <VerdictLine verdict={verdict} />

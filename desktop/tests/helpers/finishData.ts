@@ -28,7 +28,8 @@ export const redactDoc = (over: Partial<DocumentResult> = {}): DocumentResult =>
     document_name: name, source_path: `/s/${name}`, output_path: `/s/redacted/${name}`,
     success: true, items_redacted: 2, verification_failures: [], ocr_warnings: [],
     error_message: null, quarantine_path: null, not_fully_checked: false, unread_pages: [],
-    stale_output_exists: false, stale_output_warning: null, ...over,
+    stale_output_exists: false, stale_output_warning: null,
+    earlier_output_exists: false, earlier_output_name: null, earlier_output_names: [], ...over,
   };
 };
 
@@ -49,7 +50,8 @@ export const deidDoc = (over: Partial<DeidentifyDocumentResult> = {}): Deidentif
     document_name: name, output_path: `/s/deidentified/${name}_deidentified.txt`, success: true,
     items_replaced: 2, verification_failures: [], ocr_warnings: [], image_warnings: [],
     leftover_name_warnings: [], error_message: null, quarantine_path: null,
-    not_fully_checked: false, unread_pages: [], ...over,
+    not_fully_checked: false, unread_pages: [], stale_output_exists: false, stale_output_warning: null,
+    earlier_output_exists: false, earlier_output_name: null, earlier_output_names: [], ...over,
   };
 };
 

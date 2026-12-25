@@ -5,12 +5,15 @@ import { api, RunInProgressError } from '../api';
 import { friendlyError } from '../lib/errorMessage';
 import { basename, dirname, isSamePath, joinPath, stem } from '../lib/paths';
 import { suggestRedactedFilename, suggestDeidentifiedFilename } from '../lib/filename';
-import { friendlyCategory } from '../lib/categories';
+import { countsInPlainWords } from '../lib/reviewGroups';
+import { checkState } from '../lib/reviewStatus';
+import { detectionIsCurrent, detectionKey, splitNames } from '../lib/runSource';
+import { readCleanText } from '../lib/finishPaste';
 import { holdSensitive } from '../lib/pasteResult';
 import HelpTip from '../components/HelpTip';
 import RedactionProgress from '../components/RedactionProgress';
 import CancelledRun, { type CancelOutcome } from '../components/CancelledRun';
-import { filesNeverOpened } from '../lib/finishNotChecked';
+import { filesNeverOpened, leftOutCount } from '../lib/finishNotChecked';
 import { Alert, Button, Card, Dialog, PageHeader, cn } from '../components/ui';
 import { whileRunInProgress } from '../lib/finishRun';
 import { pagesText } from '../lib/finishVerdict';
@@ -23,7 +26,7 @@ export default function FinalConfirmation() {
     personRoles, personCustomLabels, ignoredPeople, peopleAutoSkippedKey,
     navigateTo, setRedactionResults, setDeidentifyResults, setError,
     lastOutputPath, setLastOutputPath, setIsProcessing, setLoading, setPasteOutput,
-    conversionResults,
+    conversionResults, loading, isProcessing,
   } = useStore();
 
   const isDeidentify = workflowMode === 'deidentify';
@@ -46,6 +49,18 @@ export default function FinalConfirmation() {
   const [askingCancel, setAskingCancel] = useState(false);
   // Another run holds the engine: said here, beside the button that was pressed.
   const [busy, setBusy] = useState('');
+
+  // Which run the screen is waiting for. Leaving moves it on, so an answer
+  // that comes later is dropped, names and all.
+  const currentRun = useRef(0);
+  const coverIsOurs = useRef(false);
+  useEffect(() => () => {
+    currentRun.current++;
+    if (coverIsOurs.current) {
+      coverIsOurs.current = false;
+      setLoading(false);
+    }
+  }, [setLoading]);
 
   // Clear any stale errors when this screen mounts
   useEffect(() => {
@@ -139,28 +154,40 @@ export default function FinalConfirmation() {
     ? 'no_pii_found'
     : isDeidentify && !peopleSkipped ? 'people_review' : 'document_review';
 
-  // Only navigate if the user is still here. The pathway-change link can unmount
-  // this screen mid-request; the pending promise still resolves, and without
-  // this guard it would yank them to completion from wherever they had gone.
-  const goToCompletionIfStillHere = () => {
-    if (useStore.getState().currentScreen === 'final_confirmation') {
-      navigateTo('completion');
-    }
-  };
-
   const handleRedact = async () => {
+    const now = useStore.getState();
+    // The store, not a prop: two presses can land before the screen redraws.
+    if (now.isProcessing || now.loading) return;
+    // Last check before anything is written: these findings must have been made
+    // for exactly this source and these names.
+    if (!detectionIsCurrent(now)) {
+      now.setDetectionParamsKey('');
+      navigateTo('folder_selection');
+      setError(
+        'The documents or names have changed since the app last searched, so nothing was saved. ' +
+        'Check the details below, then press Start Processing to search again.'
+      );
+      return;
+    }
+    const mine = ++currentRun.current;
+    const madeFor = detectionKey(now);
+    // Only use an answer if the user is still here waiting for it. The screen
+    // can close, or be fading out, with the request still going.
+    const wanted = () => {
+      const s = useStore.getState();
+      return mine === currentRun.current && s.currentScreen === now.currentScreen
+        && detectionKey(s) === madeFor;
+    };
     setBusy('');
+    setAskingCancel(false);
     // Paste has no documents, no cancel endpoint, and no output folder — it
     // takes its own short-lived path entirely separate from the
     // redacting/isProcessing/cancel scaffolding the document pathways need.
     if (isPaste) {
-      // Same hazard as the document paths below: the Sidebar's pathway-change
-      // link is a sibling of the loading overlay (which only covers <main>),
-      // so it stays clickable during this request unless isProcessing hides
-      // it outright. And if it's clicked anyway, a bare navigateTo('completion')
-      // would drag the user back here once the request resolves, wherever
-      // they'd gone in the meantime — goToCompletionIfStillHere guards that.
+      // The Sidebar's pathway-change link is outside the loading cover (which
+      // only covers <main>), so isProcessing hides it for the whole request.
       setIsProcessing(true);
+      coverIsOurs.current = true;
       setLoading(true, isDeidentify ? 'De-identifying your text…' : 'Blacking out your text…');
       try {
         const result = await whileRunInProgress(() => api.cleanText({
@@ -168,25 +195,27 @@ export default function FinalConfirmation() {
           student_name: studentName,
           selected_keys: Object.entries(userSelections)
             .filter(([, on]) => on).map(([k]) => k),
-          parent_names: parentNames.split(',').map((n) => n.trim()).filter(Boolean),
-          family_names: familyNames.split(',').map((n) => n.trim()).filter(Boolean),
-          organisation_names: organisationNames.split(',').map((n) => n.trim()).filter(Boolean),
+          parent_names: splitNames(parentNames),
+          family_names: splitNames(familyNames),
+          organisation_names: splitNames(organisationNames),
           person_roles: personRoles,
           person_custom_labels: personCustomLabels,
           ignored_people: ignoredPeople,
         }));
-        holdSensitive(result);
-        setPasteOutput({
-          text: result.text,
-          replacements: result.replacements,
-          leftovers: result.leftovers,
-        });
-        goToCompletionIfStillHere();
+        if (!wanted()) return;
+        const { names, output } = readCleanText(result);
+        holdSensitive(names);
+        setPasteOutput(output);
+        navigateTo('completion');
       } catch (e) {
+        if (!wanted()) return;
         if (e instanceof RunInProgressError) setBusy(friendlyError(e));
         else setError(friendlyError(e));
       } finally {
-        setLoading(false);
+        if (coverIsOurs.current && mine === currentRun.current) {
+          coverIsOurs.current = false;
+          setLoading(false);
+        }
         setIsProcessing(false);
       }
       return;
@@ -213,16 +242,12 @@ export default function FinalConfirmation() {
         });
       }
 
-      const parentList = parentNames.split(',').map((n) => n.trim()).filter(Boolean);
-      const familyList = familyNames.split(',').map((n) => n.trim()).filter(Boolean);
-      const orgList = organisationNames.split(',').map((n) => n.trim()).filter(Boolean);
-
       const common = {
         folder_path: folderPath,
         student_name: studentName,
-        parent_names: parentList,
-        family_names: familyList,
-        organisation_names: orgList,
+        parent_names: splitNames(parentNames),
+        family_names: splitNames(familyNames),
+        organisation_names: splitNames(organisationNames),
         redact_header_footer: redactHeaderFooter,
         documents: detectionResults.documents.map((d) => d.path),
         selected_keys: selectedKeys,
@@ -238,6 +263,7 @@ export default function FinalConfirmation() {
           person_custom_labels: personCustomLabels,
           ignored_people: ignoredPeople,
         }));
+        if (!wanted()) return;
         if (results.cancelled) {
           setCancelOutcome({
             kind: 'results',
@@ -252,7 +278,7 @@ export default function FinalConfirmation() {
           return;
         }
         setDeidentifyResults(results);
-        goToCompletionIfStillHere();
+        navigateTo('completion');
         return;
       }
 
@@ -263,6 +289,7 @@ export default function FinalConfirmation() {
         ),
       }));
 
+      if (!wanted()) return;
       // Trust the backend's authoritative signal, NOT whether Cancel was
       // clicked: if the run finished before the flag was seen (or the cancel
       // POST failed), results.cancelled is false and every document completed —
@@ -284,8 +311,9 @@ export default function FinalConfirmation() {
       }
 
       setRedactionResults(results);
-      goToCompletionIfStillHere();
+      navigateTo('completion');
     } catch (e) {
+      if (!wanted()) return;
       if (cancelRequestedRef.current) {
         // Cancel was requested but the request itself failed — fall back to
         // listing whatever redaction outputs exist on disk.
@@ -308,6 +336,7 @@ export default function FinalConfirmation() {
       }
     } finally {
       setRedacting(false);
+      setAskingCancel(false);
       setIsProcessing(false);
     }
   };
@@ -320,8 +349,8 @@ export default function FinalConfirmation() {
         deidentify={isDeidentify}
         selectedCommonWord={detectionResults.documents.some((d) =>
           d.matches.some((m, i) => m.common_word && userSelections[`${d.path}_${i}`]))}
-        neverOpened={conversionResults
-          ? filesNeverOpened(conversionResults, detectionResults) : null}
+        neverOpened={filesNeverOpened(conversionResults, detectionResults)}
+        leftOut={leftOutCount(conversionResults, detectionResults)}
         onDone={() => {
           setCancelled(false);
           setCancelOutcome(null);
@@ -385,9 +414,8 @@ export default function FinalConfirmation() {
   const chosenPath = isFileMode
     ? savePath ?? defaultOutputDisplay
     : outputMode === 'custom' ? customPath : defaultOutputDisplay;
-  const unread = detectionResults.documents.filter(
-    (d) => d.not_fully_checked || (d.unread_pages?.length ?? 0) > 0);
-  const notScanned = detectionResults.failed_documents.length;
+  const unread = detectionResults.documents.filter((d) => checkState(d) !== 'complete');
+  const notScanned = detectionResults.failed_documents?.length ?? 0;
 
   const radio = (value: 'default' | 'custom') => cn(
     'flex cursor-pointer items-start gap-3 rounded-control border p-3.5',
@@ -444,7 +472,9 @@ export default function FinalConfirmation() {
         <Alert tone="warning" title="Not everything could be read">
           {unread.map((d) => (
             <p key={d.path} className="break-words">
-              {d.filename}: {d.unread_pages?.length
+              {d.filename}: {checkState(d) === 'unconfirmed'
+                ? 'the app could not confirm that every page was read.'
+                : d.unread_pages?.length
                 ? `${pagesText(d.unread_pages)} could not be read.`
                 : 'not fully checked.'}
             </p>
@@ -464,11 +494,10 @@ export default function FinalConfirmation() {
         </h2>
         {Object.keys(categoryCounts).length > 0 ? (
           <ul className="space-y-1 text-sm">
-            {Object.entries(categoryCounts)
-              .sort(([, a], [, b]) => b - a)
+            {countsInPlainWords(categoryCounts)
               .map(([category, count]) => (
                 <li key={category} className="flex justify-between gap-3">
-                  <span className="text-ink">{friendlyCategory(category)}</span>
+                  <span className="text-ink">{category}</span>
                   <span className="font-semibold text-ink">{count}</span>
                 </li>
               ))}
@@ -568,10 +597,10 @@ export default function FinalConfirmation() {
       {busy && <Alert tone="warning">{busy}</Alert>}
 
       <div className="flex justify-between pt-1">
-        <Button variant="secondary" onClick={() => navigateTo(backTarget)}>
+        <Button variant="secondary" onClick={() => navigateTo(backTarget)} disabled={loading}>
           <ArrowLeft size={16} aria-hidden="true" /> Back
         </Button>
-        <Button onClick={handleRedact} disabled={!canProceed}>
+        <Button onClick={handleRedact} disabled={!canProceed || loading || isProcessing}>
           {isDeidentify ? <Bot size={16} aria-hidden="true" /> : <ShieldCheck size={16} aria-hidden="true" />}
           {isPaste
             ? (isDeidentify ? 'Replace names in my text' : 'Black out my text')

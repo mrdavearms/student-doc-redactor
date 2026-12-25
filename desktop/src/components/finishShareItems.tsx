@@ -1,6 +1,8 @@
 /** The "Before you share" items, shared by the completion and cancelled screens. */
 import type { ReactNode } from 'react';
-import type { DeidentifyResults, RedactionResults } from '../types';
+import type {
+  DeidentifyDocumentResult, DeidentifyResults, DocumentResult, RedactionResults,
+} from '../types';
 import { friendlyDocumentError, verificationCouldNotRun } from '../lib/errorMessage';
 import { keyPanelWording } from '../lib/keyPanelWording';
 import { basename } from '../lib/paths';
@@ -8,10 +10,25 @@ import { showFolderHoldsOriginals } from '../lib/redactFolderWarning';
 import { ocrWarningLine } from '../lib/ocrWarningLine';
 import { pagesText } from '../lib/finishVerdict';
 import {
-  hasStaleOutput, isUnchecked, scanMessages, staleWarning, unreadMessages,
+  earlierOutput, earlierWarning, hasStaleOutput, isUnchecked, scanMessages, staleWarning, unreadMessages,
 } from '../lib/finishDocuments';
 import { KeyNotice } from './FinishNotices';
 import type { ShareItem } from './FinishParts';
+
+function earlierCopiesItem(docs: (DocumentResult | DeidentifyDocumentResult)[]): ShareItem[] {
+  const earlier = docs.filter((d) => d.success && earlierOutput(d));
+  if (earlier.length === 0) return [];
+  return [{
+    id: 'earlier',
+    level: 'warning',
+    title: 'An earlier copy is in the same folder',
+    children: (
+      <ul>
+        {earlier.map((d, i) => <li key={i}>{d.document_name}: {earlierWarning(d)}</li>)}
+      </ul>
+    ),
+  }];
+}
 
 export function redactShareItems(
   r: RedactionResults,
@@ -103,6 +120,8 @@ export function redactShareItems(
       ),
     });
   }
+
+  items.push(...earlierCopiesItem(r.document_results));
 
   const unchecked = r.document_results.filter(isUnchecked);
   if (unchecked.length > 0) {
@@ -278,6 +297,8 @@ export function deidentifyShareItems(
       ),
     });
   }
+
+  items.push(...earlierCopiesItem(r.document_results));
 
   const unchecked = r.document_results.filter(isUnchecked);
   if (unchecked.length > 0) {

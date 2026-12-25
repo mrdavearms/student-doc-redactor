@@ -4,7 +4,7 @@ import { finishVerdict, pasteVerdict, type VerdictDocument, type VerdictFacts } 
 const doc = (over: Partial<VerdictDocument> = {}): VerdictDocument => ({
   name: 'report.pdf', success: true, quarantined: false, verificationFailed: false,
   notFullyChecked: false, unreadPages: [], itemCount: 3, scanned: false,
-  possibleNames: false, staleOutput: false, ...over,
+  possibleNames: false, staleOutput: false, earlierOutput: false, incomplete: false, ...over,
 });
 
 const facts = (documents: VerdictDocument[] = [doc()], over: Partial<VerdictFacts> = {}): VerdictFacts => ({
@@ -15,6 +15,8 @@ const facts = (documents: VerdictDocument[] = [doc()], over: Partial<VerdictFact
   notLookedAt: 0,
   verificationFailureCount: 0,
   outputHoldsOriginals: false,
+  scannedPagesReported: false,
+  incomplete: false,
   ...over,
 });
 

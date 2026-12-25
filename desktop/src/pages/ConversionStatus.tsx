@@ -2,39 +2,48 @@ import { useEffect, useState, useRef } from 'react';
 import { ArrowLeft, ArrowRight, Check, TriangleAlert } from 'lucide-react';
 import { useStore } from '../store';
 import { basename } from '../lib/paths';
-import { api } from '../api';
+import { api, RunInProgressError } from '../api';
 import { friendlyError } from '../lib/errorMessage';
 import { useDetection } from '../hooks/useDetection';
+import { useStillHere } from '../hooks/useStillHere';
+import { preparationProblem } from '../lib/conversionReason';
+import { conversionIsCurrent, sourcePath } from '../lib/runSource';
 import { dependencyRows } from '../lib/firstDependencies';
 import { namedSkipCount, skippedGroups } from '../lib/firstScreensContract';
+import TechnicalDetail from '../components/TechnicalDetail';
 import { Alert, Badge, Button, Card, PageHeader, Progress, type BadgeTone } from '../components/ui';
 import type { DependencyStatus } from '../types';
 
 export default function ConversionStatus() {
   const {
-    inputMode, filePath,
-    folderPath, conversionResults, conversionFolderPath, setConversionResults,
+    inputMode, setConversionResults,
     autoAdvancedKey, setAutoAdvancedKey,
-    navigateTo, setLoading, setError,
+    navigateTo, setLoading, setError, loading,
   } = useStore();
+  // Results made from another file or folder are treated as not there.
+  const results = useStore((s) => (conversionIsCurrent(s) ? s.conversionResults : null));
+  const sourceKey = useStore(sourcePath);
+  const stillHere = useStillHere();
   const { runDetection, abortDetection } = useDetection();
 
   const [deps, setDeps] = useState<DependencyStatus | null>(null);
   const [processing, setProcessing] = useState(false);
   // What failed on this screen. The shared error message can be dismissed.
-  const [problem, setProblem] = useState<'check' | 'prepare' | null>(null);
+  const [problem, setProblem] = useState<'check' | 'prepare' | 'busy' | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
 
   const isFileMode = inputMode === 'file';
-  // What produced the current conversion results — the single file, or the folder.
-  const sourceKey = isFileMode ? filePath : folderPath;
 
   // Check dependencies on mount
   useEffect(() => {
-    api.checkDependencies().then(setDeps).catch((e) => {
+    let live = true;
+    api.checkDependencies().then((d) => { if (live) setDeps(d); }).catch((e) => {
+      if (!live) return;
       setProblem('check');
       setError(friendlyError(e));
     });
+    return () => { live = false; };
   }, [setError]);
 
   // Leaving this screen (the sidebar's "change pathway" link stays live
@@ -49,29 +58,38 @@ export default function ConversionStatus() {
   // Process the folder (or the single document) on mount, if not already done
   useEffect(() => {
     // Reprocess when the input changed since these results were produced.
-    if (!deps) return;
-    if (conversionResults && conversionFolderPath === sourceKey) return;
+    // While this screen fades out, the next one may change the path. That is
+    // not a reason to start preparing it here.
+    if (!deps || results || !stillHere()) return;
     setProcessing(true);
     setProblem(null);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const work = isFileMode
-      ? api.processFile(filePath, { signal: ctrl.signal })
-      : api.processFolder(folderPath, { signal: ctrl.signal });
+      ? api.processFile(sourceKey, { signal: ctrl.signal })
+      : api.processFolder(sourceKey, { signal: ctrl.signal });
+    // An answer after leaving, or for an earlier choice, is not wanted. This
+    // screen stays mounted while it fades, so check where the user is as well.
+    const wanted = () => !ctrl.signal.aborted && stillHere()
+      && sourcePath(useStore.getState()) === sourceKey;
     work
-      .then((r) => setConversionResults(r))
-      .catch((e) => {
-        if (e.name !== 'AbortError') {
-          setProblem('prepare');
-          setError(friendlyError(e));
-        }
+      .then((r) => {
+        if (!wanted()) return;
+        setProcessing(false);
+        setConversionResults(r, sourceKey);
       })
-      .finally(() => setProcessing(false));
+      .catch((e) => {
+        if (e.name === 'AbortError' || !wanted()) return;
+        setProcessing(false);
+        if (e instanceof RunInProgressError) {
+          setProblem('busy');
+          return;
+        }
+        setProblem('prepare');
+        setError(friendlyError(e));
+      });
     return () => ctrl.abort();
-  }, [deps, isFileMode, filePath, folderPath, sourceKey, conversionResults,
-      conversionFolderPath, setConversionResults, setError]);
-
-  const results = conversionResults;
+  }, [deps, isFileMode, sourceKey, results, attempt, stillHere, setConversionResults, setError]);
 
   const handleContinue = async () => {
     if (!results) return;
@@ -179,7 +197,16 @@ export default function ConversionStatus() {
         </div>
       )}
 
-      {problem && !processing && !results && (
+      {problem === 'busy' && !processing && !results && (
+        <Alert tone="warning">
+          <p>{friendlyError(new RunInProgressError())}</p>
+          <Button variant="secondary" size="sm" className="mt-2" onClick={() => setAttempt((a) => a + 1)}>
+            Try again
+          </Button>
+        </Alert>
+      )}
+
+      {problem && problem !== 'busy' && !processing && !results && (
         <Alert tone="danger">
           {problem === 'check'
             ? 'The app could not check what is installed, so nothing has been prepared. Go back and try again.'
@@ -202,11 +229,15 @@ export default function ConversionStatus() {
                 These files will not be checked or changed. Do not share them until you have checked them yourself.
               </p>
               <ul className="space-y-1">
-                {results.failed_conversions.map((f) => (
-                  <li key={f.path} className="text-sm text-muted">
-                    <FileName path={f.path} />: {f.reason}
-                  </li>
-                ))}
+                {results.failed_conversions.map((f) => {
+                  const { plain, technical } = preparationProblem(f.reason);
+                  return (
+                    <li key={f.path} className="text-sm text-muted">
+                      <FileName path={f.path} />: {plain}
+                      <TechnicalDetail text={technical} />
+                    </li>
+                  );
+                })}
               </ul>
             </FileList>
           )}
@@ -269,7 +300,7 @@ export default function ConversionStatus() {
         </Button>
 
         {results && results.processable_count > 0 && (
-          <Button onClick={handleContinue}>
+          <Button onClick={handleContinue} disabled={loading || processing}>
             Find personal information <ArrowRight size={16} aria-hidden="true" />
           </Button>
         )}

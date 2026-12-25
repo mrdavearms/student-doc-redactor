@@ -8,6 +8,7 @@ import { api } from './api';
 import { dirname } from './lib/paths';
 import { buildDefaultSelections } from './lib/categories';
 import { clearSensitive } from './lib/pasteResult';
+import { detectionKey, sourcePath } from './lib/runSource';
 import type {
   Screen,
   InputMode,
@@ -17,6 +18,15 @@ import type {
   RedactionResults,
   DeidentifyResults,
 } from './types';
+
+export interface PasteOutput {
+  text: string;
+  /** `null` when the engine did not say. */
+  replacements: number | null;
+  /** How many items may still show. The items are real names: lib/pasteResult. */
+  leftoverCount: number | null;
+  possibleNameCount: number | null;
+}
 
 interface AppState {
   // Navigation
@@ -44,8 +54,8 @@ interface AppState {
   clearPastedText: () => void;
 
   /** Safe half of a paste result. The name-bearing half lives in lib/pasteResult. */
-  pasteOutput: { text: string; replacements: number; leftovers: string[] } | null;
-  setPasteOutput: (o: { text: string; replacements: number; leftovers: string[] } | null) => void;
+  pasteOutput: PasteOutput | null;
+  setPasteOutput: (o: PasteOutput | null) => void;
 
   // Step 1: Folder & student info
   folderPath: string;
@@ -65,7 +75,10 @@ interface AppState {
 
   // Step 2: Conversion
   conversionResults: ConversionResults | null;
-  setConversionResults: (results: ConversionResults | null) => void;
+  /** `path` is what the request was made for; it defaults to the current choice. */
+  setConversionResults: (results: ConversionResults | null, path?: string) => void;
+  /** Goes up every time files are prepared, or the prepared list is dropped. */
+  conversionRun: number;
 
   // Which input produced conversionResults (the folder, or the single file) —
   // lets ConversionStatus detect a change and reprocess, without destroying
@@ -88,7 +101,12 @@ interface AppState {
   detectionResults: DetectionResults | null;
   currentDocIndex: number;
   userSelections: Record<string, boolean>;  // "docPath_matchIdx" -> true/false
-  setDetectionResults: (results: DetectionResults) => void;
+  /** The source and names detectionResults came from (lib/runSource). */
+  detectionMadeFor: string;
+  /** `madeFor` is the stamp taken when the request started. */
+  setDetectionResults: (results: DetectionResults, madeFor?: string) => void;
+  /** The user confirmed that files prepared again have not changed. */
+  keepDetectionForCurrentFiles: () => void;
   setCurrentDocIndex: (idx: number) => void;
   toggleSelection: (key: string) => void;
   selectAll: (docPath: string, count: number) => void;
@@ -156,7 +174,7 @@ const initialState = {
   filePath: '',
   fileValid: false,
   pastedText: '',
-  pasteOutput: null as { text: string; replacements: number; leftovers: string[] } | null,
+  pasteOutput: null as PasteOutput | null,
   folderPath: '',
   studentName: '',
   parentNames: '',
@@ -166,7 +184,9 @@ const initialState = {
   folderValid: false,
   conversionResults: null,
   conversionFolderPath: '',
+  conversionRun: 0,
   detectionResults: null,
+  detectionMadeFor: '',
   currentDocIndex: 0,
   userSelections: {} as Record<string, boolean>,
   reviewedDocs: [] as string[],
@@ -198,10 +218,33 @@ const CLEARED_PEOPLE_STATE = {
   peopleAutoSkippedKey: '',
 };
 
+// Everything a scan of pasted text leaves behind: the findings quote the text.
+const CLEARED_FINDINGS = {
+  detectionResults: null,
+  detectionMadeFor: '',
+  detectionParamsKey: '',
+  currentDocIndex: 0,
+  userSelections: {} as Record<string, boolean>,
+  reviewedDocs: [] as string[],
+  pasteOutput: null,
+  ...CLEARED_PEOPLE_STATE,
+};
+
+// Screens a finished paste result may stay behind: the result itself, and the
+// one that uses its name key.
+const KEEPS_PASTE_RESULT: string[] = ['completion', 'restore_names'];
+
 export const useStore = create<AppState>((set) => ({
   ...initialState,
 
-  navigateTo: (screen) => set({ currentScreen: screen, error: null }),
+  // Leaving a finished paste result drops its name key and its findings,
+  // whichever way the user leaves.
+  navigateTo: (screen) => {
+    const { pasteOutput } = useStore.getState();
+    const leavingResult = pasteOutput !== null && !KEEPS_PASTE_RESULT.includes(screen);
+    if (leavingResult) clearSensitive();
+    set({ currentScreen: screen, error: null, ...(leavingResult ? CLEARED_FINDINGS : {}) });
+  },
 
   // Switching pathway invalidates any finished run, but deliberately NOT
   // detectionParamsKey: detection inputs are identical in both modes, so a user
@@ -244,6 +287,11 @@ export const useStore = create<AppState>((set) => ({
       inputMode: mode,
       pastedText: mode === 'paste' ? state.pastedText : '',
       pasteOutput: mode === 'paste' ? state.pasteOutput : null,
+      // Findings from pasted text quote it, so they go with it.
+      ...(state.inputMode === 'paste' && mode !== 'paste' ? CLEARED_FINDINGS : {}),
+      // A folder picked in between moved folderPath; output belongs beside the file.
+      ...(mode === 'file' && state.filePath
+        ? { folderPath: dirname(state.filePath), folderValid: false } : {}),
       // A different input is a different detection run; a stale fingerprint
       // here let the wizard skip detection against a cache the backend had
       // already dropped, and the final step then failed with a cache miss.
@@ -257,7 +305,11 @@ export const useStore = create<AppState>((set) => ({
   // already asked the backend to drop the pasted text, so the fingerprint
   // that would let detection be skipped must go with it — pasting the same
   // text again otherwise reused results the backend no longer held.
-  clearPastedText: () => set({ pastedText: '', detectionParamsKey: '' }),
+  // The findings and the name key hold the same text, so they go too.
+  clearPastedText: () => {
+    clearSensitive();
+    set({ pastedText: '', ...CLEARED_FINDINGS });
+  },
 
   setPasteOutput: (o) => set({ pasteOutput: o }),
 
@@ -282,20 +334,21 @@ export const useStore = create<AppState>((set) => ({
   setRedactHeaderFooter: (val) => set({ redactHeaderFooter: val }),
   setFolderValid: (valid) => set({ folderValid: valid }),
 
-  setConversionResults: (results) =>
+  setConversionResults: (results, path) =>
     set((state) => ({
       conversionResults: results,
-      conversionFolderPath:
-        state.inputMode === 'file' ? state.filePath : state.folderPath,
+      conversionFolderPath: path ?? sourcePath(state),
+      conversionRun: state.conversionRun + 1,
     })),
 
   setAutoAdvancedKey: (key) => set({ autoAdvancedKey: key }),
 
   setPeopleAutoSkippedKey: (key) => set({ peopleAutoSkippedKey: key }),
 
-  setDetectionResults: (results) =>
+  setDetectionResults: (results, madeFor) =>
     set((state) => ({
       detectionResults: results,
+      detectionMadeFor: madeFor ?? detectionKey(state),
       // Mode-aware defaults: everything in redact mode; low-precision NER
       // discoveries pre-unticked in de-identify mode (see lib/categories.ts).
       userSelections: buildDefaultSelections(results, state.workflowMode),
@@ -305,6 +358,9 @@ export const useStore = create<AppState>((set) => ({
       deidentifyResults: null,
       ...CLEARED_PEOPLE_STATE,
     })),
+
+  keepDetectionForCurrentFiles: () =>
+    set((state) => ({ detectionMadeFor: detectionKey(state) })),
 
   setCurrentDocIndex: (idx) => set({ currentDocIndex: idx }),
 
