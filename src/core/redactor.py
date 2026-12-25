@@ -10,12 +10,14 @@ import re
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
-from typing import List, Dict, Tuple
+from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
 
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
+from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
+from text_extractor import OCR_TIMEOUT_SECONDS
 
 
 def is_same_file(a: Path, b: Path) -> bool:
@@ -83,62 +85,6 @@ IMAGE_BLANK_VPAD_RATIO = 0.2  # added above AND below, x the rect's height
 IMAGE_BLANK_HPAD_PT = 2.0     # added each side, in points
 
 
-def strip_pii_from_filename(stem: str, name_variations: List[str]) -> str:
-    """
-    Remove PII name tokens from a filename stem, preserving document-type words.
-
-    Args:
-        stem: Filename without extension (e.g. "Joe Bloggs DIP Vineland Report 2025")
-        name_variations: List of name strings to strip (student, parents, family).
-                         Entries shorter than 3 chars are ignored.
-
-    Returns:
-        Cleaned stem, or "document" if the result is too short to be meaningful.
-    """
-    if not name_variations:
-        return stem
-
-    # Normalize underscores → spaces so word boundaries work on "Surname_First_..." format
-    result = stem.replace('_', ' ')
-
-    # Sort longest-first: strip "Joe Bloggs" before "Joe" to avoid orphaned fragments
-    sorted_variations = sorted(name_variations, key=len, reverse=True)
-
-    for variation in sorted_variations:
-        if len(variation) < 3:
-            continue
-        pattern = re.compile(r'\b' + re.escape(variation) + r'\b', re.IGNORECASE)
-        result = pattern.sub('', result)
-
-    # Remove possessive remnants: "Joe's" → "'s" → ""
-    result = re.sub(r"'s\b", '', result)
-
-    # Collapse runs of spaces
-    result = re.sub(r' {2,}', ' ', result)
-
-    # Remove empty brackets left by name removal: "( )", "[]", "(  )"
-    result = re.sub(r'\(\s*\)', '', result)
-    result = re.sub(r'\[\s*\]', '', result)
-
-    # Collapse double separators: "Plan -  - Report" or "Plan - - Report" → "Plan - Report"
-    result = re.sub(r'(\s*-\s*){2,}', ' - ', result)
-
-    # Remove orphaned separator before an opening bracket: "Plan - (T1 2024)" → "Plan (T1 2024)"
-    result = re.sub(r'\s*-\s*(?=[\(\[])', ' ', result)
-
-    # Strip leading/trailing separators and whitespace
-    result = result.strip(' -_,.')
-
-    # Final space normalise
-    result = re.sub(r' {2,}', ' ', result).strip()
-
-    # Fallback: if result is empty or too short to be a real name, use generic label
-    if len(result) < 3:
-        return 'document'
-
-    return result
-
-
 @dataclass
 class RedactionItem:
     """Represents an item to be redacted"""
@@ -196,6 +142,9 @@ def fuzzy_word_match(ocr_clean: str, pii_lower: str) -> bool:
 # join them when searching, so a name that OCR renders as "Smith - Jones" or
 # "sarah-williams" is still recognised as visible.
 _PII_SEP = r"[\s\-‐-―]"
+
+# A number in a PDF content stream: "595", "-.5", "841.6371".
+_PDF_NUMBER = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)")
 
 # Annotation types that carry a payload the page render does not show. Any of
 # these on a page is deleted outright: the payload can hold the original text.
@@ -806,7 +755,8 @@ class PDFRedactor:
             if ocr_cache is not None and xref in ocr_cache:
                 ocr_words = ocr_cache[xref]
             else:
-                ocr_data = pytesseract.image_to_data(pil_img, output_type=pytesseract.Output.DICT)
+                ocr_data = pytesseract.image_to_data(
+                    pil_img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
                 ocr_words = []
                 for i in range(len(ocr_data['text'])):
                     word = ocr_data['text'][i].strip()
@@ -988,7 +938,8 @@ class PDFRedactor:
         img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
 
         # OCR with word-level bounding boxes
-        ocr_data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
+        ocr_data = pytesseract.image_to_data(
+            img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
 
         # Build list of (word_text, pixel_bbox) from OCR output
         ocr_words = []
@@ -1291,7 +1242,7 @@ class PDFRedactor:
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
 
                 # OCR the rendered image
-                ocr_text = pytesseract.image_to_string(img)
+                ocr_text = pytesseract.image_to_string(img, timeout=OCR_TIMEOUT_SECONDS)
 
                 # Check each redacted string (whole-word — see _pii_visible_in_text)
                 for text in redacted_texts:
@@ -1363,7 +1314,8 @@ class PDFRedactor:
                     continue
                 if xref in skip:
                     continue
-                ocr_text = pytesseract.image_to_string(self._image_for_ocr(doc, xref))
+                ocr_text = pytesseract.image_to_string(
+                    self._image_for_ocr(doc, xref), timeout=OCR_TIMEOUT_SECONDS)
                 for text in texts:
                     if _pii_visible_in_text(text, ocr_text):
                         failures.append(
@@ -1374,39 +1326,91 @@ class PDFRedactor:
             failures.append(f"Stored-image check could not run: {str(e)}")
         return failures
 
-    @staticmethod
-    def _images_the_render_shows(doc: fitz.Document) -> set:
+    @classmethod
+    def _images_the_render_shows(cls, doc: fitz.Document) -> set:
         """Images whose every pixel the 300 DPI page render shows, unhidden.
 
-        That is the sole image on a page with no text layer and no vector
-        drawings, drawn once, at about page size, wholly on the page: a
-        scanned page, and every page _replace_page_with_image rebuilt.
-        Anything else is still read: on a text-layer page the image can sit
-        under a black box (the hidden residue this check exists for), a
-        second image or a drawing can cover it, and a small or off-page
-        placement shows less than the stored pixels hold. An image also
-        used by any other page is read too.
+        That is a scanned page, and every page _replace_page_with_image
+        rebuilt: see _sole_unhidden_image. Every other image is read, and so
+        is one of these if any other page uses it as well.
+
+        Fails closed: an error while deciding means the image is read. This
+        can only ever skip work the render check has already done.
         """
         candidates, must_read = set(), set()
         for page in doc:
-            images = {img[0] for img in page.get_images(full=True)}
-            xref = next(iter(images)) if len(images) == 1 else None
-            shown = False
-            if xref is not None and not page.get_text("words") and not page.get_drawings():
-                rects = page.get_image_rects(xref)
-                box = page.cropbox
-                if len(rects) == 1:
-                    r = rects[0]
-                    inside = (r.x0 >= box.x0 - 1 and r.y0 >= box.y0 - 1
-                              and r.x1 <= box.x1 + 1 and r.y1 <= box.y1 + 1)
-                    page_sized = (r.width >= 0.9 * box.width
-                                  or r.height >= 0.9 * box.height)
-                    shown = inside and page_sized
-            if shown:
+            try:
+                images = {img[0] for img in page.get_images(full=True)}
+            except Exception:
+                return set()   # no telling which images this page uses
+            try:
+                xref = cls._sole_unhidden_image(page)
+            except Exception:
+                xref = None
+            if xref is not None:
                 candidates.add(xref)
             else:
                 must_read.update(images)
         return candidates - must_read
+
+    @staticmethod
+    def _sole_unhidden_image(page: fitz.Page) -> Optional[int]:
+        """
+        The page's one image, if the page draws that image in full and does
+        nothing else; otherwise None.
+
+        On a text-layer page the image can sit under a black box (the hidden
+        residue the caller exists for). A second image, a shading or an
+        annotation can cover it; a clip, a mask or transparency can hide part
+        of it; and a small, off-page, turned or squashed placement shows less
+        than the stored pixels hold.
+        """
+        images = page.get_images(full=True)
+        if len({img[0] for img in images}) != 1:
+            return None
+        xref, smask = images[0][0], images[0][1]
+        doc = page.parent
+        # A mask hides pixels, and a Decode array can turn them all white.
+        if smask or any(doc.xref_get_key(xref, key)[0] != "null"
+                        for key in ("SMask", "Mask", "Decode")):
+            return None
+
+        # The page's own instructions may only place an image. This is what
+        # catches a clip made of blank text, which none of the calls below
+        # report, and transparency.
+        words = page.read_contents().split()
+        operators = [w for w in words
+                     if not w.startswith(b"/") and not _PDF_NUMBER.fullmatch(w)]
+        if not set(operators) <= {b"q", b"Q", b"cm", b"Do"} or operators.count(b"Do") != 1:
+            return None
+
+        # What is actually drawn, annotations and nested forms included.
+        # extended=True because a plain get_drawings() leaves out clips.
+        if [entry[0] for entry in page.get_bboxlog()] != ["fill-image"]:
+            return None
+        if page.get_text("words") or page.get_drawings(extended=True):
+            return None
+
+        placed = page.get_image_rects(xref, transform=True)
+        if len(placed) != 1:
+            return None
+        r, matrix = placed[0]
+        box = page.cropbox
+        inside = (r.x0 >= box.x0 - 1 and r.y0 >= box.y0 - 1
+                  and r.x1 <= box.x1 + 1 and r.y1 <= box.y1 + 1)
+        page_sized = r.width >= 0.9 * box.width and r.height >= 0.9 * box.height
+        if not (inside and page_sized):
+            return None
+
+        # Shown as it is stored: not turned (by the page's /Rotate either),
+        # mirrored, tilted or squashed. The render's OCR can miss a name in a
+        # picture that is, though the picture's own pixels hold it plainly.
+        shown = matrix * page.rotation_matrix
+        if shown.a <= 0 or shown.d <= 0 or abs(shown.b) > 0.5 or abs(shown.c) > 0.5:
+            return None
+        width, height = images[0][2], images[0][3]
+        across, down = shown.a / width, shown.d / height
+        return xref if abs(across - down) <= 0.01 * max(across, down) else None
 
     @staticmethod
     def _image_for_ocr(doc: fitz.Document, xref: int) -> Image.Image:

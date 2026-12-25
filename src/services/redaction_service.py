@@ -8,15 +8,15 @@ import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
-from src.core.pii_detector import PIIDetector, PIIMatch
+from src.core.filename_pii import strip_names_from_filename
+from src.core.pii_detector import PIIMatch
 from src.core.redactor import (
     PDFRedactor,
     RedactionItem,
     folder_holds,
     is_same_file,
-    strip_pii_from_filename,
 )
 from src.core.logger import RedactionLogger, LogEntry
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
@@ -44,6 +44,10 @@ class RedactionRequest:
     family_names: List[str] = field(default_factory=list)
     organisation_names: List[str] = field(default_factory=list)
     redact_header_footer: bool = False
+    # Files that never reached this run, as (path or name, reason): failed
+    # conversions, password-protected PDFs, documents detection could not read.
+    # They go into the audit log only.
+    unprocessed_files: List[Tuple[Union[str, Path], str]] = field(default_factory=list)
 
 
 @dataclass
@@ -64,6 +68,15 @@ class DocumentResult:
     # unique: Report.docx (converted to Report.pdf) and Report.pdf in one
     # folder share a name, so the UI keys on this instead.
     source_path: Optional[Path] = None
+    # Pages (1-based) the scan could not read, so nothing on them was offered
+    # for review. `success` still means "a verified file was written";
+    # fully_successful is the one to call a clean result.
+    unread_pages: List[int] = field(default_factory=list)
+    not_fully_checked: bool = False
+
+    @property
+    def fully_successful(self) -> bool:
+        return self.success and not self.not_fully_checked
 
 
 @dataclass
@@ -91,7 +104,8 @@ class RedactionResults:
 
     @property
     def successfully_redacted(self) -> int:
-        return sum(1 for r in self.document_results if r.success)
+        """Clean results only: a document with unread pages is not one."""
+        return sum(1 for r in self.document_results if r.fully_successful)
 
     @property
     def verification_failures(self) -> List[Tuple[str, str]]:
@@ -136,28 +150,12 @@ class RedactionService:
         # 2. Initialise logger
         logger = RedactionLogger(request.folder_path, request.student_name)
 
-        # 2b. Build name variations for filename stripping
-        # Use PIIDetector to get student name variations, then append parent/family/org names
-        _detector = PIIDetector(
-            request.student_name,
-            request.parent_names,
-            request.family_names,
-            organisation_names=request.organisation_names,
-        )
-        name_variations = list(_detector.name_variations)
-        # Nicknames are redacted in the document, so strip them from the
-        # filename as well: "Joe Bloggs Report.pdf" for student Joseph.
-        name_variations.extend(getattr(_detector, '_nickname_variations', []))
-        for name in request.parent_names + request.family_names:
-            if len(name) >= 3 and name not in name_variations:
-                name_variations.append(name)
-        # Include organisation name variations (full name + words ≥3 chars)
-        for org in request.organisation_names:
-            if org and org not in name_variations:
-                name_variations.append(org)
-            for word in org.split():
-                if len(word) >= 3 and word not in name_variations:
-                    name_variations.append(word)
+        # 2b. How to take the names out of an output filename
+        def safe_stem(doc: Path) -> str:
+            return strip_names_from_filename(
+                doc.stem, request.student_name, request.parent_names,
+                request.family_names, request.organisation_names,
+            )
 
         # 2c. Resolve a user-chosen output filename, if any. Only honoured for a
         # single document — see RedactionRequest.custom_output_filename.
@@ -195,18 +193,20 @@ class RedactionService:
                 user_selections=request.user_selections,
                 redacted_folder=redacted_folder,
                 logger=logger,
-                name_variations=name_variations,
+                safe_stem=safe_stem(doc),
                 redact_header_footer=request.redact_header_footer,
                 output_filename_override=filename_override,
                 claimed_names=claimed_names,
+                source_documents=request.documents,
             )
             results.document_results.append(doc_result)
 
-        # 4. Add conversion-level flagged files to log
-        conversion_results = request.detected_pii  # Access via original data
-        # These come from the conversion step — password-protected and failed files
-        # The caller should pass these separately if needed, but for now
-        # we handle them through the request's detected_pii dict
+        # 4. Files that never got this far still belong in the record
+        for file, reason in request.unprocessed_files:
+            # One line each: LibreOffice's error text can run over several.
+            logger.add_flagged_file(
+                Path(file).name, f"NOT CHECKED: {' '.join(reason.split())}"
+            )
 
         results.output_folder_holds_originals = folder_holds(
             redacted_folder, request.folder_path
@@ -280,10 +280,11 @@ class RedactionService:
         user_selections: Dict[str, bool],
         redacted_folder: Path,
         logger: RedactionLogger,
-        name_variations: List[str] = None,
+        safe_stem: str = "document",
         redact_header_footer: bool = False,
         output_filename_override: Optional[str] = None,
         claimed_names: Optional[Set[str]] = None,
+        source_documents: Sequence[Path] = (),
     ) -> DocumentResult:
         """Process a single document: filter selections, redact, verify."""
         doc_data = detected_pii.get(doc, {})
@@ -304,6 +305,18 @@ class RedactionService:
             items_redacted=len(selected_matches),
             source_path=doc,
         )
+
+        # A page nobody could read may hold a name nobody was shown.
+        result.unread_pages = list(
+            doc_data.get('text_data', {}).get('unread_pages', []))
+        if result.unread_pages:
+            result.not_fully_checked = True
+            numbers = ", ".join(str(n) for n in result.unread_pages)
+            plural = "s" if len(result.unread_pages) > 1 else ""
+            message = (f"page{plural} {numbers} could not be read, so names there "
+                       f"may not have been found. Check by eye before sharing.")
+            logger.add_flagged_file(doc.name, f"NOT FULLY CHECKED: {message}")
+            result.ocr_warnings.append(f"Not fully checked: {message}")
 
         # Also warn with no item on a scanned page: a lowercase misread of a
         # common-word name is exactly what detection skips (case_rules).
@@ -334,8 +347,7 @@ class RedactionService:
             # them about replacing an existing file — so no collision guard.
             output_filename = output_filename_override
         else:
-            # Compute safe output filename (strips PII from stem)
-            safe_stem = strip_pii_from_filename(doc.stem, name_variations or [])
+            # safe_stem already has the names taken out
             output_filename = f"{safe_stem}_redacted.pdf"
 
             # Collision guard: another document may strip to the same name,
@@ -343,7 +355,9 @@ class RedactionService:
             claimed = claimed_names if claimed_names is not None else set()
             counter = 2
             while (output_filename in claimed
-                   or (redacted_folder / output_filename).exists()):
+                   or (redacted_folder / output_filename).exists()
+                   or self._would_replace_a_source(
+                       redacted_folder / output_filename, source_documents)):
                 output_filename = f"{safe_stem}_{counter}_redacted.pdf"
                 counter += 1
             claimed.add(output_filename)
@@ -356,7 +370,11 @@ class RedactionService:
         # PyMuPDF rejects a non-incremental save over the file it has open, and
         # the failure would leave the user with no original AND no redacted
         # copy. Refuse before any file operation happens.
-        if is_same_file(output_path, doc):
+        # The same goes for the two other names this document's output can have.
+        working_path = self._working_path(output_path)
+        quarantine_path = self._quarantine_path(output_path)
+        if any(is_same_file(p, doc)
+               for p in (output_path, working_path, quarantine_path)):
             message = (
                 "Cannot save the redacted copy over the original document. "
                 "Choose a different filename or folder."
@@ -383,74 +401,113 @@ class RedactionService:
                 confidence=match.confidence,
             ))
 
-        # Perform redaction
+        # Perform redaction, under a name that does not claim to be redacted.
+        # The trusted name is given only after every check has passed, so a
+        # crash part-way can never leave an unchecked file that looks safe.
         success, message = self._redactor.redact_pdf(
-            doc, output_path, redaction_items,
+            doc, working_path, redaction_items,
             redact_header_footer=redact_header_footer,
         )
-
-        if success:
-            result.output_path = output_path
-            result.success = True
-
-            # OCR verification — now includes image-only pages since they
-            # are redacted via PIL ImageDraw in _redact_ocr_page()
-            redacted_texts = [m.text for m in selected_matches]
-            if redacted_texts:
-                all_clean, ocr_failures = self._redactor.verify_redaction_ocr(
-                    output_path, redacted_texts
-                )
-                # The render cannot see image bytes under a black box,
-                # attachments, document properties or thumbnails.
-                residue_clean, residue_failures = (
-                    self._redactor.verify_no_hidden_residue(output_path, redacted_texts)
-                )
-                all_clean = all_clean and residue_clean
-                ocr_failures = list(ocr_failures) + residue_failures
-                if not all_clean:
-                    for failure_msg in ocr_failures:
-                        logger.add_flagged_file(
-                            doc.name, f"VERIFICATION FAILED: {failure_msg}"
-                        )
-                    result.verification_failures = ocr_failures
-                    result.success = False
-
-                    # Quarantine the suspect file.
-                    #
-                    # os.replace, not Path.rename: on Windows rename raises
-                    # FileExistsError when the target exists, and it does exist
-                    # the SECOND time a document fails verification — the first
-                    # run renamed its output away, so the second run gets the
-                    # plain name back and collides. The old handler swallowed
-                    # that, leaving a file that FAILED verification still named
-                    # "_redacted.pdf": indistinguishable from a clean one, and
-                    # matching /api/cleanup's *_redacted.pdf pattern. POSIX
-                    # rename replaces silently, so macOS never showed it.
-                    quarantine_path = output_path.with_suffix('.UNVERIFIED.pdf')
-                    try:
-                        os.replace(output_path, quarantine_path)
-                        result.quarantine_path = quarantine_path
-                        result.output_path = None
-                    except OSError as e:
-                        # Last resort. A file that failed verification must
-                        # never keep a name saying it was redacted, so if it
-                        # cannot be set aside it goes.
-                        result.output_path = None
-                        result.error_message = (
-                            "This document could not be verified, and the "
-                            f"unverified copy could not be set aside: {e}"
-                        )
-                        try:
-                            output_path.unlink()
-                        except OSError:
-                            logger.add_flagged_file(
-                                doc.name,
-                                f"UNVERIFIED FILE LEFT ON DISK: {output_path.name} "
-                                "failed verification and could not be renamed or "
-                                "deleted — remove it manually.",
-                            )
-        else:
+        if not success:
             logger.add_flagged_file(doc.name, f"Redaction failed: {message}")
             result.error_message = message
+            return result
 
+        redacted_texts = [m.text for m in selected_matches]
+        failures = self._verify(working_path, redacted_texts)
+        if failures:
+            for failure_msg in failures:
+                logger.add_flagged_file(
+                    doc.name, f"VERIFICATION FAILED: {failure_msg}"
+                )
+            result.verification_failures = failures
+
+            # Quarantine the suspect file.
+            #
+            # os.replace, not Path.rename: on Windows rename raises
+            # FileExistsError when the target exists, and it does exist the
+            # SECOND time a document fails verification (rule 67). POSIX
+            # rename replaces silently, so macOS never showed it.
+            try:
+                os.replace(working_path, quarantine_path)
+                result.quarantine_path = quarantine_path
+            except OSError as e:
+                # Last resort: if it cannot be set aside it goes.
+                result.error_message = (
+                    "This document could not be verified, and the "
+                    f"unverified copy could not be set aside: {e}"
+                )
+                self._discard(working_path, doc, logger, "failed verification")
+            return result
+
+        try:
+            os.replace(working_path, output_path)
+        except OSError as e:
+            # The usual cause is an older copy open in another program.
+            result.error_message = (
+                "The redacted copy passed its checks but could not be saved "
+                f"as {output_path.name}: {e}"
+            )
+            logger.add_flagged_file(doc.name, f"Redaction failed: {result.error_message}")
+            self._discard(working_path, doc, logger, "could not be given its final name")
+            return result
+
+        result.output_path = output_path
+        result.success = True
         return result
+
+    @staticmethod
+    def _quarantine_path(output_path: Path) -> Path:
+        return output_path.with_suffix('.UNVERIFIED.pdf')
+
+    @staticmethod
+    def _working_path(output_path: Path) -> Path:
+        """
+        The name a file has while it is being checked. It ends in
+        .UNVERIFIED.pdf so /api/cleanup can remove one a crash left behind.
+        """
+        return output_path.with_suffix('.CHECKING.UNVERIFIED.pdf')
+
+    def _would_replace_a_source(self, output_path: Path, sources: Sequence[Path]) -> bool:
+        """Whether checking or quarantining this output would land on an original."""
+        return any(
+            is_same_file(p, source)
+            for p in (self._working_path(output_path), self._quarantine_path(output_path))
+            if p.exists()
+            for source in sources
+        )
+
+    def _verify(self, pdf_path: Path, redacted_texts: List[str]) -> List[str]:
+        """Every post-redaction check. Returns the failures; empty means clean."""
+        if not redacted_texts:
+            return []
+        try:
+            # Includes image-only pages, since they are redacted via PIL
+            # ImageDraw in _redact_ocr_page()
+            ocr_clean, ocr_failures = self._redactor.verify_redaction_ocr(
+                pdf_path, redacted_texts
+            )
+            # The render cannot see image bytes under a black box,
+            # attachments, document properties or thumbnails.
+            residue_clean, residue_failures = (
+                self._redactor.verify_no_hidden_residue(pdf_path, redacted_texts)
+            )
+        except Exception as e:
+            # Fail closed: a check that did not finish has not passed.
+            return [f"Verification could not be completed: {e}"]
+        if ocr_clean and residue_clean:
+            return []
+        return (list(ocr_failures) + list(residue_failures)
+                or ["Verification failed and gave no reason"])
+
+    @staticmethod
+    def _discard(path: Path, doc: Path, logger: RedactionLogger, why: str) -> None:
+        """Delete an unusable output, or say in the log that it is still there."""
+        try:
+            path.unlink()
+        except OSError:
+            logger.add_flagged_file(
+                doc.name,
+                f"UNVERIFIED FILE LEFT ON DISK: {path.name} {why} and could "
+                "not be renamed or deleted — remove it manually.",
+            )

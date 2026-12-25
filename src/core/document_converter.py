@@ -177,6 +177,19 @@ def _remove_legacy_temp_dir(folder: Path) -> None:
     shutil.rmtree(folder / '.temp_converted', ignore_errors=True)
 
 
+# Files Windows itself leaves in a folder. macOS's start with a full stop.
+_SYSTEM_FILES = {'thumbs.db', 'desktop.ini'}
+
+
+def _skip_reason(entry: Path) -> str:
+    """Why process_folder did not look at this entry."""
+    if entry.name.startswith(('.', '~$')) or entry.name.lower() in _SYSTEM_FILES:
+        return 'hidden_or_lock'
+    if entry.is_dir():
+        return 'subfolder'
+    return 'unsupported_type'
+
+
 def _libreoffice_install_hint() -> str:
     """Return a platform-appropriate install instruction for LibreOffice."""
     system = platform.system()
@@ -256,25 +269,46 @@ class DocumentConverter:
         except Exception as e:
             return False, f"Error during conversion: {str(e)}", None
 
-    def check_pdf_password_protected(self, pdf_path: Path) -> Tuple[bool, str]:
+    def check_pdf(self, pdf_path: Path) -> Tuple[str, str]:
         """
-        Check if a PDF is password protected
+        Whether a PDF can be read, and if not, the real cause.
 
         Args:
             pdf_path: Path to PDF file
 
         Returns:
-            Tuple of (is_protected, message)
+            Tuple of (status, message). status is 'ok', 'password_protected'
+            or 'unreadable'. The message never holds the path, which routinely
+            contains the student's name.
         """
         try:
-            doc = fitz.open(str(pdf_path))
-            if doc.is_encrypted:
-                doc.close()
-                return True, "PDF is password protected"
-            doc.close()
-            return False, "PDF is accessible"
-        except Exception as e:
-            return True, f"Error checking PDF: {str(e)}"
+            # Read a byte first: PyMuPDF reports a file it may not read with
+            # the same error as a damaged one.
+            with open(pdf_path, 'rb') as f:
+                f.read(1)
+            with fitz.open(str(pdf_path)) as doc:
+                if doc.is_encrypted:
+                    return 'password_protected', "PDF is password protected"
+                if doc.is_pdf and len(doc) > 0:
+                    return 'ok', "PDF is accessible"
+        except OSError as e:
+            return 'unreadable', (
+                f"This file could not be opened ({type(e).__name__}). It may be in "
+                "use, not downloaded yet, or you may not have permission to read it."
+            )
+        except Exception:
+            pass
+        return 'unreadable', "This file is damaged, or is not really a PDF."
+
+    def _sort_pdf(self, pdf_path: Path, results: Dict) -> None:
+        """Put one PDF in the right list. A damaged PDF is a failed file."""
+        status, message = self.check_pdf(pdf_path)
+        if status == 'ok':
+            results['pdf_files'].append(pdf_path)
+        elif status == 'password_protected':
+            results['password_protected'].append(pdf_path)
+        else:
+            results['failed_conversions'].append((pdf_path, message))
 
     def process_file(self, file_path: Path) -> Dict:
         """
@@ -293,7 +327,8 @@ class DocumentConverter:
             'pdf_files': [],
             'converted_files': [],
             'failed_conversions': [],
-            'password_protected': []
+            'password_protected': [],
+            'skipped_files': []
         }
 
         suffix = file_path.suffix.lower()
@@ -309,11 +344,7 @@ class DocumentConverter:
             else:
                 results['failed_conversions'].append((file_path, message))
         elif suffix == '.pdf':
-            is_protected, message = self.check_pdf_password_protected(file_path)
-            if is_protected:
-                results['password_protected'].append(file_path)
-            else:
-                results['pdf_files'].append(file_path)
+            self._sort_pdf(file_path, results)
         else:
             results['failed_conversions'].append(
                 (file_path, f"Unsupported file type: {file_path.suffix or 'no extension'}")
@@ -334,14 +365,18 @@ class DocumentConverter:
                 'pdf_files': List[Path],  # Original PDFs
                 'converted_files': List[Path],  # Converted PDFs
                 'failed_conversions': List[Tuple[Path, str]],  # Failed files with reason
-                'password_protected': List[Path]  # Password-protected PDFs
+                'password_protected': List[Path],  # Password-protected PDFs
+                # Everything else in the folder, so nothing is passed over
+                # silently: [{'name': str, 'reason': str}]
+                'skipped_files': List[Dict]
             }
         """
         results = {
             'pdf_files': [],
             'converted_files': [],
             'failed_conversions': [],
-            'password_protected': []
+            'password_protected': [],
+            'skipped_files': []
         }
 
         _remove_legacy_temp_dir(folder_path)
@@ -358,10 +393,17 @@ class DocumentConverter:
         # modes agree.
         # "~$Report.docx" is the lock file Word keeps beside an open document,
         # on both platforms; it is not a document and LibreOffice cannot open it.
-        entries = sorted(p for p in folder_path.iterdir()
-                         if p.is_file() and not p.name.startswith('~$'))
-        word_files = [p for p in entries if p.suffix.lower() in ('.doc', '.docx')]
-        pdf_files = [p for p in entries if p.suffix.lower() == '.pdf']
+        word_files, pdf_files = [], []
+        for entry in sorted(folder_path.iterdir()):
+            suffix = entry.suffix.lower()
+            document = entry.is_file() and not entry.name.startswith('~$')
+            if document and suffix in ('.doc', '.docx'):
+                word_files.append(entry)
+            elif document and suffix == '.pdf':
+                pdf_files.append(entry)
+            else:
+                results['skipped_files'].append(
+                    {'name': entry.name, 'reason': _skip_reason(entry)})
 
         # Process Word files. Each conversion gets its own sub-folder:
         # LibreOffice names the output after the source stem, so "Report.doc"
@@ -377,12 +419,8 @@ class DocumentConverter:
             else:
                 results['failed_conversions'].append((word_file, message))
 
-        # Check PDF files for password protection
+        # Check each PDF opens
         for pdf_file in pdf_files:
-            is_protected, message = self.check_pdf_password_protected(pdf_file)
-            if is_protected:
-                results['password_protected'].append(pdf_file)
-            else:
-                results['pdf_files'].append(pdf_file)
+            self._sort_pdf(pdf_file, results)
 
         return results

@@ -418,6 +418,161 @@ class TestResidueVerifier:
         assert ocr.call_count == 2
         assert clean is False
 
+    @pytest.mark.parametrize("how", ["clip path", "form bounding box"])
+    def test_clipped_image_on_image_only_page_still_checked(self, tmp_path, how):
+        """A clip hides part of the picture from the render while every pixel
+        stays in the file, so the render check cannot stand in for reading it."""
+        pdf = tmp_path / "clipped.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        doc = fitz.open(str(pdf))
+        page = doc[0]
+        content = page.get_contents()[0]
+        draw = doc.xref_stream(content)
+        if how == "clip path":
+            doc.update_stream(content, b"q 0 0 100 100 re W n " + draw + b" Q")
+        else:
+            xref, name = page.get_images(full=True)[0][0], page.get_images(full=True)[0][7]
+            form = doc.get_new_xref()
+            doc.update_object(form, "<</Type/XObject/Subtype/Form/BBox[0 0 100 100]"
+                                    f"/Resources<</XObject<</{name} {xref} 0 R>>>>>>")
+            doc.update_stream(form, draw)
+            doc.xref_set_key(page.xref, "Resources", f"<</XObject<</Fm0 {form} 0 R>>>>")
+            doc.update_stream(content, b"/Fm0 Do")
+        doc.saveIncr()
+        doc.close()
+        # Precondition: the name's place on the rendered page is blank.
+        with fitz.open(str(pdf)) as doc:
+            shown = doc[0].get_pixmap(clip=fitz.Rect(60, 420, 400, 470))
+            assert set(shown.samples) == {255}
+
+        with patch("redactor.pytesseract.image_to_string", return_value="Joe Bloggs") as ocr:
+            clean, failures = PDFRedactor().verify_no_hidden_residue(pdf, ["Joe Bloggs"])
+        assert ocr.call_count == 1
+        assert clean is False
+        assert failures and "image" in failures[0]
+
+    HIDDEN_WAYS = ["soft mask", "colour key mask", "decode to white", "shading on top",
+                   "second image on top", "text clip", "whitespace text clip",
+                   "nearly transparent", "annotation on top"]
+
+    @staticmethod
+    def _hidden_scan(path, how):
+        """An image-only page whose name pixels are stored but not drawn."""
+        import io
+        from PIL import Image
+        make_image_only_pdf(path, text_png("Joe Bloggs", at=(150, 900)))
+        doc = fitz.open(str(path))
+        page = doc[0]
+        if how == "soft mask":
+            clear = io.BytesIO()
+            Image.new("L", (1240, 1754), 0).save(clear, "PNG")
+            doc = fitz.open()
+            page = doc.new_page()
+            page.insert_image(page.rect, stream=text_png("Joe Bloggs", at=(150, 900)),
+                              mask=clear.getvalue())
+        elif how == "annotation on top":
+            annot = page.add_rect_annot(fitz.Rect(50, 400, 450, 480))
+            annot.set_colors(stroke=(1, 1, 1), fill=(1, 1, 1))
+            annot.update()
+        else:
+            image = page.get_images(full=True)[0]
+            content = page.get_contents()[0]
+            draw = doc.xref_stream(content)
+            clip = b"q BT /F0 12 Tf 7 Tr 10 800 Td (%s) Tj ET " + draw + b" Q"
+            white = "<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 1 1]/N 1>>"
+            doc.xref_set_key(page.xref, "Resources", (
+                f"<</XObject<</{image[7]} {image[0]} 0 R>>"
+                "/Font<</F0<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>"
+                "/ExtGState<</G0<</ca 0.02>>>>"
+                "/Shading<</S0<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 595 0]"
+                f"/Extend[true true]/Function{white}>>>>>>"))
+            if how == "colour key mask":
+                doc.xref_set_key(image[0], "Mask", "[0 200 0 200 0 200]")
+            elif how == "decode to white":
+                doc.xref_set_key(image[0], "Decode", "[1 1 1 1 1 1]")
+            else:
+                doc.update_stream(content, {
+                    "shading on top": draw + b"\n/S0 sh",
+                    "second image on top": draw + b"\nq 595 0 0 842 0 0 cm "
+                                           b"BI /W 1 /H 1 /CS /G /BPC 8 ID \xff EI Q",
+                    "text clip": clip % b".",
+                    "whitespace text clip": clip % b" ",
+                    "nearly transparent": b"/G0 gs " + draw,
+                }[how])
+        data = doc.tobytes()
+        doc.close()
+        path.write_bytes(data)
+
+    @pytest.mark.parametrize("how", HIDDEN_WAYS)
+    def test_image_the_render_hides_is_read(self, tmp_path, how):
+        pdf = tmp_path / "hidden.pdf"
+        self._hidden_scan(pdf, how)
+        # Precondition: no dark ink where the name is.
+        with fitz.open(str(pdf)) as doc:
+            assert min(doc[0].get_pixmap(clip=fitz.Rect(60, 420, 400, 470)).samples) > 200
+            name_image = doc[0].get_images(full=True)[0][0]
+            assert name_image not in PDFRedactor._images_the_render_shows(doc)
+
+        with patch("redactor.pytesseract.image_to_string", return_value="Joe Bloggs"):
+            clean, failures = PDFRedactor().verify_no_hidden_residue(pdf, ["Joe Bloggs"])
+        assert clean is False
+        assert any(f"image {name_image}:" in f for f in failures)
+
+    @pytest.mark.parametrize("broken", ["get_bboxlog", "get_images", "get_drawings"])
+    def test_an_error_while_deciding_means_read_it(self, tmp_path, broken):
+        pdf = tmp_path / "scan.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        with patch.object(fitz.Page, broken, side_effect=RuntimeError("x")), \
+                patch("redactor.pytesseract.image_to_string", return_value="Joe Bloggs") as ocr:
+            clean, _ = PDFRedactor().verify_no_hidden_residue(pdf, ["Joe Bloggs"])
+        assert ocr.call_count == 1
+        assert clean is False
+
+    @pytest.mark.parametrize("rebuilt", [False, True])
+    def test_an_ordinary_scan_is_still_left_to_the_render(self, tmp_path, rebuilt):
+        """The speed-up must survive: the render shows all of it, upright."""
+        pdf = tmp_path / "scan.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        with fitz.open(str(pdf)) as doc:
+            if rebuilt:
+                PDFRedactor._replace_page_with_image(doc[0], text_png("clean"))
+            data = doc.tobytes(garbage=4, clean=True)
+        with fitz.open("pdf", data) as doc:
+            assert PDFRedactor._images_the_render_shows(doc) == {
+                doc[0].get_images(full=True)[0][0]}
+
+    @pytest.mark.parametrize("placement", [
+        b"-595 0 0 842 595 0",      # mirrored
+        b"595 0 0 -842 0 842",      # upside down and mirrored
+        b"-595 0 0 -842 595 842",   # half turn
+        b"0 842 -595 0 595 0",      # quarter turn
+        b"560 30 -30 800 30 0",     # tilted
+        b"595 0 0 200 0 300",       # squashed, full width
+        b"595 0 0 780 0 30",        # slightly squashed, both sides page-sized
+        b"420 0 0 594 80 120",      # right shape, well short of the page
+    ])
+    def test_an_image_not_shown_upright_and_true_is_read(self, tmp_path, placement):
+        """The render's OCR may not manage text its own pixels hold plainly."""
+        pdf = tmp_path / "placed.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        with fitz.open(str(pdf)) as doc:
+            page = doc[0]
+            name = page.get_images(full=True)[0][7].encode()
+            doc.update_stream(page.get_contents()[0],
+                              b"q " + placement + b" cm /" + name + b" Do Q")
+            data = doc.tobytes()
+        with fitz.open("pdf", data) as doc:
+            assert PDFRedactor._images_the_render_shows(doc) == set()
+
+    @pytest.mark.parametrize("rotate", [90, 180, 270])
+    def test_an_image_on_a_rotated_page_is_read(self, tmp_path, rotate):
+        """/Rotate turns the page, so the picture is not shown as it is stored."""
+        pdf = tmp_path / "scan.pdf"
+        make_image_only_pdf(pdf, text_png("Joe Bloggs", at=(150, 900)))
+        with fitz.open(str(pdf)) as doc:
+            doc[0].set_rotation(rotate)
+            assert PDFRedactor._images_the_render_shows(doc) == set()
+
     def test_flags_partial_glyphs_outside_hidden_box(self, tmp_path):
         """The drawn name is taller than its 12pt hidden-text line, so the
         text-layer redaction blanks only the top of the glyphs. If what is

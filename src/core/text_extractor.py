@@ -8,10 +8,17 @@ import unicodedata
 
 import fitz  # PyMuPDF
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 import pytesseract
 from PIL import Image
 import io
+
+# How long one Tesseract call may take. A dense A4 page at 300 DPI takes a few
+# seconds; a call that hangs would otherwise hold the whole run for ever.
+# pytesseract kills the process and raises RuntimeError when it is reached.
+# The redactor and its verifiers use the same limit.
+OCR_TIMEOUT_SECONDS = 120
+
 
 def _normalise_text(text: str) -> str:
     """NFKC normalise and replace smart quotes with ASCII equivalents."""
@@ -36,7 +43,8 @@ class TextExtractor:
         # OCR text per image xref for the document being extracted. A
         # Word-converted PDF references one logo image from every page; without
         # this it is OCR'd once per page instead of once per document.
-        self._image_ocr_cache: Dict[int, str] = {}
+        # None means the image could not be read, which is not the same as "".
+        self._image_ocr_cache: Dict[int, Optional[str]] = {}
 
     def _check_tesseract(self) -> bool:
         """Check if Tesseract is installed and accessible"""
@@ -59,20 +67,28 @@ class TextExtractor:
                 'pages': {
                     page_num: {
                         'text': str,
-                        'method': 'native' or 'ocr',
+                        'method': 'native', 'ocr' or 'unread',
                         'confidence': float (for OCR),
                         'blocks': List[Dict]  # Text blocks with coordinates
                         'image_text': str  # OCR of images embedded in a native page
                     }
                 },
                 'total_pages': int,
-                'ocr_pages': List[int]  # Pages that required OCR
+                'ocr_pages': List[int],  # Pages that required OCR
+                # Pages (1-based) with content nobody could read: OCR failed,
+                # timed out or was not available. Never treat as "no text".
+                'unread_pages': List[int],
+                # The subset whose own text WAS read, but holding a picture
+                # that was not.
+                'unread_image_pages': List[int]
             }
         """
         result = {
             'pages': {},
             'total_pages': 0,
-            'ocr_pages': []
+            'ocr_pages': [],
+            'unread_pages': [],
+            'unread_image_pages': []
         }
         self._image_ocr_cache = {}
 
@@ -87,6 +103,11 @@ class TextExtractor:
 
                     if page_data['method'] == 'ocr':
                         result['ocr_pages'].append(page_num + 1)
+                    if page_data['method'] == 'unread':
+                        result['unread_pages'].append(page_num + 1)
+                    elif page_data.get('image_unread'):
+                        result['unread_pages'].append(page_num + 1)
+                        result['unread_image_pages'].append(page_num + 1)
 
         except Exception as e:
             raise Exception(f"Error extracting text from PDF: {str(e)}")
@@ -117,6 +138,7 @@ class TextExtractor:
 
         # Check if page has meaningful text
         if len(text.strip()) > 50:  # Arbitrary threshold - adjust as needed
+            image_text, images_read = self._ocr_embedded_images(page)
             return {
                 'text': text,
                 'method': 'native',
@@ -127,26 +149,42 @@ class TextExtractor:
                 # from 'text': detection reads both, but the de-identified
                 # output is rebuilt from the page's own text and must not
                 # pick up position-less OCR noise via the cached-text fallback.
-                'image_text': self._ocr_embedded_images(page),
+                'image_text': image_text,
+                'image_unread': not images_read,
             }
 
         # Fallback to OCR
         if self.tesseract_available:
-            ocr_text, confidence = self._ocr_page(page)
-            return {
-                'text': ocr_text,
-                'method': 'ocr',
-                'confidence': confidence,
-                'blocks': self._format_ocr_blocks(ocr_text, page_num)
-            }
-        else:
-            # No OCR available, return whatever we got
-            return {
-                'text': text,
-                'method': 'native',
-                'confidence': 0.5,  # Low confidence
-                'blocks': self._format_blocks(blocks, page_num)
-            }
+            try:
+                ocr_text, confidence = self._ocr_page(page)
+            except Exception as e:
+                # Exception type only: the message can quote the file path.
+                print(f"OCR error on page {page_num}: {type(e).__name__}")
+            else:
+                return {
+                    'text': ocr_text,
+                    'method': 'ocr',
+                    'confidence': confidence,
+                    'blocks': self._format_ocr_blocks(ocr_text, page_num)
+                }
+
+        # Not OCR'd. That matters only when the page has something a text layer
+        # cannot hold: a short title page was read in full, a scan was not.
+        unread = self.tesseract_available or self._has_graphics(page)
+        return {
+            'text': text,
+            'method': 'unread' if unread else 'native',
+            'confidence': 0.0 if unread else 0.5,  # Low confidence
+            'blocks': self._format_blocks(blocks, page_num)
+        }
+
+    @staticmethod
+    def _has_graphics(page: fitz.Page) -> bool:
+        """Whether the page draws a picture or shapes that could hold words."""
+        try:
+            return bool(page.get_image_info() or page.get_drawings())
+        except Exception:
+            return True
 
     def _extract_widget_values(self, page: fitz.Page) -> str:
         """
@@ -169,41 +207,45 @@ class TextExtractor:
             pass  # Page has no widgets or widget API unavailable
         return "\n".join(values)
 
-    def _ocr_embedded_images(self, page: fitz.Page) -> str:
+    def _ocr_embedded_images(self, page: fitz.Page) -> Tuple[str, bool]:
         """
         OCR every image embedded in a text-layer page, newline-joined.
+        Returns (text, whether every image could be read).
 
         Same source pixels the redactor's Stage 2 (_redact_embedded_images)
         OCRs when blacking an item out, so what detection offers is what
         redaction can find. Cached per xref for the document. Images that
-        cannot be decoded, and OCR failures, contribute nothing — the page's
-        own text is unaffected.
+        cannot be decoded, and OCR failures, contribute no text and make the
+        second value False — the page's own text is unaffected.
         """
-        if not self.tesseract_available:
-            return ""
         try:
             images = page.get_images(full=True)
         except Exception:
-            return ""
+            return "", False
         if not images:
-            return ""
+            return "", True
+        if not self.tesseract_available:
+            return "", False
         doc = page.parent
         found = []
+        all_read = True
         for img_info in images:
             xref = img_info[0]
             if xref not in self._image_ocr_cache:
-                text = ""
+                text = None
                 try:
                     img_dict = doc.extract_image(xref)
                     if img_dict and img_dict.get('image'):
                         pil_img = Image.open(io.BytesIO(img_dict['image'])).convert("RGB")
                         text, _ = self._ocr_image(pil_img)
-                except Exception:
-                    text = ""
-                self._image_ocr_cache[xref] = text.strip()
-            if self._image_ocr_cache[xref]:
+                except Exception as e:
+                    print(f"OCR error on image {xref}: {type(e).__name__}")
+                self._image_ocr_cache[xref] = None if text is None else text.strip()
+            if self._image_ocr_cache[xref] is None:
+                all_read = False
+            elif self._image_ocr_cache[xref]:
                 found.append(self._image_ocr_cache[xref])
-        return "\n".join(found)
+        return "\n".join(found), all_read
 
     def _ocr_page(self, page: fitz.Page) -> Tuple[str, float]:
         """
@@ -214,52 +256,49 @@ class TextExtractor:
 
         Returns:
             Tuple of (text, confidence)
+
+        Raises when the page could not be read. The caller records that:
+        returning "" here made an unread page look like an empty one.
         """
-        try:
-            # Convert page to image
-            pix = page.get_pixmap(dpi=300)  # High DPI for better OCR
-            img = Image.open(io.BytesIO(pix.tobytes()))
-            return self._ocr_image(img)
-        except Exception as e:
-            print(f"OCR error: {str(e)}")
-            return "", 0.0
+        pix = page.get_pixmap(dpi=300)  # High DPI for better OCR
+        img = Image.open(io.BytesIO(pix.tobytes()))
+        return self._ocr_image(img)
 
     def _ocr_image(self, img: Image.Image) -> Tuple[str, float]:
-        """OCR a PIL image, preserving line structure. Returns (text, confidence)."""
-        try:
-            # Run OCR
-            ocr_data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
+        """
+        OCR a PIL image, preserving line structure. Returns (text, confidence).
+        Raises when Tesseract fails or times out.
+        """
+        ocr_data = pytesseract.image_to_data(
+            img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
+        )
 
-            # Extract text with line structure preserved
-            confidences = []
-            current_line_key = None
-            lines_out = []
-            current_words = []
-            for i, word in enumerate(ocr_data['text']):
-                if int(ocr_data['conf'][i]) < 0 or not str(word).strip():
-                    continue
-                conf = int(ocr_data['conf'][i])
-                if conf > 0:
-                    confidences.append(conf)
-                line_key = (ocr_data['block_num'][i], ocr_data['line_num'][i])
-                if line_key != current_line_key:
-                    if current_words:
-                        lines_out.append(' '.join(current_words))
-                    current_words = [str(word)]
-                    current_line_key = line_key
-                else:
-                    current_words.append(str(word))
-            if current_words:
-                lines_out.append(' '.join(current_words))
-            text = _normalise_text('\n'.join(lines_out))
-            avg_confidence = sum(confidences) / len(confidences) if confidences else 0
-            confidence = avg_confidence / 100.0  # Convert to 0-1 scale
+        # Extract text with line structure preserved
+        confidences = []
+        current_line_key = None
+        lines_out = []
+        current_words = []
+        for i, word in enumerate(ocr_data['text']):
+            if int(ocr_data['conf'][i]) < 0 or not str(word).strip():
+                continue
+            conf = int(ocr_data['conf'][i])
+            if conf > 0:
+                confidences.append(conf)
+            line_key = (ocr_data['block_num'][i], ocr_data['line_num'][i])
+            if line_key != current_line_key:
+                if current_words:
+                    lines_out.append(' '.join(current_words))
+                current_words = [str(word)]
+                current_line_key = line_key
+            else:
+                current_words.append(str(word))
+        if current_words:
+            lines_out.append(' '.join(current_words))
+        text = _normalise_text('\n'.join(lines_out))
+        avg_confidence = sum(confidences) / len(confidences) if confidences else 0
+        confidence = avg_confidence / 100.0  # Convert to 0-1 scale
 
-            return text, confidence
-
-        except Exception as e:
-            print(f"OCR error: {str(e)}")
-            return "", 0.0
+        return text, confidence
 
     def _format_blocks(self, blocks: List, page_num: int) -> List[Dict]:
         """Format text blocks with coordinates"""
