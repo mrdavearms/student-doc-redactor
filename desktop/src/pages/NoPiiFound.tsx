@@ -4,7 +4,7 @@ import { useStore } from '../store';
 import { basename } from '../lib/paths';
 import { friendlyDocumentError } from '../lib/errorMessage';
 import {
-  namedSkipCount, pagesPhrase, skippedGroups, uncheckedDocuments,
+  documentReadStates, namedSkipCount, pagesPhrase, skippedGroups,
 } from '../lib/firstScreensContract';
 import { Alert, Button, Field, LiveRegion, PageHeader, TextArea } from '../components/ui';
 
@@ -51,7 +51,6 @@ export default function NoPiiFound() {
     return (
       <div className="space-y-5">
         <PageHeader
-          className="mb-0"
           title={title}
           lead="We scanned your pasted text and didn't find any personal information matching the names you gave us. Nothing was removed, so here it is unchanged."
         />
@@ -78,7 +77,10 @@ export default function NoPiiFound() {
     );
   }
 
-  const unread = uncheckedDocuments(detectionResults);
+  const states = documentReadStates(detectionResults);
+  const unread = states.filter((d) => d.status === 'unread');
+  // The engine did not say whether it read every page. Not the same as "yes".
+  const unknown = states.filter((d) => d.status === 'unknown');
   const failed = detectionResults.failed_documents;
   const skipped = skippedGroups(conversionResults);
   const notPrepared = [
@@ -89,16 +91,20 @@ export default function NoPiiFound() {
   // A skipped sub-folder or picture is worth saying, but only a document we
   // tried and failed to read changes the heading.
   const incomplete = unread.length > 0 || failed.length > 0 || notPrepared.length > 0;
+  const heading = incomplete
+    ? 'Not everything could be checked'
+    : unknown.length > 0 ? 'We could not confirm every page was read' : title;
   const counted = `${docCount} document${docCount === 1 ? '' : 's'}`;
 
   return (
     <div className="space-y-5">
       <PageHeader
-        className="mb-0"
-        title={incomplete ? 'Not everything could be checked' : title}
+        title={heading}
         lead={incomplete
-          ? `In what we could read, we didn't find any personal information matching the names you gave us. The items below were not checked, so do not treat them as safe to share.`
-          : `We scanned ${counted} and didn't find any personal information matching the names you gave us.`}
+          ? "In what we could read, we didn't find any personal information matching the names you gave us. The items below were not checked, so do not treat them as safe to share."
+          : unknown.length > 0
+            ? "We didn't find any personal information matching the names you gave us in the text we had. We cannot tell whether that was the whole of every document."
+            : `We scanned ${counted} and didn't find any personal information matching the names you gave us.`}
       />
 
       {unread.length > 0 && (
@@ -115,6 +121,17 @@ export default function NoPiiFound() {
             Open each file and look at those pages yourself before you share it.
             If a scan is faint or crooked, scan it again and start over.
           </p>
+        </Alert>
+      )}
+
+      {unknown.length > 0 && (
+        <Alert tone="warning" title="Could not confirm every page was read">
+          <ul className="my-1 max-h-40 space-y-1 overflow-y-auto" tabIndex={0}>
+            {unknown.map((d) => (
+              <li key={d.path}><span className="break-all font-mono">{d.filename}</span></li>
+            ))}
+          </ul>
+          <p>Open each file and read it yourself before you share it.</p>
         </Alert>
       )}
 

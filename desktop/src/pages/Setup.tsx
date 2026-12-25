@@ -61,7 +61,6 @@ export default function Setup() {
   return (
     <div className="space-y-5">
       <PageHeader
-        className="mb-0"
         title={allReady ? "You're all set" : 'Almost ready'}
         lead={allReady ? 'Everything the app needs is here.' : 'Here is what is ready and what is missing.'}
       />

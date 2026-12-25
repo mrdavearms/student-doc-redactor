@@ -31,6 +31,9 @@ export const detection = (
     filename: `report-${i}.pdf`,
     matches: [],
     ocr_pages: [],
+    // The engine saying it read every page. Set to undefined to leave it out.
+    unread_pages: [],
+    not_fully_checked: false,
     ...d,
   })),
   total_matches: 0,

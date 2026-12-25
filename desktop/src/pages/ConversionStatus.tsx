@@ -119,7 +119,6 @@ export default function ConversionStatus() {
   return (
     <div className="space-y-5">
       <PageHeader
-        className="mb-0"
         title={isFileMode ? 'Preparing your document' : 'Preparing your documents'}
         lead={isFileMode
           ? 'Getting the document you chose ready to be checked.'

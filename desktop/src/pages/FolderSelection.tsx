@@ -142,7 +142,6 @@ export default function FolderSelection() {
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-5">
       <PageHeader
-        className="mb-0"
         title="Choose documents and student details"
         lead={`${isDeidentify ? 'De-identify' : 'Redact'} one document, a whole folder or pasted text, then enter the names to look for.`}
       />

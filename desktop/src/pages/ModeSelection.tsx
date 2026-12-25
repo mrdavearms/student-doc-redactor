@@ -52,7 +52,6 @@ export default function ModeSelection() {
   return (
     <div className="space-y-6">
       <PageHeader
-        className="mb-0"
         title="What would you like to do?"
         lead="Both choices work on the same documents and find the same personal information. They differ only in what you get at the end."
       />

@@ -100,7 +100,6 @@ export default function TextScan() {
   return (
     <div className="space-y-5">
       <PageHeader
-        className="mb-0"
         title="Scanning your text"
         lead="Looking for personal information. Your text stays on this computer."
       />

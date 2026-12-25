@@ -15,9 +15,18 @@ export interface SkippedGroups {
   hiddenCount: number;
 }
 
-export interface UncheckedDocument {
+/**
+ * Whether every page of a document was read.
+ * - read: the engine said so (`unread_pages: []` and `not_fully_checked: false`)
+ * - unread: pages are listed, or the document is flagged
+ * - unknown: the engine did not say, or sent something else. Never "read".
+ */
+export type ReadStatus = 'read' | 'unread' | 'unknown';
+
+export interface DocumentReadState {
   path: string;
   filename: string;
+  status: ReadStatus;
   /** Page numbers that could not be read. May be empty. */
   pages: number[];
 }
@@ -45,20 +54,23 @@ export function namedSkipCount(g: SkippedGroups): number {
   return g.unsupported.length + g.subfolders.length + g.other.length;
 }
 
-/** Documents with any page that could not be read, or flagged as such. */
-export function uncheckedDocuments(detection: unknown): UncheckedDocument[] {
-  const out: UncheckedDocument[] = [];
-  for (const item of list(record(detection).documents)) {
+export function documentReadStates(detection: unknown): DocumentReadState[] {
+  return list(record(detection).documents).map((item) => {
     const doc = record(item);
-    const pages = list(doc.unread_pages).filter((p): p is number => typeof p === 'number');
-    if (pages.length === 0 && doc.not_fully_checked !== true) continue;
-    out.push({
+    const unread = doc.unread_pages;
+    const pages = list(unread).filter((p): p is number => typeof p === 'number');
+    let status: ReadStatus = 'unknown';
+    if (pages.length > 0 || doc.not_fully_checked === true) status = 'unread';
+    else if (Array.isArray(unread) && unread.length === 0 && doc.not_fully_checked === false) {
+      status = 'read';
+    }
+    return {
       path: String(doc.path ?? ''),
       filename: String(doc.filename ?? doc.path ?? 'A document'),
+      status,
       pages,
-    });
-  }
-  return out;
+    };
+  });
 }
 
 /** "page 2", "pages 2 and 5", "pages 1, 2 and 5". */

@@ -46,6 +46,37 @@ describe('NoPiiFound screen', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // The full reply of POST /api/pii/detect: DetectionResultsResponse in
+  // backend/schemas.py, plus unread_pages and not_fully_checked per document.
+  const reply = (fields: Record<string, unknown>) => ({
+    documents: [{
+      path: '/synthetic/docs/Assessment.pdf',
+      filename: 'Assessment.pdf',
+      matches: [],
+      ocr_pages: [1, 2],
+      ...fields,
+    }],
+    total_matches: 0,
+    failed_documents: [],
+  });
+
+  it.each([
+    ['fully read', { unread_pages: [], not_fully_checked: false }, 'Nothing to redact'],
+    ['unread', { unread_pages: [2], not_fully_checked: true }, 'Not everything could be checked'],
+    ['silent (older engine)', {}, 'We could not confirm every page was read'],
+    ['malformed', { unread_pages: null, not_fully_checked: false }, 'We could not confirm every page was read'],
+  ])('reads a full detection reply: %s', async (_name, fields, heading) => {
+    useStore.getState().setDetectionResults(reply(fields));
+    const { container } = render(<NoPiiFound />);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(heading);
+    if (heading !== 'Nothing to redact') {
+      expect(screen.queryByRole('heading', { name: 'Nothing to redact' })).not.toBeInTheDocument();
+      expect(text()).toContain('Assessment.pdf');
+      expect(text()).not.toMatch(/clean/i);
+    }
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it('lists failed, locked and skipped files too', async () => {
     useStore.getState().setConversionResults(conversion({
       password_protected: ['/synthetic/docs/locked.pdf'],

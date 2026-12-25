@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  namedSkipCount, pagesPhrase, skippedGroups, uncheckedDocuments,
+  documentReadStates, namedSkipCount, pagesPhrase, skippedGroups,
 } from '../src/lib/firstScreensContract';
 import { dependencyRows } from '../src/lib/firstDependencies';
 
@@ -8,9 +8,8 @@ describe('first-screen engine fields', () => {
   it('returns safe defaults for today\'s replies and for junk', () => {
     for (const input of [null, undefined, 'x', {}, { skipped_files: 'no', documents: 5 }]) {
       expect(skippedGroups(input)).toEqual({ unsupported: [], subfolders: [], other: [], hiddenCount: 0 });
-      expect(uncheckedDocuments(input)).toEqual([]);
+      expect(documentReadStates(input)).toEqual([]);
     }
-    expect(uncheckedDocuments({ documents: [{ path: '/a.pdf', filename: 'a.pdf' }] })).toEqual([]);
   });
 
   it('groups skipped files, counting system files and keeping unknown reasons', () => {
@@ -25,12 +24,33 @@ describe('first-screen engine fields', () => {
     expect(namedSkipCount(groups)).toBe(3);
   });
 
-  it('finds documents with unread pages or flagged as not fully checked', () => {
-    expect(uncheckedDocuments({ documents: [
-      { path: '/a.pdf', filename: 'a.pdf', unread_pages: [3] },
-      { path: '/b.pdf', filename: 'b.pdf', not_fully_checked: true },
-      { path: '/c.pdf', filename: 'c.pdf', unread_pages: [] },
-    ] }).map((d) => [d.filename, d.pages])).toEqual([['a.pdf', [3]], ['b.pdf', []]]);
+  const state = (fields: Record<string, unknown>) => {
+    const [doc] = documentReadStates({ documents: [{ path: '/a.pdf', filename: 'a.pdf', ...fields }] });
+    return [doc.status, doc.pages];
+  };
+
+  it('says read only when the engine says so', () => {
+    expect(state({ unread_pages: [], not_fully_checked: false })).toEqual(['read', []]);
+  });
+
+  it('says unread for listed pages or a flagged document', () => {
+    expect(state({ unread_pages: [3], not_fully_checked: false })).toEqual(['unread', [3]]);
+    expect(state({ unread_pages: [], not_fully_checked: true })).toEqual(['unread', []]);
+    expect(state({ not_fully_checked: true })).toEqual(['unread', []]);
+  });
+
+  it('says unknown when a field is absent or malformed, never read', () => {
+    for (const fields of [
+      {},
+      { unread_pages: [] },
+      { not_fully_checked: false },
+      { unread_pages: null, not_fully_checked: false },
+      { unread_pages: '2', not_fully_checked: false },
+      { unread_pages: ['2'], not_fully_checked: false },
+      { unread_pages: [], not_fully_checked: 'no' },
+    ]) {
+      expect(state(fields)).toEqual(['unknown', []]);
+    }
   });
 
   it('words page lists', () => {
