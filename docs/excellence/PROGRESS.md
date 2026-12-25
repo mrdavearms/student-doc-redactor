@@ -19,7 +19,7 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 ## Wave 2
 
-- W Windows test failures: merged; 1 real bug (widget deletion left the original PDF locked), 11 test-only, plus a de-identify same-name-different-case overwrite fixed. Windows proof: waiting on CI. Handed to A/E: case-insensitive name claim in redaction_service, rmtree on overwrite when a PDF is open, LibreOffice output decoding, silent rmtree of conversions. Note: fix uses PyMuPDF private `w._annot`; recheck on any PyMuPDF upgrade
+- W Windows test failures: merged; 1 real bug (widget deletion left the original PDF locked), 11 test-only, plus a de-identify same-name-different-case overwrite fixed. Windows proof: run 51763018217 on c03b151, all three jobs passed. Handed to A/E: case-insensitive name claim in redaction_service, rmtree on overwrite when a PDF is open, LibreOffice output decoding, silent rmtree of conversions. Note: fix uses PyMuPDF private `w._annot`; recheck on any PyMuPDF upgrade
 
 - E Engine interface: TODO
 - F First screens: TODO
