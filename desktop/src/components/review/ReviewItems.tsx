@@ -1,18 +1,29 @@
-import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { Button, Card, Field, LiveRegion, TextInput } from '../ui';
 import { SelectInput } from './SelectInput';
 import { ReviewRow } from './ReviewRow';
 import { useStore } from '../../store';
 import {
   KIND_LABELS, filterGroups, groupSelectionKeys, groupState, kindCounts, leftOutByDefault,
-  type ReviewGroup, type ReviewKind,
+  quotedList, stillRemoved, type ReviewGroup, type ReviewKind, type StillRemoved,
 } from '../../lib/reviewGroups';
 import type { DocumentPII } from '../../types';
+
+/** Follows the row's own text in the spoken message. */
+function stillRemovedText(whole: boolean, by: ReviewGroup[], isDeidentify: boolean): string {
+  return `is ${whole ? 'still' : 'still partly'} ${isDeidentify ? 'replaced' : 'removed'}, because ${
+    quotedList(by.map((g) => g.text))} ${by.length === 1 ? 'is' : 'are'} ticked.`;
+}
 
 const rows = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'}`;
 
 /** The tick list for one document: search, filter, bulk actions, rows. */
-export function ReviewItems({ doc, groups }: { doc: DocumentPII; groups: ReviewGroup[] }) {
+export function ReviewItems({ doc, groups, still }: {
+  doc: DocumentPII;
+  groups: ReviewGroup[];
+  /** Unticked rows that are removed all the same, by row key. */
+  still: Map<string, StillRemoved>;
+}) {
   const userSelections = useStore((s) => s.userSelections);
   const setSelections = useStore((s) => s.setSelections);
   const isDeidentify = useStore((s) => s.workflowMode === 'deidentify');
@@ -21,6 +32,8 @@ export function ReviewItems({ doc, groups }: { doc: DocumentPII; groups: ReviewG
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<ReviewKind | 'all'>('all');
   const [bulkMessage, setBulkMessage] = useState('');
+
+  const search = useRef<HTMLInputElement>(null);
 
   const kinds = useMemo(() => kindCounts(groups), [groups]);
   const shown = useMemo(() => filterGroups(groups, query, kind), [groups, query, kind]);
@@ -32,9 +45,18 @@ export function ReviewItems({ doc, groups }: { doc: DocumentPII; groups: ReviewG
   const toUntick = shown.filter((g) => groupState(g, doc.path, userSelections) !== 'none');
 
   const toggle = useCallback((group: ReviewGroup, selected: boolean) => {
-    setBulkMessage('');
     setSelections(groupSelectionKeys([group], doc.path), selected);
-  }, [doc.path, setSelections]);
+    // Read fresh: the row must be told apart from what was true before the click.
+    const left = selected ? undefined
+      : stillRemoved(groups, doc.path, useStore.getState().userSelections).get(group.key);
+    setBulkMessage(left ? `“${group.text}” ${stillRemovedText(left.whole, left.by, isDeidentify)}` : '');
+  }, [doc.path, groups, isDeidentify, setSelections]);
+
+  const untickOthers = useCallback((group: ReviewGroup) => {
+    const by = stillRemoved(groups, doc.path, useStore.getState().userSelections).get(group.key)?.by ?? [];
+    setSelections(groupSelectionKeys(by, doc.path), false);
+    setBulkMessage(`${quotedList(by.map((g) => g.text))} unticked.`);
+  }, [doc.path, groups, setSelections]);
 
   const changeAll = (targets: ReviewGroup[], selected: boolean) => {
     if (targets.length === 0) {
@@ -66,6 +88,7 @@ export function ReviewItems({ doc, groups }: { doc: DocumentPII; groups: ReviewG
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Search these items">
             <TextInput
+              ref={search}
               type="search"
               value={query}
               autoComplete="off"
@@ -104,7 +127,13 @@ export function ReviewItems({ doc, groups }: { doc: DocumentPII; groups: ReviewG
             variant="secondary"
             size="sm"
             className="mt-2"
-            onClick={() => { setQuery(''); setKind('all'); }}
+            onClick={() => {
+              // This button goes with the message, so focus needs a new home.
+              search.current?.focus();
+              setQuery('');
+              setKind('all');
+              setBulkMessage(`Showing all ${rows(groups.length)}.`);
+            }}
           >
             Show everything
           </Button>
@@ -119,7 +148,11 @@ export function ReviewItems({ doc, groups }: { doc: DocumentPII; groups: ReviewG
               isDeidentify={isDeidentify}
               isPaste={isPaste}
               leftOut={leftOutByDefault(group, doc.matches, isDeidentify ? 'deidentify' : 'redact')}
+              stillRemoved={still.get(group.key)?.whole}
+              removedBy={quotedList(still.get(group.key)?.by.map((g) => g.text) ?? [])}
+              removedByCount={still.get(group.key)?.by.length ?? 0}
               onToggle={toggle}
+              onUntickOthers={untickOthers}
             />
           ))}
         </ul>

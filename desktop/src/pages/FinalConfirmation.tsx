@@ -5,7 +5,7 @@ import { api, RunInProgressError } from '../api';
 import { friendlyError } from '../lib/errorMessage';
 import { basename, dirname, isSamePath, joinPath, stem } from '../lib/paths';
 import { suggestRedactedFilename, suggestDeidentifiedFilename } from '../lib/filename';
-import { countsInPlainWords } from '../lib/reviewGroups';
+import { countsInPlainWords, groupMatches, removedItems } from '../lib/reviewGroups';
 import { checkState } from '../lib/reviewStatus';
 import { detectionIsCurrent, detectionKey, splitNames } from '../lib/runSource';
 import { readCleanText } from '../lib/finishPaste';
@@ -117,13 +117,18 @@ export default function FinalConfirmation() {
   let totalSelected = 0;
 
   for (const doc of detectionResults.documents) {
-    doc.matches.forEach((match, idx) => {
+    doc.matches.forEach((_, idx) => {
       const key = `${doc.path}_${idx}`;
       if (userSelections[key]) {
         totalSelected++;
-        categoryCounts[match.category] = (categoryCounts[match.category] || 0) + 1;
       }
     });
+    // Counted in rows, as on the review screen: detection reports a text once
+    // per line, so a count of matches is neither items nor places.
+    for (const item of removedItems(groupMatches(doc.matches), doc.path, userSelections).items) {
+      const [category] = item.categories;
+      categoryCounts[category] = (categoryCounts[category] || 0) + 1;
+    }
   }
 
   // Derive the default output path for display
@@ -498,7 +503,7 @@ export default function FinalConfirmation() {
               .map(([category, count]) => (
                 <li key={category} className="flex justify-between gap-3">
                   <span className="text-ink">{category}</span>
-                  <span className="font-semibold text-ink">{count}</span>
+                  <span className="font-semibold text-ink">{count} {count === 1 ? 'item' : 'items'}</span>
                 </li>
               ))}
           </ul>

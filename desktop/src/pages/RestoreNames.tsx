@@ -3,7 +3,7 @@ import { ArrowLeft, Copy, Lock, RotateCcw, Save } from 'lucide-react';
 import { useStore } from '../store';
 import { hasSensitive, peekSensitive } from '../lib/pasteResult';
 import {
-  keyFromEntries, parseKeyFile, restoreNames, type KeyResult, type NameKey, type RestoreResult,
+  keyFromEntries, parseKeyFile, restoreNames, type KeyResult, type LooseMention, type NameKey, type RestoreResult,
 } from '../lib/restoreNames';
 import { Alert, Button, Card, Field, LiveRegion, PageHeader, TextArea, TextInput } from '../components/ui';
 
@@ -19,10 +19,35 @@ const KEY_PROBLEMS = {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** "4", "4 and 5", "4, 5, 9 and 3 more" */
+function lineList(lines: number[]): string {
+  const shown = lines.slice(0, 20).map(String);
+  if (lines.length > shown.length) shown.push(`${lines.length - shown.length} more`);
+  return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+}
+
 function summaryOf(result: RestoreResult): string {
   const total = result.replaced.reduce((sum, r) => sum + r.count, 0);
   if (total === 0) return 'No labels were turned back into names.';
   return total === 1 ? '1 label turned back into a name.' : `${total} labels turned back into names.`;
+}
+
+/** A long answer can hold thousands; the rest are counted, never dropped quietly. */
+const MOST_SHOWN = 100;
+
+function Mentions({ label, mentions }: { label: string; mentions: LooseMention[] }) {
+  const rest = mentions.length - MOST_SHOWN;
+  return (
+    <ul className="mt-1 max-h-48 space-y-1 overflow-auto" tabIndex={0} aria-label={label}>
+      {mentions.slice(0, MOST_SHOWN).map((m) => (
+        <li key={m.label} className="break-words">
+          <span className="font-mono">{m.label}</span>, {plural(m.count, 'time')}:{' '}
+          {m.excerpts.map((x) => `“${x}”`).join(' ')}
+        </li>
+      ))}
+      {rest > 0 && <li>And {rest} more like these. Search the answer for “[” to find them.</li>}
+    </ul>
+  );
 }
 
 /**
@@ -36,9 +61,13 @@ function summaryOf(result: RestoreResult): string {
 export default function RestoreNames() {
   const navigateTo = useStore((s) => s.navigateTo);
   // Came from a finished de-identify run (files or pasted text)? Go back to it.
-  const hasResults = useStore((s) => s.deidentifyResults !== null || s.pasteOutput !== null);
+  // Only the result the finish screen would show counts: a leftover from the
+  // other kind of input led to "Processing not complete."
+  const hasResults = useStore((s) => (s.inputMode === 'paste'
+    ? s.pasteOutput !== null
+    : s.workflowMode === 'deidentify' && s.deidentifyResults !== null));
 
-  const [nameKey, setNameKey] = useState<{ key: NameKey; conflicts: string[] } | null>(null);
+  const [nameKey, setNameKey] = useState<{ key: NameKey; conflicts: string[]; skippedLines: number[] } | null>(null);
   const [keyText, setKeyText] = useState('');
   const [keyError, setKeyError] = useState('');
   const [namesShown, setNamesShown] = useState(false);
@@ -63,14 +92,46 @@ export default function RestoreNames() {
     setCopyError('');
   };
 
+  // Loading or dropping a key swaps the controls in step 1, which would leave
+  // focus on nothing. Someone already typing elsewhere is left alone.
+  const [keyMessage, setKeyMessage] = useState('');
+  const keyCard = useRef<HTMLDivElement>(null);
+  const otherKey = useRef<HTMLButtonElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const refocus = useRef(false);
+  const keepFocusInKeyCard = () => {
+    const active = document.activeElement;
+    refocus.current = !active || active === document.body || Boolean(keyCard.current?.contains(active));
+  };
+  useEffect(() => {
+    if (refocus.current) (nameKey ? otherKey : fileInput).current?.focus();
+    refocus.current = false;
+  }, [nameKey]);
+
+  // The read in progress, if any. Whatever sets or drops the key ends it, so a
+  // slow file can never replace a later choice or undo "Start again".
+  const reading = useRef<FileReader | null>(null);
+  const stopReading = () => {
+    const reader = reading.current;
+    reading.current = null;
+    reader?.abort();
+  };
+  useEffect(() => stopReading, []);
+
   const applyKey = (parsed: KeyResult) => {
+    stopReading();
     clearResult();
     setNamesShown(false);
     if (parsed.ok) {
-      setNameKey({ key: parsed.key, conflicts: parsed.conflicts });
+      const unread = parsed.skippedLines.length;
+      keepFocusInKeyCard();
+      setKeyMessage(`Key added, with ${plural(parsed.key.size, 'name')}.${
+        unread > 0 ? ` ${plural(unread, 'line')} could not be read.` : ''}`);
+      setNameKey({ key: parsed.key, conflicts: parsed.conflicts, skippedLines: parsed.skippedLines });
       setKeyError('');
       setKeyText('');
     } else {
+      setKeyMessage('');
       setNameKey(null);
       setKeyError(KEY_PROBLEMS[parsed.reason]);
     }
@@ -78,19 +139,33 @@ export default function RestoreNames() {
 
   const chooseFile = (file: File | undefined) => {
     if (!file) return;
+    stopReading();
     const fail = (message: string) => {
+      setKeyMessage('');
       setNameKey(null);
       clearResult();
       setKeyError(message);
     };
     if (file.size > MAX_KEY_BYTES) return fail('That file is too big to be a name key.');
     const reader = new FileReader();
-    reader.onload = () => applyKey(parseKeyFile(String(reader.result)));
-    reader.onerror = () => fail('That file could not be read. Try choosing it again, or paste its text below.');
+    reading.current = reader;
+    reader.onload = () => {
+      if (reading.current !== reader) return;
+      reading.current = null;
+      applyKey(parseKeyFile(String(reader.result)));
+    };
+    reader.onerror = () => {
+      if (reading.current !== reader) return;
+      reading.current = null;
+      fail('That file could not be read. Try choosing it again, or paste its text below.');
+    };
     reader.readAsText(file);
   };
 
   const dropKey = () => {
+    stopReading();
+    keepFocusInKeyCard();
+    setKeyMessage(nameKey ? 'Key removed.' : '');
     setNameKey(null);
     setKeyError('');
     setNamesShown(false);
@@ -135,7 +210,9 @@ export default function RestoreNames() {
   };
 
   const summary = result ? summaryOf(result) : '';
+  const toCheck = result && result.checkThese.length + result.looseMentions.length + result.unknownLabels.length > 0;
   const count = nameKey?.key.size ?? 0;
+  const skipped = nameKey?.skippedLines ?? [];
 
   return (
     <div className="space-y-5">
@@ -144,15 +221,24 @@ export default function RestoreNames() {
         lead="An AI tool’s answer is full of labels such as [Student]. Add the name key and the answer, and the labels become real names again. It all happens on this computer."
       />
 
-      <Card as="section" aria-labelledby="key-h" className="space-y-4">
+      <Card as="section" ref={keyCard} aria-labelledby="key-h" className="space-y-4">
         <h2 id="key-h" className="text-lg font-semibold text-ink">1. The name key</h2>
 
         {nameKey ? (
           <>
             <p className="flex items-center gap-2 text-sm text-ink">
               <Lock size={16} aria-hidden="true" className="shrink-0" />
-              <span>Name key loaded: it holds {plural(count, 'name')}.</span>
+              <span>
+                Name key loaded: it holds {plural(count, 'name')}
+                {skipped.length > 0 && `, but ${plural(skipped.length, 'line')} could not be read`}.
+              </span>
             </p>
+            {skipped.length > 0 && (
+              <Alert tone="warning" title={`${plural(skipped.length, 'line')} in this key could not be read`}>
+                {skipped.length === 1 ? 'Line' : 'Lines'} {lineList(skipped)}. A name may be missing, or cut
+                short on the line above. Open the key file and check it, or use the original key.
+              </Alert>
+            )}
             {nameKey.conflicts.length > 0 && (
               <Alert tone="warning" title="Some labels will be left as they are">
                 The key gives more than one name for {nameKey.conflicts.join(', ')}.
@@ -172,7 +258,7 @@ export default function RestoreNames() {
                 </ul>
               )}
             </details>
-            <Button variant="secondary" size="sm" onClick={dropKey}>Use a different key</Button>
+            <Button ref={otherKey} variant="secondary" size="sm" onClick={dropKey}>Use a different key</Button>
           </>
         ) : (
           <>
@@ -188,6 +274,7 @@ export default function RestoreNames() {
               error={keyError}
             >
               <TextInput
+                ref={fileInput}
                 type="file"
                 accept=".txt,text/plain"
                 className="py-2"
@@ -250,17 +337,20 @@ export default function RestoreNames() {
             </Alert>
           )}
 
+          {result.checkThese.length > 0 && (
+            <Alert tone="warning" title="Check these: a label mixed with other words">
+              <p>
+                The app could not safely tell what should go here, so these were left as they are. Edit your
+                copy where a name belongs.
+              </p>
+              <Mentions label="Labels mixed with other words" mentions={result.checkThese} />
+            </Alert>
+          )}
+
           {result.looseMentions.length > 0 && (
             <Alert tone="warning" title="Check these: written without brackets">
               <p>They may be ordinary words, so nothing was changed. Edit your copy if a name belongs there.</p>
-              <ul className="mt-1 max-h-48 space-y-1 overflow-auto" tabIndex={0} aria-label="Labels written without brackets">
-                {result.looseMentions.map((m) => (
-                  <li key={m.label} className="break-words">
-                    <span className="font-mono">{m.label}</span>, {plural(m.count, 'time')}:{' '}
-                    {m.excerpts.map((x) => `“${x}”`).join(' ')}
-                  </li>
-                ))}
-              </ul>
+              <Mentions label="Labels written without brackets" mentions={result.looseMentions} />
             </Alert>
           )}
 
@@ -308,7 +398,11 @@ export default function RestoreNames() {
         </Button>
       </div>
 
-      <LiveRegion message={copied ? 'Answer copied.' : summary} />
+      <LiveRegion
+        message={copied ? 'Answer copied.'
+          : result ? `${summary}${toCheck ? ' Some labels need checking.' : ''}`
+            : keyMessage}
+      />
     </div>
   );
 }

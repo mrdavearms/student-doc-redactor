@@ -6,7 +6,7 @@ import FailedDocumentsNotice from '../components/FailedDocumentsNotice';
 import { AddMissedItem } from '../components/review/AddMissedItem';
 import { DocumentNav } from '../components/review/DocumentNav';
 import { ReviewItems } from '../components/review/ReviewItems';
-import { groupMatches, groupState, pagesPhrase } from '../lib/reviewGroups';
+import { groupMatches, pagesPhrase, removedItems, stillRemoved } from '../lib/reviewGroups';
 import { checkState } from '../lib/reviewStatus';
 import type { DocumentPII } from '../types';
 
@@ -74,6 +74,10 @@ export default function DocumentReview() {
   const matches = doc?.matches;
   const groups = useMemo(() => groupMatches(matches ?? []), [matches]);
 
+  const docPath = doc?.path ?? '';
+  const still = useMemo(
+    () => stillRemoved(groups, docPath, userSelections), [groups, docPath, userSelections]);
+
   const isPaste = inputMode === 'paste';
   const isDeidentify = workflowMode === 'deidentify';
   const back = () => navigateTo(isPaste ? 'folder_selection' : 'conversion_status');
@@ -97,11 +101,13 @@ export default function DocumentReview() {
   const nextScreen = isDeidentify ? 'people_review' : 'final_confirmation';
   const nextName = isDeidentify ? 'who’s who' : 'summary';
 
-  const going = groups.filter((g) => groupState(g, doc.path, userSelections) !== 'none').length;
+  const { items: going, notTicked, partly } = removedItems(groups, doc.path, userSelections, still);
   const summary = groups.length === 0
     ? `No items found in ${isPaste ? 'your text' : 'this document'}`
-    : `${going} of ${groups.length} ${groups.length === 1 ? 'item' : 'items'} will be ${
-      isDeidentify ? 'replaced with labels in' : 'removed from'} ${isPaste ? 'your text' : 'this document'}`;
+    : `${going.length} of ${groups.length} ${groups.length === 1 ? 'item' : 'items'} will be ${
+      isDeidentify ? 'replaced with labels in' : 'removed from'} ${isPaste ? 'your text' : 'this document'}${
+      notTicked ? `, including ${notTicked} that ${notTicked === 1 ? 'is' : 'are'} not ticked` : ''}${
+      partly ? `. Part of ${partly} other ${partly === 1 ? 'item' : 'items'} will be too` : ''}`;
 
   const goNext = () => {
     markDocReviewed(doc.path);
@@ -146,7 +152,7 @@ export default function DocumentReview() {
         {/* Keyed by document: a search or a half-typed item belongs to one document. */}
         {groups.length === 0
           ? <NothingFound doc={doc} isPaste={isPaste} />
-          : <ReviewItems key={doc.path} doc={doc} groups={groups} />}
+          : <ReviewItems key={doc.path} doc={doc} groups={groups} still={still} />}
 
         <AddMissedItem key={`add:${doc.path}`} doc={doc} documents={documents} onBusyChange={setAdding} />
 

@@ -165,6 +165,18 @@ describe('RestoreNames: warnings and problems', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it('lists labels mixed with other words, and does not call them missing', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<RestoreNames />);
+    await loadKey(user);
+    await restore(user, '[Student] is well. [Parent 1 (mother)] agreed.');
+    expect(screen.getByText('Check these: a label mixed with other words')).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Labels mixed with other words' })).toHaveTextContent('[Parent 1 (mother)], 1 time: “');
+    expect(screen.getByText(/In the key but not in this answer/)).not.toHaveTextContent('[Parent 1]');
+    expect(screen.getAllByRole('status').map((e) => e.textContent).join(' ')).toMatch(/1 label turned back into a name\. Some labels need checking\./);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it('says so when the answer holds no labels', async () => {
     const user = userEvent.setup();
     render(<RestoreNames />);
@@ -205,6 +217,16 @@ describe('RestoreNames: warnings and problems', () => {
     expect(screen.getByText(/more than one name/i)).toHaveTextContent('[Student]');
   });
 
+  it('never says a damaged key is loaded without saying which lines were not read', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<RestoreNames />);
+    await loadKey(user, 'LABEL  ->  REAL NAME\n------\n[Student]  ->  Mei\nLi\n[Parent 1]  ->\n[Parent 2]  ->  Daniel Li');
+    expect(screen.getByText(/name key loaded/i)).toHaveTextContent('it holds 2 names, but 2 lines could not be read');
+    expect(screen.getByText('2 lines in this key could not be read')).toBeInTheDocument();
+    expect(container).toHaveTextContent('Lines 4 and 5.');
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it('asks for whatever is missing', async () => {
     const user = userEvent.setup();
     render(<RestoreNames />);
@@ -242,6 +264,7 @@ describe('RestoreNames: privacy and getting there', () => {
     await user.click(screen.getByRole('button', { name: /back to the start/i }));
     expect(useStore.getState().currentScreen).toBe('mode_selection');
     first.unmount();
+    useStore.getState().setInputMode('paste');
     useStore.getState().setPasteOutput({ text: '[Student]', replacements: 1, leftovers: [] });
     render(<RestoreNames />);
     await user.click(screen.getByRole('button', { name: /back to your results/i }));

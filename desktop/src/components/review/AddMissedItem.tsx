@@ -4,7 +4,7 @@ import { useStore } from '../../store';
 import { api } from '../../api';
 import { friendlyError } from '../../lib/errorMessage';
 import {
-  countInText, findCoveringGroup, groupMatches, groupSelectionKeys,
+  countInText, detectedLines, exactCaseNote, findCoveringGroup, groupMatches, groupSelectionKeys, onLines,
 } from '../../lib/reviewGroups';
 import type { DocumentPII } from '../../types';
 
@@ -22,6 +22,7 @@ interface AddMissedItemProps {
   onBusyChange: (busy: boolean) => void;
 }
 
+// Pasted text is searched here, so this one is a true count of places.
 const places = (n: number) => `${n} ${n === 1 ? 'place' : 'places'}`;
 
 /** Add a text the app missed, to this document or to all of them. */
@@ -48,9 +49,9 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
     const covering = findCoveringGroup(groupMatches(target.matches), typed);
     if (covering) {
       setSelections(groupSelectionKeys([covering], path), true);
-      const found = covering.places.filter((p) => !p.manual).length;
+      const found = detectedLines(covering).length;
       return found > 0
-        ? `Already in the list, found in ${places(found)}. It is ticked, so it will be ${removed}.`
+        ? `Already in the list, found ${onLines(found)}. It is ticked, so it will be ${removed}.`
         : `Already added. It is ticked, so it will be ${removed} wherever it appears.`;
     }
 
@@ -62,17 +63,22 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
     // The same if the answer belongs to a search that has been replaced.
     if (now !== target || later.detectionMadeFor !== detectionMadeFor || now.matches.length !== index) throw new Error('no cached detection data');
     addManualMatch(path, match, index);
+    // Another spelling of a listed text joins its row, so the whole row is ticked.
+    const joined = groupMatches([...target.matches, match]).find((g) => g.indices.includes(index));
+    if (joined && joined.indices.length > 1) setSelections(groupSelectionKeys([joined], path), true);
 
     const capitals = match.common_word
       ? ' It is also an everyday word, so only places with a capital letter count. To remove it in lowercase too, add it again in lowercase.'
       : '';
+    const exact = exactCaseNote(typed);
+    const caseNote = exact ? ` ${exact}` : capitals;
     if (isPaste) {
       const found = countInText(pastedText, typed, Boolean(match.common_word));
       return found > 0
-        ? `Added. Found in ${places(found)} in your text.${capitals}`
-        : `Added, but not found in your text. Check the spelling.${capitals}`;
+        ? `Added. Found in ${places(found)} in your text.${caseNote}`
+        : `Added, but not found in your text. Check the spelling.${caseNote}`;
     }
-    return `Added. It will be ${removed} everywhere it appears in this document.${capitals}`;
+    return `Added. It will be ${removed} everywhere it appears in this document.${caseNote}`;
   };
 
   const submit = async (e: FormEvent) => {
@@ -132,7 +138,12 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
         <div className="flex flex-wrap items-end gap-3">
           <Field
             label="Text to remove"
-            help="A name, number or anything else, spelled as it is written. Two letters is enough."
+            help={(
+              <>
+                A name, number or anything else, spelled as it is written. Two letters is enough.
+                {exactCaseNote(text) && <strong className="block text-ink">{exactCaseNote(text)}</strong>}
+              </>
+            )}
             error={textError}
             className="min-w-0 flex-1 basis-64"
           >

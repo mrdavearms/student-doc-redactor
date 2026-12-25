@@ -53,7 +53,7 @@ describe('DocumentReview: rows', () => {
   it('shows one row per text with its count, pages and plain category', () => {
     open([report()]);
     expect(screen.getAllByRole('checkbox')).toHaveLength(4);
-    expect(box(/^Mei Tran 2 places, pages 1 and 2$/)).toBeChecked();
+    expect(box(/^Mei Tran on 2 lines, pages 1 and 2$/)).toBeChecked();
     expect(box(/^Mei Tran/)).toHaveAccessibleDescription(/Student name/);
     expect(screen.getByText(/common word, matched only when capitalised/)).toBeInTheDocument();
     expect(summary()).toBe('4 of 4 items will be removed from this document');
@@ -85,7 +85,7 @@ describe('DocumentReview: rows', () => {
 
   it('opens the list of places', async () => {
     open([report()]);
-    const button = screen.getByRole('button', { name: 'Show all 2 places for Mei Tran' });
+    const button = screen.getByRole('button', { name: 'Show all 2 lines for Mei Tran' });
     expect(button).toHaveAttribute('aria-expanded', 'false');
     await userEvent.click(button);
     expect(button).toHaveAttribute('aria-expanded', 'true');
@@ -132,6 +132,8 @@ describe('DocumentReview: search, filter and bulk ticks', () => {
     await userEvent.type(screen.getByRole('searchbox'), 'zzz');
     await userEvent.click(await screen.findByRole('button', { name: 'Show everything' }));
     await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(4));
+    expect(screen.getByRole('searchbox')).toHaveFocus();
+    expect(announced()).toContain('Showing all 4 rows.');
   });
 
   it('handles 2,000 different items', async () => {
@@ -246,7 +248,7 @@ describe('DocumentReview: adding by hand', () => {
     const add = engine();
     await userEvent.click(box(/^Mei Tran/));
     await userEvent.type(field(), 'mei tran{Enter}');
-    expect((await screen.findAllByText(/Already in the list, found in 2 places/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/Already in the list, found on 2 lines/)).length).toBeGreaterThan(0);
     expect(box(/^Mei Tran/)).toBeChecked();
     expect(add).not.toHaveBeenCalled();
   });
@@ -258,7 +260,7 @@ describe('DocumentReview: adding by hand', () => {
     const row = await screen.findByRole('checkbox', { name: /^young everywhere/ });
     expect(add).toHaveBeenCalledOnce();
     expect(row).not.toHaveAccessibleDescription(/capitalised|capital letter/);
-    expect(box(/^Young 1 place/)).toHaveAccessibleDescription(/capitalised/);
+    expect(box(/^Young on 1 line, page 1$/)).toHaveAccessibleDescription(/capitalised/);
   });
 
   it('adds to every document and names each one', async () => {
@@ -272,7 +274,7 @@ describe('DocumentReview: adding by hand', () => {
     const done = await screen.findByRole('group', { name: 'What was added' });
     expect(add.mock.calls.map(([c]) => [c.doc_path, c.page_num])).toEqual([['/tmp/report.pdf', 4], ['/tmp/b.pdf', 1]]);
     expect(done).toHaveTextContent('b.pdf: Added.');
-    expect(done).toHaveTextContent('c.pdf: Already in the list, found in 1 place.');
+    expect(done).toHaveTextContent('c.pdf: Already in the list, found on 1 line.');
   });
 
   it('reports a failure per document, keeps the text, and can be retried', async () => {
@@ -331,7 +333,7 @@ describe('DocumentReview: accessibility', () => {
 
   it('has none after opening places, filtering to nothing and a failed add', async () => {
     const { container } = open([report(), doc('b.pdf', [])]);
-    await userEvent.click(screen.getByRole('button', { name: /Show all 2 places/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Show all 2 lines/ }));
     expect(await axeViolations(container)).toEqual([]);
     vi.spyOn(api, 'addManualPII').mockRejectedValue(new Error('x'));
     await userEvent.type(screen.getByRole('textbox', { name: 'Text to remove' }), 'Vo{Enter}');
