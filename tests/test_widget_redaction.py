@@ -2,6 +2,8 @@ import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src', 'core'))
 
 import fitz
+import gc
+import shutil
 from pathlib import Path
 from redactor import PDFRedactor, RedactionItem
 import tempfile
@@ -200,6 +202,34 @@ def test_short_name_does_not_substring_delete_widget():
         assert remaining["Sibling"] == "Joelle attends the same school"
         assert "Student" not in remaining, "widget valued exactly 'Joe' must be deleted"
         doc.close()
+
+
+def _open_pdf_handles():
+    """Every PyMuPDF document object alive now that has not been closed."""
+    return {id(o) for o in gc.get_objects()
+            if type(o) is fitz.Document and not o.is_closed}
+
+
+def test_source_pdf_is_released_when_redaction_returns(tmp_path):
+    """Deleting a form field that has another field after it left a second,
+    unclosed handle on the source PDF until Python next collected garbage. On
+    Windows the teacher could not move or delete the original meanwhile, and a
+    converted (unredacted) copy survived the temp-folder clean-up."""
+    src, out = tmp_path / "work" / "input.pdf", tmp_path / "output.pdf"
+    src.parent.mkdir()
+    _create_pdf_with_widgets(src, {"StudentName": "JOE BLOGGS", "Score": "85"})
+
+    gc.collect()
+    before = _open_pdf_handles()
+    gc.disable()  # a lucky collection must not hide the leak
+    try:
+        success, msg = PDFRedactor().redact_pdf(
+            src, out, [RedactionItem(page_num=1, text="JOE BLOGGS")])
+        assert success, msg
+        assert _open_pdf_handles() <= before, "source PDF still open"
+        shutil.rmtree(src.parent)  # on Windows, fails if anything holds it
+    finally:
+        gc.enable()
 
 
 class TestInheritedFieldValues:

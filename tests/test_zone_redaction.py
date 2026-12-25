@@ -31,6 +31,7 @@ def _create_pdf_with_text(text_positions):
         page.insert_text(point, text, fontsize=12)
 
     tmp = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False)
+    tmp.close()  # Windows cannot replace a file that is still open
     doc.save(tmp.name)
     doc.close()
     return Path(tmp.name)
@@ -135,6 +136,7 @@ class TestZoneRedaction:
             page.insert_text(fitz.Point(50, 421), f"Body page {i+1}", fontsize=12)
 
         tmp = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False)
+        tmp.close()  # Windows cannot replace a file that is still open
         doc.save(tmp.name)
         doc.close()
         pdf_path = Path(tmp.name)

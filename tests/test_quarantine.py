@@ -209,6 +209,29 @@ class TestTwoDocumentsNeverShareAQuarantineFile:
         assert len(set(quarantined)) == 2, "both documents claimed the same file"
         assert len(list(Path(results.output_folder).glob("*.UNVERIFIED.txt"))) == 2
 
+    def test_deidentify_keeps_both_when_the_names_differ_only_in_case(
+            self, tmp_path, monkeypatch):
+        """Windows and macOS treat "Report" and "REPORT" as one file."""
+        a = _make_pdf(tmp_path / "Billy Bob Report.pdf", "Billy Bob attended.")
+        b = _make_pdf(tmp_path / "Sarah Bob REPORT.pdf", "Billy Bob attended.")
+        m = _match()
+
+        monkeypatch.setattr(ds_module, "verify_deidentified",
+                            lambda text, selected, labels: ["Billy"])
+
+        results = DeidentificationService().execute(DeidentifyRequest(
+            folder_path=tmp_path, student_name="Billy Bob", documents=[a, b],
+            detected_pii={d: {"matches": [m], "text_data": {
+                "pages": {1: {"text": "Billy Bob attended.", "method": "native"}},
+                "ocr_pages": []}} for d in (a, b)},
+            user_selections={f"{a}_0": True, f"{b}_0": True},
+            parent_names=["Sarah Bob"],
+        ))
+
+        quarantined = [r.quarantine_path for r in results.document_results]
+        assert len({str(q).lower() for q in quarantined}) == 2
+        assert len(list(Path(results.output_folder).glob("*.UNVERIFIED.txt"))) == 2
+
     def test_a_rerun_of_one_document_does_not_accumulate_copies(self, tmp_path):
         """
         The other half of the contract: claiming is per RUN, so re-running the

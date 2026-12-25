@@ -88,8 +88,9 @@ class TestFileEndpoints:
         assert body["pdf_files"] == [str(pdf)]
         assert body["processable_count"] == 1
 
-    def test_process_endpoint_400s_on_missing_file(self):
-        resp = client.post("/api/file/process", json={"file_path": "/no/such/file.pdf"})
+    def test_process_endpoint_400s_on_missing_file(self, tmp_path):
+        resp = client.post("/api/file/process",
+                           json={"file_path": str(tmp_path / "no-such-file.pdf")})
         assert resp.status_code == 400
         assert "File not found" in resp.json()["detail"]
 
@@ -110,9 +111,10 @@ class TestFileEndpoints:
         assert body["exists"] is True
         assert body["supported"] is False
 
-    def test_validate_reports_missing_file(self):
+    def test_validate_reports_missing_file(self, tmp_path):
+        # An absolute path on both platforms: "/no/such" is relative on Windows.
         body = client.post("/api/file/validate",
-                           json={"file_path": "/no/such/file.pdf"}).json()
+                           json={"file_path": str(tmp_path / "no-such-file.pdf")}).json()
         assert body["exists"] is False
         assert body["is_file"] is False
 
@@ -337,10 +339,18 @@ class TestFolderHolds:
         (elsewhere / "src").mkdir()
         out.mkdir()
         (out / "link").symlink_to(elsewhere / "dir", target_is_directory=True)
-        # Really tmp/elsewhere/src: ".." is applied AFTER the link is followed.
+        (out / "src").mkdir()
         inner = out / "link" / ".." / "src"
-        assert folder_holds(elsewhere, inner) is True
-        assert folder_holds(out, inner) is False
+        if os.name == "nt":
+            # Windows drops "link\.." from the text of the path before it
+            # looks at the disk, so this really is tmp/out/src.
+            really_in, not_in = out, elsewhere
+        else:
+            # Really tmp/elsewhere/src: ".." is applied AFTER the link is followed.
+            really_in, not_in = elsewhere, out
+        assert os.path.samefile(inner, really_in / "src")
+        assert folder_holds(really_in, inner) is True
+        assert folder_holds(not_in, inner) is False
 
     def test_folder_holds_relative_inner(self, tmp_path, monkeypatch):
         from src.core.redactor import folder_holds

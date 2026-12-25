@@ -628,11 +628,12 @@ class DeidentificationService:
             output_filename = f"{safe_stem}_deidentified.txt"
             claimed = claimed_names if claimed_names is not None else set()
             counter = 2
-            while (output_filename in claimed
+            # Lowercased: "Report" and "REPORT" are one file on Windows and macOS.
+            while (output_filename.lower() in claimed
                    or (output_folder / output_filename).exists()):
                 output_filename = f"{safe_stem}_{counter}_deidentified.txt"
                 counter += 1
-            claimed.add(output_filename)
+            claimed.add(output_filename.lower())
 
         output_path = output_folder / output_filename
 
