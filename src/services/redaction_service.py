@@ -8,7 +8,7 @@ import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from src.core.filename_pii import strip_names_from_filename
 from src.core.pii_detector import PIIMatch
@@ -44,6 +44,10 @@ class RedactionRequest:
     family_names: List[str] = field(default_factory=list)
     organisation_names: List[str] = field(default_factory=list)
     redact_header_footer: bool = False
+    # Files that never reached this run, as (path or name, reason): failed
+    # conversions, password-protected PDFs, documents detection could not read.
+    # They go into the audit log only.
+    unprocessed_files: List[Tuple[Union[str, Path], str]] = field(default_factory=list)
 
 
 @dataclass
@@ -197,11 +201,12 @@ class RedactionService:
             )
             results.document_results.append(doc_result)
 
-        # 4. Add conversion-level flagged files to log
-        conversion_results = request.detected_pii  # Access via original data
-        # These come from the conversion step — password-protected and failed files
-        # The caller should pass these separately if needed, but for now
-        # we handle them through the request's detected_pii dict
+        # 4. Files that never got this far still belong in the record
+        for file, reason in request.unprocessed_files:
+            # One line each: LibreOffice's error text can run over several.
+            logger.add_flagged_file(
+                Path(file).name, f"NOT CHECKED: {' '.join(reason.split())}"
+            )
 
         results.output_folder_holds_originals = folder_holds(
             redacted_folder, request.folder_path
