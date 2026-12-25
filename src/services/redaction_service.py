@@ -354,13 +354,14 @@ class RedactionService:
             # either on disk or earlier in this run (see claimed_names).
             claimed = claimed_names if claimed_names is not None else set()
             counter = 2
-            while (output_filename in claimed
+            # Lowercased: "Report" and "REPORT" are one file on Windows and macOS.
+            while (output_filename.lower() in claimed
                    or (redacted_folder / output_filename).exists()
                    or self._would_replace_a_source(
                        redacted_folder / output_filename, source_documents)):
                 output_filename = f"{safe_stem}_{counter}_redacted.pdf"
                 counter += 1
-            claimed.add(output_filename)
+            claimed.add(output_filename.lower())
 
         output_path = redacted_folder / output_filename
 
