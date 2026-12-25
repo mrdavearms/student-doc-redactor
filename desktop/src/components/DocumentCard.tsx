@@ -1,10 +1,13 @@
-import { useState } from 'react';
-import { basename } from '../lib/paths';
-import { motion, AnimatePresence } from 'framer-motion';
-import {
-  CheckCircle, AlertTriangle, XCircle, ArrowRight, ChevronDown, ChevronUp,
-} from 'lucide-react';
+import { useId, useState } from 'react';
+import { CircleCheck, ChevronDown, ChevronUp, CircleHelp, OctagonAlert, TriangleAlert } from 'lucide-react';
 import type { DocumentResult } from '../types';
+import { basename } from '../lib/paths';
+import { friendlyDocumentError } from '../lib/errorMessage';
+import {
+  hasStaleOutput, isConfirmedChecked, isUnchecked, scanMessages, unreadMessages,
+} from '../lib/finishDocuments';
+import { pagesText } from '../lib/finishVerdict';
+import { Badge, type BadgeTone } from './ui';
 
 interface DocumentCardProps {
   result: DocumentResult;
@@ -14,126 +17,117 @@ interface DocumentCardProps {
   hasMediumConfidence: boolean;
 }
 
+interface Status {
+  tone: BadgeTone;
+  label: string;
+  Icon: typeof CircleCheck;
+  ink: string;
+}
+
+/** The green tick is only for a document with nothing left to look at. */
+function statusOf(d: DocumentResult): Status {
+  if (!d.success || d.verification_failures.length > 0 || d.quarantine_path) {
+    return { tone: 'danger', label: 'Failed', Icon: OctagonAlert, ink: 'text-danger' };
+  }
+  if (isUnchecked(d)) return { tone: 'warning', label: 'Not fully checked', Icon: TriangleAlert, ink: 'text-warning' };
+  if (!isConfirmedChecked(d)) return { tone: 'warning', label: 'Not confirmed', Icon: CircleHelp, ink: 'text-warning' };
+  if (hasStaleOutput(d)) return { tone: 'warning', label: 'Older file present', Icon: TriangleAlert, ink: 'text-warning' };
+  if (scanMessages(d).length > 0) return { tone: 'warning', label: 'Read the scanned pages', Icon: TriangleAlert, ink: 'text-warning' };
+  if (d.items_redacted === 0) return { tone: 'warning', label: 'Nothing removed', Icon: TriangleAlert, ink: 'text-warning' };
+  return { tone: 'success', label: 'Checked', Icon: CircleCheck, ink: 'text-success' };
+}
+
 export default function DocumentCard({ result, categoryCounts, hasMediumConfidence }: DocumentCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
 
   const inputName = result.document_name;
   const outputName = result.output_path ? basename(result.output_path) : '';
-  const renamed = inputName !== outputName;
-  const hasWarnings = result.ocr_warnings.length > 0;
+  const renamed = Boolean(outputName) && inputName !== outputName;
   const verificationFailed = result.verification_failures.length > 0;
-  // Any unsuccessful document gets the failure treatment, whether it failed
-  // verification or errored outright.
-  const hasFails = verificationFailed || !result.success;
-
-  const statusIcon = hasFails
-    ? <XCircle size={16} className="text-rose-500" />
-    : hasWarnings
-    ? <AlertTriangle size={16} className="text-amber-500" />
-    : <CheckCircle size={16} className="text-emerald-500" />;
-
+  const failed = !result.success || verificationFailed;
+  const unread = unreadMessages(result);
+  const scans = scanMessages(result);
+  const status = statusOf(result);
   const categoryEntries = Object.entries(categoryCounts).sort(([, a], [, b]) => b - a);
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+    <div className="rounded-card border border-line bg-surface">
       <button
+        type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full px-5 py-3.5 flex items-center gap-3 text-left hover:bg-slate-50/50 transition-colors"
+        aria-expanded={expanded}
+        aria-controls={expanded ? panelId : undefined}
+        className="flex w-full items-center gap-3 rounded-card px-4 py-3 text-left hover:bg-paper"
       >
-        {statusIcon}
-
-        <div className="flex-1 min-w-0">
-          {/* Filename */}
-          <div className="flex items-center gap-2 text-sm">
-            <span className="text-slate-600 truncate">{inputName}</span>
-            {renamed && (
-              <>
-                <ArrowRight size={10} className="text-slate-300 shrink-0" />
-                <span className="text-primary-600 font-medium truncate">{outputName}</span>
-              </>
-            )}
-          </div>
-
-          {/* Category pills */}
-          {categoryEntries.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 mt-1.5">
-              {categoryEntries.map(([cat, count]) => (
-                <span
-                  key={cat}
-                  className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-500"
-                >
-                  {count} {cat.toLowerCase()}{count > 1 ? 's' : ''}
-                </span>
-              ))}
-            </div>
+        <status.Icon size={20} aria-hidden="true" className={`shrink-0 ${status.ink}`} />
+        <span className="min-w-0 flex-1">
+          <span className="block break-all font-mono text-sm text-ink">{inputName}</span>
+          {renamed && (
+            <span className="block break-all font-mono text-xs text-muted">Saved as {outputName}</span>
           )}
-        </div>
-
-        {/* Confidence dot */}
-        <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-          hasFails ? 'bg-rose-500' : hasMediumConfidence ? 'bg-amber-500' : 'bg-emerald-500'
-        }`} />
-
-        {expanded ? <ChevronUp size={14} className="text-slate-400" /> : <ChevronDown size={14} className="text-slate-400" />}
+        </span>
+        <Badge tone={status.tone}>{status.label}</Badge>
+        {expanded
+          ? <ChevronUp size={16} aria-hidden="true" className="shrink-0 text-muted" />
+          : <ChevronDown size={16} aria-hidden="true" className="shrink-0 text-muted" />}
       </button>
 
-      <AnimatePresence>
-        {expanded && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            className="overflow-hidden"
-          >
-            <div className="px-5 pb-4 border-t border-slate-100 pt-3">
-              {/* Per-item breakdown — category + location only, never actual PII text */}
-              <p className="text-[10px] text-slate-400 uppercase tracking-widest mb-2">
-                {result.items_redacted} item{result.items_redacted !== 1 ? 's' : ''} redacted
-              </p>
+      {expanded && (
+        <div id={panelId} className="space-y-2 border-t border-line px-4 py-3 text-sm text-ink">
+          <p className="font-medium">
+            {result.items_redacted} item{result.items_redacted === 1 ? '' : 's'} blacked out
+          </p>
 
-              {categoryEntries.length > 0 ? (
-                <div className="space-y-1">
-                  {categoryEntries.map(([cat, count]) => (
-                    <div key={cat} className="flex justify-between text-xs">
-                      <span className="text-slate-500">{cat}</span>
-                      <span className="text-slate-400">{count} removed</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400">No items redacted from this document.</p>
-              )}
+          {/* Category and count only, never the text that was removed. */}
+          {categoryEntries.length > 0 ? (
+            <ul>
+              {categoryEntries.map(([cat, count]) => (
+                <li key={cat} className="flex justify-between gap-3">
+                  <span>{cat}</span>
+                  <span className="text-muted">{count} removed</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-muted">Nothing was blacked out in this document.</p>
+          )}
 
-              {verificationFailed && (
-                <div className="mt-3 bg-rose-50 rounded-lg px-3 py-2">
-                  <p className="text-xs text-rose-600">Verification failed — review this document manually.</p>
-                </div>
-              )}
+          {hasMediumConfidence && (
+            <p className="text-muted">Includes some matches the app was less sure about.</p>
+          )}
 
-              {!result.success && !verificationFailed && (
-                <div className="mt-3 bg-rose-50 rounded-lg px-3 py-2">
-                  <p className="text-xs text-rose-600">
-                    {result.error_message || 'Redaction did not complete for this document.'}
-                  </p>
-                </div>
-              )}
+          {verificationFailed && (
+            <p className="text-danger">A check did not pass. Look through this document yourself.</p>
+          )}
+          {!result.success && !verificationFailed && (
+            <p className="text-danger">
+              {result.error_message
+                ? friendlyDocumentError(result.error_message)
+                : 'This document was not finished.'}
+            </p>
+          )}
 
-              {hasWarnings && !hasFails && (
-                <div className="mt-3 bg-amber-50 rounded-lg px-3 py-2">
-                  <p className="text-xs text-amber-600">Contains scanned pages — a quick manual check is recommended.</p>
-                </div>
-              )}
-
-              {renamed && (
-                <p className="text-[11px] text-primary-500 mt-2">
-                  Filename was renamed to remove PII.
-                </p>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          {isUnchecked(result) && (
+            <p className="text-warning">
+              {unread.length > 0
+                ? unread.join(' ')
+                : result.unread_pages?.length
+                ? `${pagesText(result.unread_pages)} could not be read. Check by eye before sharing.`
+                : 'This document was not fully checked. Check it by eye before sharing.'}
+            </p>
+          )}
+          {!failed && scans.length > 0 && (
+            <p className="text-warning">It has scanned pages. Read them before sharing.</p>
+          )}
+          {hasStaleOutput(result) && (
+            <p className="text-warning">
+              An older file with the same name is still in the folder. This run did not make or check it.
+            </p>
+          )}
+          {renamed && <p className="text-muted">The file name was changed to take names out of it.</p>}
+        </div>
+      )}
     </div>
   );
 }
