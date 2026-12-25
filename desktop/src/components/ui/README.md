@@ -20,7 +20,7 @@ Tokens live in `src/index.css`. Their contrast is checked by `tests/ui/contrast.
 - Sizes: `text-xs` 12, `text-sm` 14, `text-base` 16, `text-lg` 20, `text-2xl` 28. Nothing under 12px, so no `text-[10px]` or `text-[11px]`.
 - Corners: `rounded-control` (6px), `rounded-card` (10px). Shadows only on dialogs.
 - The private-key notice is neutral ink with a lock icon, not red.
-- Do not use the `primary-*` ramp or `slate-*` in migrated pages.
+- No new use of the `primary-*` ramp (a legacy alias; a few selected-row and hover styles still use `primary-50`) and no `slate-*`.
 - Every clickable thing is at least 24 by 24px. Do not add `outline-none`: the focus ring is global.
 - One `<PageHeader>` per screen (it is the page's only `<h1>`); sections use `<h2>`.
 - Australian spelling in text people read. Plain words: no "PII", "OCR" or "NER" without explaining them.
@@ -125,4 +125,6 @@ The black bar. Decorative and hidden from screen readers; size it with `classNam
 
 ## Also
 
-`cn(...)` joins class names, with later Tailwind classes winning. Component tests start with `// @vitest-environment jsdom` and scan with `tests/helpers/a11y.ts`.
+`cn(...)` joins class names, with later Tailwind classes winning. A native `<select>` is not in this set; the review screen's is `components/review/SelectInput.tsx`.
+
+Screen and component tests start with `// @vitest-environment jsdom` and scan with `tests/helpers/a11y.ts`.
