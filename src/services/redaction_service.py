@@ -73,6 +73,9 @@ class DocumentResult:
     # fully_successful is the one to call a clean result.
     unread_pages: List[int] = field(default_factory=list)
     not_fully_checked: bool = False
+    # This document failed, and an older file this run did not write is still
+    # in the output folder under the name the result would have had.
+    stale_output_exists: bool = False
 
     @property
     def fully_successful(self) -> bool:
@@ -411,6 +414,7 @@ class RedactionService:
         if not success:
             logger.add_flagged_file(doc.name, f"Redaction failed: {message}")
             result.error_message = message
+            self._note_stale_output(output_path, doc, logger, result)
             return result
 
         redacted_texts = [m.text for m in selected_matches]
@@ -421,6 +425,7 @@ class RedactionService:
                     doc.name, f"VERIFICATION FAILED: {failure_msg}"
                 )
             result.verification_failures = failures
+            self._note_stale_output(output_path, doc, logger, result)
 
             # Quarantine the suspect file.
             #
@@ -450,6 +455,7 @@ class RedactionService:
             )
             logger.add_flagged_file(doc.name, f"Redaction failed: {result.error_message}")
             self._discard(working_path, doc, logger, "could not be given its final name")
+            self._note_stale_output(output_path, doc, logger, result)
             return result
 
         result.output_path = output_path
@@ -499,6 +505,25 @@ class RedactionService:
             return []
         return (list(ocr_failures) + list(residue_failures)
                 or ["Verification failed and gave no reason"])
+
+    @staticmethod
+    def _note_stale_output(output_path: Path, doc: Path, logger: RedactionLogger,
+                           result: DocumentResult) -> None:
+        """
+        Say so when a failed document leaves an older file under the trusted
+        name, which only a Save As over an existing file can do. The file is
+        the user's, so it stays; it must not be taken for this run's result.
+        """
+        if not output_path.exists():
+            return
+        result.stale_output_exists = True
+        message = (
+            f"An older file named {output_path.name} is still in the output "
+            "folder. It was NOT made by this run and has not been checked, so "
+            "do not share it as the redacted copy."
+        )
+        logger.add_flagged_file(doc.name, f"OLDER FILE LEFT IN PLACE: {message}")
+        result.ocr_warnings.append(message)
 
     @staticmethod
     def _discard(path: Path, doc: Path, logger: RedactionLogger, why: str) -> None:

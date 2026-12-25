@@ -134,3 +134,57 @@ def test_another_original_in_the_run_is_never_replaced(tmp_path):
         user_selections={f"{a}_0": True, f"{b}_0": True},
         custom_output_path=tmp_path))
     assert b.read_bytes() == before
+
+
+class TestAnOlderFileUnderTheTrustedName:
+    """
+    Save As over an existing file, then the new run fails. The older file is
+    the user's, so it stays, but it must not pass for this run's result.
+    """
+
+    def _run(self, tmp_path, service, name="Final.pdf"):
+        doc = _pdf(tmp_path / "report.pdf")
+        out = tmp_path / "out"
+        out.mkdir()
+        if name:
+            _pdf(out / name, "An older copy, Joe still in it.")
+        before = (out / "Final.pdf").read_bytes() if name else None
+        results = service.execute(_request(
+            tmp_path, doc, custom_output_path=out, custom_output_filename="Final.pdf"))
+        if name:
+            assert (out / "Final.pdf").read_bytes() == before
+        return results
+
+    def _fails_verification(self):
+        return _service(ocr=lambda p, t: (False, ["still visible"]))
+
+    def _fails_redaction(self):
+        service = _service()
+        service._redactor.redact_pdf = lambda *a, **k: (False, "Error during redaction: x")
+        return service
+
+    @pytest.mark.parametrize("how", ["_fails_verification", "_fails_redaction"])
+    def test_it_is_pointed_out(self, tmp_path, how):
+        results = self._run(tmp_path, getattr(self, how)())
+        r = results.document_results[0]
+        assert r.success is False
+        assert r.stale_output_exists is True
+        assert any("Final.pdf" in w and "NOT made by this run" in w for w in r.ocr_warnings)
+        assert "OLDER FILE LEFT IN PLACE" in results.log_content
+
+    @pytest.mark.parametrize("how", ["_fails_verification", "_fails_redaction"])
+    def test_nothing_is_said_when_there_is_none(self, tmp_path, how):
+        results = self._run(tmp_path, getattr(self, how)(), name=None)
+        r = results.document_results[0]
+        assert r.stale_output_exists is False
+        assert r.ocr_warnings == []
+
+    def test_a_run_that_works_replaces_it(self, tmp_path):
+        doc = _pdf(tmp_path / "report.pdf")
+        _pdf(tmp_path / "Final.pdf", "older")
+        results = _service().execute(_request(
+            tmp_path, doc, custom_output_path=tmp_path, custom_output_filename="Final.pdf"))
+        r = results.document_results[0]
+        assert r.success and r.stale_output_exists is False
+        with fitz.open(str(tmp_path / "Final.pdf")) as out:
+            assert "older" not in out[0].get_text()
