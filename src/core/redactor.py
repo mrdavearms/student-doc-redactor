@@ -369,7 +369,7 @@ def _visible_names(texts: List[str], haystack: str) -> List[str]:
             if len(t.strip()) >= 2 and _pii_visible_in_text(t, readings)]
 
 
-def _match_key(text: str) -> str:
+def match_key(text: str) -> str:
     """One key for texts every matcher treats alike: "Li" and "LI" are two
     texts (rule 7), "Zorro" and "ZORRO" one."""
     folded = _fold_text(text.strip())
@@ -506,6 +506,10 @@ class PDFRedactor:
         # Memoised Tesseract availability — the check shells out to
         # `tesseract --version` (~57ms), and Stage 2 asks once per page.
         self._tesseract_ok = None
+        # For the last document: what something was removed for, and the
+        # selected texts nothing was (see _found_nowhere).
+        self._matched: set = set()
+        self.unmatched_texts: List[str] = []
 
     def redact_pdf(self, input_pdf: Path, output_pdf: Path, redaction_items: List[RedactionItem], redact_header_footer: bool = False, on_page: OnPage = None) -> Tuple[bool, str]:
         """
@@ -523,6 +527,8 @@ class PDFRedactor:
         """
         doc = None
         ahead = None
+        self._matched = set()
+        self.unmatched_texts = []
         try:
             doc = fitz.open(str(input_pdf))
 
@@ -549,8 +555,8 @@ class PDFRedactor:
                 if item.bbox:
                     bbox_items_by_page.setdefault(item.page_num, []).append(item)
                 text = item.text.strip()
-                if text and _match_key(text) not in seen_texts:
-                    seen_texts.add(_match_key(text))
+                if text and match_key(text) not in seen_texts:
+                    seen_texts.add(match_key(text))
                     search_texts.append(text)
 
             ocr_redacted_count = 0
@@ -586,6 +592,7 @@ class PDFRedactor:
                     for item in bbox_items_by_page.get(page_num, []):
                         # We have precise coordinates - use them
                         self._redact_bbox(page, item.bbox)
+                        self._matched.add(match_key(item.text))
                     for text in search_texts:
                         # Search for text and redact all instances
                         self._redact_text_search(page, text)
@@ -645,6 +652,9 @@ class PDFRedactor:
                     raise RuntimeError(
                         "the form in this PDF is stored in a way that cannot be checked")
                 form = form_fields.read_form(reader)
+                self.unmatched_texts = self._found_nowhere(
+                    [t for t in search_texts if len(t) >= 2], reader, form,
+                    redact_header_footer)
             for page in doc:
                 self._delete_pii_widgets(page, all_texts_list, form)
                 self._delete_pii_links(page, all_texts_list)
@@ -737,6 +747,39 @@ class PDFRedactor:
                 os.environ.setdefault("TESSDATA_PREFIX", tessdata_path)
         except ImportError:
             pass  # binary_resolver not available — use system defaults
+
+    def _found_nowhere(self, texts: List[str], source: fitz.Document,
+                       form: Dict[int, form_fields.Field], zones_blanked: bool) -> List[str]:
+        """
+        The selected texts nothing was removed for: not on a page, not in a
+        picture, not in a form field, and not in a header or footer that was
+        blanked before the search began. `source` is the untouched original.
+        """
+        left = [t for t in texts if match_key(t) not in self._matched
+                and not any(_field_holds([t], [*f.values, *f.labels]) for f in form.values())]
+        if not left or not zones_blanked:
+            return left
+        try:
+            for page in source:
+                shown = _visible_names(left, page.get_text(flags=_TEXT_FLAGS))
+                left = [t for t in left if t not in shown]
+                if left and self._check_tesseract():
+                    self._resolve_tesseract()
+                    img = render_page(page, RENDER_DPI)
+                    header = (0, 0, img.width, int(img.height * HEADER_ZONE_FRACTION))
+                    footer = (0, int(img.height * (1 - FOOTER_ZONE_FRACTION)),
+                              img.width, img.height)
+                    for box in (header, footer):
+                        zone = img.crop(box)
+                        self._match_and_redact_ocr_words(
+                            ImageDraw.Draw(zone), _ocr_words(zone),
+                            [RedactionItem(page.number + 1, t) for t in left])
+                    left = [t for t in left if match_key(t) not in self._matched]
+                if not left:
+                    break
+        except Exception:
+            pass   # what could not be looked for stays on the list
+        return left
 
     def _apply_queued(self, page: fitz.Page) -> None:
         """Carry out the redactions queued on a text-layer page."""
@@ -836,7 +879,9 @@ class PDFRedactor:
             for rect in text_instances:
                 if self._is_whole_word_match(rect, text, word_rects):
                     page.add_redact_annot(_pad_redaction_rect(rect), fill=(0, 0, 0))
+                    self._matched.add(match_key(text))
         else:
+            self._matched.add(match_key(text))
             for rect in text_instances:
                 page.add_redact_annot(_pad_redaction_rect(rect), fill=(0, 0, 0))
 
@@ -859,6 +904,7 @@ class PDFRedactor:
             Number of redactions queued.
         """
         found = _visible_names(texts, page.get_text(flags=_TEXT_FLAGS))
+        self._matched.update(match_key(t) for t in found)
         if not found:
             return 0
 
@@ -1167,6 +1213,9 @@ class PDFRedactor:
                             draw, [ocr_words[i][1] for i in sorted(words)], padding)
                         redacted_count += 1
                         drawn |= words
+
+            if drawn:
+                self._matched.add(match_key(pii_text))
 
         return redacted_count
 

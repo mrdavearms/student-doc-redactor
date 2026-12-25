@@ -211,6 +211,9 @@ class DocumentResultResponse(BaseModel):
     # but the pages listed were never read.
     not_fully_checked: bool = False
     unread_pages: List[int] = []
+    # Selected items nothing was removed for. More than 0 also sets
+    # not_fully_checked.
+    unmatched_selections: int = 0
     # The document failed and an older file, not made by this run, is still
     # there under a name its copy could have had. The warning names the file.
     stale_output_exists: bool = False

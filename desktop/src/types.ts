@@ -142,6 +142,9 @@ export interface DocumentResult {
    *  `unread_pages` were never read. Not a clean result. */
   not_fully_checked?: boolean;
   unread_pages?: number[];
+  /** Selected items nothing was removed for. Above 0, `not_fully_checked` is
+   *  true as well, and it can be so with no unread page. */
+  unmatched_selections?: number;
   /** This document failed, and an older file not made by this run is still
    *  there under a name its copy could have had. The warning names it. */
   stale_output_exists?: boolean;

@@ -21,6 +21,7 @@ from src.core.redactor import (
     RedactionItem,
     folder_holds,
     is_same_file,
+    match_key,
 )
 from src.core.logger import RedactionLogger, LogEntry
 from src.services.earlier_outputs import EarlierOutputs, stale_warning
@@ -106,6 +107,9 @@ class DocumentResult:
     # fully_successful is the one to call a clean result.
     unread_pages: List[int] = field(default_factory=list)
     not_fully_checked: bool = False
+    # How many selected items nothing was removed for, though they were said to
+    # be in the document. Any makes it not_fully_checked.
+    unmatched_selections: int = 0
     # This document failed, and an older file this run did not write is still
     # in the output folder under a name the result could have had.
     stale_output_exists: bool = False
@@ -523,6 +527,23 @@ class RedactionService:
             logger.add_flagged_file(doc.name, f"Redaction failed: {message}")
             result.error_message = message
             return result
+
+        # An item typed in by hand can go to every document at once, so nobody
+        # has said it is in this one. On a page OCR had to read it still
+        # counts: it may be handwriting only the teacher can see.
+        hard_to_read = {*ocr_pages, *result.unread_pages}
+        nowhere = {match_key(t) for t in self._redactor.unmatched_texts}
+        result.unmatched_selections = len(nowhere & {
+            match_key(m.text) for m in selected_matches
+            if m.source != "manual" or m.page_num in hard_to_read})
+        if result.unmatched_selections:
+            result.not_fully_checked = True
+            n = result.unmatched_selections
+            message = (f"{n} selected item{'s' if n > 1 else ''} could not be found when "
+                       "redacting, so nothing was removed for "
+                       f"{'them' if n > 1 else 'it'}. Check by eye before sharing.")
+            logger.add_flagged_file(doc.name, f"NOT FULLY CHECKED: {message}")
+            result.ocr_warnings.append(f"Not fully checked: {message}")
 
         redacted_texts = [m.text for m in selected_matches]
         on_phase("checking")
