@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
-from document_text import normalise
+from document_text import name_text
 from pii_detector import generate_name_variations
 from redactor import _pii_visible_in_text
 from role_labels import (
@@ -106,7 +106,7 @@ _NOT_A_PERSON_TOKEN = {
 
 def _norm(text: str) -> str:
     """Casefold and collapse whitespace so variations compare reliably."""
-    return ' '.join(normalise(str(text)).lower().split())
+    return ' '.join(name_text(str(text)).lower().split())
 
 
 def clean_person_name(raw: str):
@@ -121,7 +121,7 @@ def clean_person_name(raw: str):
     Leading honorifics are stripped so "Ms Williams" resolves to the same person
     as "Sarah Williams" rather than becoming a second teacher.
     """
-    tokens = normalise(raw or '').split()
+    tokens = name_text(raw or '').split()
     while tokens and tokens[0].lower().rstrip('.') in _HONORIFICS:
         tokens = tokens[1:]
     # NER hands over possessive and sentence-final spans ("Billy Bob's",
@@ -221,7 +221,7 @@ class IgnoredPeople:
         self._forms: Set[str] = set()
         self._phrases: List[List[str]] = []
         for name in names or []:
-            name = normalise(name)
+            name = name_text(name)
             cleaned = clean_person_name(name) or name
             variations, _ = generate_name_variations(cleaned, include_nicknames=False)
             self._forms |= {_norm(f) for f in [name, cleaned, *variations, *cleaned.split()]}
@@ -293,7 +293,7 @@ class PseudonymMap:
         self.ignored = IgnoredPeople([])
 
         if student_name and student_name.strip():
-            self._add_person(normalise(student_name).strip(), 'student', _PRIORITY_STUDENT,
+            self._add_person(name_text(student_name).strip(), 'student', _PRIORITY_STUDENT,
                              include_nicknames=True)
 
         # Which box the user typed a name into is itself a role statement, so
@@ -313,7 +313,7 @@ class PseudonymMap:
 
     @staticmethod
     def _clean(names: Optional[List[str]]) -> List[str]:
-        cleaned = (normalise(n or '').strip() for n in (names or []))
+        cleaned = (name_text(n or '').strip() for n in (names or []))
         return [n for n in cleaned if n]
 
     def _add_person(self, full_name: str, role: str, priority: int,

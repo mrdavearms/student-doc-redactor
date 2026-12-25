@@ -10,10 +10,11 @@ slip through readable.
 
 import re
 import unicodedata
+from itertools import product
 from typing import Dict, List, Tuple
 
 from case_rules import EXACT, NOT_LOWERCASE, case_mode
-from document_text import ZERO_WIDTH_SPACE, normalise
+from document_text import GAP, normalise, normalise_mapped
 from redactor import _PII_SEP, _is_case_sensitive_pii, _pii_visible_in_text, fuzzy_word_match
 
 
@@ -34,20 +35,22 @@ def _pattern_for(pii_text: str) -> str:
     pattern would have replaced. If the two drifted apart, correctly processed
     files would start quarantining themselves.
     """
+    # A hidden character in the selected name is never required in the text.
+    plain = pii_text.replace(GAP, '').strip()
     # Two-letter PII is matched as written even though the combined pattern is
     # compiled IGNORECASE: "(?-i:Do)" replaces the surname Do, not every "do".
-    if _is_case_sensitive_pii(pii_text):
-        return '(?-i:' + _spelt(pii_text.strip()) + ')'
+    if _is_case_sensitive_pii(plain):
+        return '(?-i:' + _spelt(plain) + ')'
     # A name that is also an ordinary word matches in any case except all
     # lowercase: "Young" and "YOUNG" are the name, "young" is the word. The
     # lookahead refuses the exact lowercase spelling; the rest matches as usual.
-    if case_mode(pii_text) == NOT_LOWERCASE:
-        word = _spelt(pii_text.strip().lower())
+    if case_mode(plain) == NOT_LOWERCASE:
+        word = _spelt(plain.lower())
         return '(?!(?-i:' + word + '))' + word
-    tokens = [_spelt(t) for t in re.split(_PII_SEP + r"+", pii_text.lower()) if t]
+    tokens = [_spelt(t) for t in re.split(f"(?:{_PII_SEP}|{GAP})+", pii_text.lower()) if t]
     if not tokens:
         return ''
-    return f"(?:{_PII_SEP}|{ZERO_WIDTH_SPACE})*".join(tokens)
+    return f"(?:{_PII_SEP}|{GAP})*".join(tokens)
 
 
 _APOSTROPHES = "['’‘]"
@@ -56,10 +59,69 @@ _APOSTROPHES = "['’‘]"
 def _spelt(token: str) -> str:
     """
     One word letter for letter. An apostrophe matches either form, and a
-    zero-width space may stand anywhere: a reader does not see it.
+    GAP may stand anywhere: a reader does not see it.
     """
-    return f"{ZERO_WIDTH_SPACE}*".join(
+    return f"{GAP}*".join(
         _APOSTROPHES if c in "'’‘" else re.escape(c) for c in token)
+
+
+def _find(text: str, selected_matches: List, pmap) -> List[Tuple[int, int, str]]:
+    """Each selected item in text that normalise() has read: start, end, label."""
+    # One entry per string the matcher tells apart: two-letter names match as
+    # written (rule 7), so "Li" and "LI" are two entries. The first category
+    # seen wins — only structured PII consults the category at all, and a
+    # string that detects as two categories is the same value either way.
+    unique: Dict[str, Tuple[str, str, str]] = {}
+    for match in selected_matches:
+        chosen = (getattr(match, 'text', '') or '').strip()
+        raw = normalise(chosen).strip()
+        plain = raw.replace(GAP, '').strip()
+        if len(plain) < 2:
+            continue
+        category = getattr(match, 'category', '')
+        # The map is the authority on what is a person; ask it before replacing
+        # a contextual guess like the word "Phone" with "[name]".
+        if not pmap.should_replace(chosen, category):
+            continue
+        # With its gaps: "Zorro<gap>Quill" also matches "Zorro Quill", and
+        # "ZorroQuill" does not.
+        key = plain if case_mode(plain) == EXACT else raw.lower()
+        unique.setdefault(key, (raw, chosen, category))
+
+    # Longest first, so "Billy Bob" is consumed before a lone "Billy" can split
+    # it into "[Student] Bob".
+    ordered = sorted(unique.values(), key=lambda entry: len(entry[0]), reverse=True)
+
+    alternatives = []
+    labels = []
+    for raw, chosen, category in ordered:
+        pattern = _pattern_for(raw)
+        if not pattern:
+            continue
+        alternatives.append(f'(?P<g{len(labels)}>{pattern})')
+        labels.append(pmap.label_for(chosen, category))
+
+    if not alternatives:
+        return []
+
+    # ONE pass over the text. A second pass could match inside a label already
+    # inserted — a student actually named "Person" would turn "[Person 1]" into
+    # "[[Student] 1]" — and single-pass alternation also gives longest-first
+    # precedence for free, since alternatives are ordered by length.
+    combined = re.compile(
+        _LEFT_BOUNDARY + r'(?:' + '|'.join(alternatives) + r')' + _RIGHT_BOUNDARY,
+        re.IGNORECASE,
+    )
+    return [(mo.start(), mo.end(), labels[int(mo.lastgroup[1:])])
+            for mo in combined.finditer(text)]
+
+
+def _put_labels(text: str, found: List[Tuple[int, int, str]]) -> str:
+    out, done = [], 0
+    for start, end, label in found:
+        out += [text[done:start], label]
+        done = end
+    return ''.join(out) + text[done:]
 
 
 def deidentify_text(text: str, selected_matches: List, pmap) -> Tuple[str, int]:
@@ -76,64 +138,25 @@ def deidentify_text(text: str, selected_matches: List, pmap) -> Tuple[str, int]:
     """
     if not text or not selected_matches:
         return text, 0
-
     # Into the text as detection read it, or a name stored as "So\ufb01a" would
-    # be neither replaced nor, before readings() below, noticed.
-    text = normalise(text)
+    # not be replaced.
+    reading = normalise(text)
+    found = _find(reading, selected_matches, pmap)
+    return _put_labels(reading, found).replace(GAP, ''), len(found)
 
-    # One entry per string the matcher tells apart: two-letter names match as
-    # written (rule 7), so "Li" and "LI" are two entries. The first category seen wins — only
-    # structured PII consults the category at all, and a string that detects as
-    # two categories is the same value either way.
-    unique: Dict[str, Tuple[str, str]] = {}
-    for match in selected_matches:
-        raw = normalise(getattr(match, 'text', '') or '').strip()
-        if len(raw) < 2:
-            continue
-        category = getattr(match, 'category', '')
-        # The map is the authority on what is a person; ask it before replacing
-        # a contextual guess like the word "Phone" with "[name]".
-        if not pmap.should_replace(raw, category):
-            continue
-        key = raw if case_mode(raw) == EXACT else raw.lower()
-        unique.setdefault(key, (raw, category))
 
-    if not unique:
-        return text.replace(ZERO_WIDTH_SPACE, ''), 0
-
-    # Longest first, so "Billy Bob" is consumed before a lone "Billy" can split
-    # it into "[Student] Bob".
-    ordered = sorted(unique.values(), key=lambda pair: len(pair[0]), reverse=True)
-
-    alternatives = []
-    labels = []
-    for i, (raw, category) in enumerate(ordered):
-        pattern = _pattern_for(raw)
-        if not pattern:
-            continue
-        alternatives.append(f'(?P<g{len(labels)}>{pattern})')
-        labels.append(pmap.label_for(raw, category))
-
-    if not alternatives:
-        return text.replace(ZERO_WIDTH_SPACE, ''), 0
-
-    # ONE pass over the text. A second pass could match inside a label already
-    # inserted — a student actually named "Person" would turn "[Person 1]" into
-    # "[[Student] 1]" — and single-pass alternation also gives longest-first
-    # precedence for free, since alternatives are ordered by length.
-    combined = re.compile(
-        _LEFT_BOUNDARY + r'(?:' + '|'.join(alternatives) + r')' + _RIGHT_BOUNDARY,
-        re.IGNORECASE,
-    )
-
-    count = 0
-
-    def _replace(mo: 're.Match') -> str:
-        nonlocal count
-        count += 1
-        return labels[int(mo.lastgroup[1:])]
-
-    return combined.sub(_replace, text).replace(ZERO_WIDTH_SPACE, ''), count
+def replace_in_original(text: str, selected_matches: List, pmap) -> str:
+    """
+    The text as it was given, with the same replacements made. Never written
+    out: verification reads it, so a fault in normalise() that hides a name
+    from replacement cannot hide it from the check as well.
+    """
+    if not text or not selected_matches:
+        return text
+    reading, places = normalise_mapped(text)
+    return _put_labels(text, [
+        (places[start][0], places[end - 1][1], label)
+        for start, end, label in _find(reading, selected_matches, pmap)])
 
 
 def strip_labels(text: str, labels=None) -> str:
@@ -153,25 +176,36 @@ def strip_labels(text: str, labels=None) -> str:
     return pattern.sub(' ', text)
 
 
+_OTHER_APOSTROPHES = '\u02bc\u02bb\u00b4\u2032\uff07'
+
+
 def _readings(text: str) -> List[str]:
     """
-    The text as it stands, and as a person reads it: accents composed, joined
-    letters taken apart, characters that take no room gone. A zero-width space
-    is read both as nothing and as a space.
+    The text as a person reads it: accents composed, joined letters taken apart.
+    What takes no room is read both as nothing and as a space, and so is a soft
+    hyphen with the line break after it.
 
     Not shared with replacement on purpose. If the two ever disagree about how
     a name is stored, this is what stops the file passing.
     """
-    seen = re.sub(r'\u00ad\s+(?=[a-z])', '', text)
-    seen = re.sub("(?<=[^\\W\\d_])[\u02bc\u02bb\u00b4\u2032`\uff07](?=[^\\W\\d_])", "'", seen)
-    seen = ''.join(c for c in seen if c == ZERO_WIDTH_SPACE or not (
-        unicodedata.category(c) == 'Cf' or '\ufe00' <= c <= '\ufe0f' or c == '\u034f'))
-    readings = [text]
-    for gap in ('', ' '):
-        reading = unicodedata.normalize('NFKC', seen.replace(ZERO_WIDTH_SPACE, gap))
-        if reading not in readings:
-            readings.append(reading)
-    return readings
+    text = re.sub(f"[{_OTHER_APOSTROPHES}`](?=[^\\W\\d_])", "'", text)
+    readings = []
+    for hyphen, unseen in product(('', ' '), repeat=2):
+        reading = re.sub(r'\u00ad+(?:\s+(?=[^\W\d_]))?', hyphen, text)
+        reading = ''.join(
+            unseen if unicodedata.category(c) == 'Cf' or '\ufe00' <= c <= '\ufe0f'
+            or c == '\u034f' else c for c in reading)
+        readings.append(unicodedata.normalize('NFKC', reading))
+    return list(dict.fromkeys(readings))
+
+
+def _without_signs(text: str) -> str:
+    """The text with a space for each sign, so "Quill\u00b2" ends where the name does."""
+    def keep(c: str) -> bool:
+        return (c.isascii() or c in '‘’' or c in _OTHER_APOSTROPHES
+                or unicodedata.category(c) in ('Lu', 'Ll', 'Lt', 'Lo', 'Mn', 'Mc', 'Me', 'Nd', 'Cf')
+                and not unicodedata.decomposition(c).startswith('<super>'))
+    return ''.join(c if keep(c) else ' ' for c in text)
 
 
 def verify_deidentified(text: str, selected_texts: List[str], labels=None) -> List[str]:
@@ -180,12 +214,13 @@ def verify_deidentified(text: str, selected_texts: List[str], labels=None) -> Li
     redaction verification (never substring — 'Ann' inside 'Annual' is not a
     leak), on every reading of the text.
     """
-    haystacks = _readings(strip_labels(text, labels))
+    text = strip_labels(text, labels)
+    haystacks = list(dict.fromkeys(_readings(text) + _readings(_without_signs(text))))
     return [
         pii for pii in selected_texts
-        if pii and len(pii.strip()) >= 2 and any(
-            _pii_visible_in_text(form.strip(), haystack)
-            for form in _readings(pii)[:2] for haystack in haystacks)
+        if pii and any(
+            len(form.strip()) >= 2 and _pii_visible_in_text(form, haystack)
+            for form in _readings(pii) for haystack in haystacks)
     ]
 
 

@@ -157,3 +157,91 @@ def test_both_spellings_of_a_two_letter_name_are_replaced(tmp_path):
     assert r.success, r.verification_failures
     text = r.output_path.read_text()
     assert "LI" not in text and "Li" not in text and "likes li" in text
+
+
+# ── Signs beside a name, hidden characters inside one (security review) ──
+
+SIGNS = ["\u00b2", "\u00b9", "\u2083", "\u2122", "\u2120", "\u2460", "\u24d0", "\u00aa", "\u02e2",
+         "\u2474", "\u00bd", "\u2163", "\u338f"]
+
+
+@pytest.mark.parametrize("sign", SIGNS)
+@pytest.mark.parametrize("name", ["Quill", "Li", "Young"])
+def test_a_sign_beside_a_name_does_not_hide_it(sign, name):
+    for stored in (f"{name}{sign}", f"{sign}{name}"):
+        out = _clean(f"Seen: {stored} today.", name, student=name)
+        assert name not in out and "[Student]" in out
+        assert verify_deidentified(f"Seen: {stored} today.", [name]) == [name]
+
+
+@pytest.mark.parametrize("selected", [
+    "Zorro\u200bQuill", "Zorro\u200dQuill", "Zorro\u2060Quill", "Zorro\ufeffQuill"])
+def test_a_hidden_character_in_the_selected_name(selected):
+    text = "Zorro Quill came. ZorroQuill left. Zorro\u200bQuill rang. Zorro\u2060Quill sat."
+    out = _clean(text, selected)
+    assert "Zorro" not in out and "Quill" not in out
+    assert verify_deidentified("Zorro Quill came.", [selected]) == [selected]
+
+
+@pytest.mark.parametrize("selected, text", [
+    ("L\u200bi", "Li ran."), ("Yo\u200bung", "Young ran."), ("Li\u200b", "Li ran."),
+    ("Quill", "Zorro\u2060Quill ran."), ("Quill", "Zorro\u00adQuill ran.")])
+def test_hidden_characters_in_short_and_common_names(selected, text):
+    out = _clean(text, selected, student="Zorro Quill")
+    assert not any(n in out for n in ("Li", "Young", "Quill"))
+    assert verify_deidentified(text, [selected]) == [selected]
+
+
+@pytest.mark.parametrize("stored", [
+    "Quill\u00ad\nFEATHER", "QUILL\u00ad FEATHER", "Quill\u00ad\n\u00c9toile", "Zo\u00ad\n\u00eb"])
+def test_a_soft_hyphen_before_any_letter(stored):
+    name = stored.replace("\u00ad", "").replace("\n", "").replace(" ", "")
+    out = _clean(f"Seen: {stored} today.", name, student=name)
+    assert out == "Seen: [Student] today."
+    assert verify_deidentified(f"Seen: {stored} today.", [name]) == [name]
+
+
+@pytest.mark.parametrize("text, name", [
+    ("Di\ufb00erent work.", "Di"), ("Stu\ufb00 to do.", "Stu"), ("5 m\u00b2 of H\u2082O.", "Mo"),
+    ("The An\u00ad\nnual review.", "Ann")])
+def test_joined_letters_do_not_end_a_word(text, name):
+    assert verify_deidentified(text, [name]) == []
+    assert "[" not in _clean(text, name, student=name)
+
+
+def test_the_text_reads_as_one_whole_would():
+    """Read piece by piece, to keep track of places, but with the same result."""
+    from document_text import normalise
+    from pii_detector import _normalise_text
+    for text in ("Jose\u0301 a\u0302\u0301 q\u0323\u0307", "\u1112\u1161\u11ab\uae00", "\uff76\uff9e",
+                 "\u201cHi\u201d \u2018x\u2019 \u2026 \ufb03 \uff21\uff11 \u00a0x\u2028y"):
+        assert normalise(text) == _normalise_text(text)
+
+
+def _forget_boundaries(monkeypatch):
+    """The first reported fault, put back: joined text with no gap kept."""
+    import document_text
+    monkeypatch.setattr(document_text, "_stands_apart", lambda c: False)
+
+
+@needs_font
+def test_a_fault_in_reading_the_text_does_not_blind_the_check(tmp_path, monkeypatch):
+    _forget_boundaries(monkeypatch)
+    doc = pdf(tmp_path / "report.pdf", ["Report for Quill\u00b2 today.", PAD], font=UNICODE_FONT)
+    r = run(tmp_path, {doc: [person("Quill")]}, student="Zorro Quill").document_results[0]
+    assert r.success is False and r.quarantine_path
+
+
+@pytest.mark.parametrize("mode", ["blackout", "deidentify"])
+def test_the_paste_check_is_not_blinded_either(monkeypatch, mode):
+    from src.core.pseudonym_map import PseudonymMap as ServiceMap
+    from src.services.text_cleanup_service import blackout, deidentify_paste
+    chosen = [SimpleNamespace(text="Quill", category="Student name")]
+
+    def leftovers():
+        if mode == "blackout":
+            return blackout("Quill\u00b2 came.", chosen)[2]
+        return deidentify_paste("Quill\u00b2 came.", chosen, ServiceMap("Zorro Quill"))[2]
+    assert leftovers() == []
+    _forget_boundaries(monkeypatch)
+    assert leftovers() == ["Quill"]

@@ -43,6 +43,7 @@ from src.core.redactor import (
 from src.core.text_deidentifier import (
     deidentify_text,
     fuzzy_leftovers,
+    replace_in_original,
     strip_labels,
     verify_deidentified,
 )
@@ -859,9 +860,13 @@ class DeidentificationService:
         # for the document's: "--- Page 1 ---" is not a student called Page.
         leftovers: List[str] = []
         for page_num in sorted(page_outputs):
-            for item in verify_deidentified(page_outputs[page_num], selected_texts, labels):
-                if item not in leftovers:
-                    leftovers.append(item)
+            # And in the page as extracted, with the same items gone, so one
+            # fault in reading the text cannot blind both steps.
+            original = replace_in_original(formatted[page_num], selected_matches, pmap)
+            for checked in (page_outputs[page_num], original):
+                for item in verify_deidentified(checked, selected_texts, labels):
+                    if item not in leftovers:
+                        leftovers.append(item)
         # Near misses on OCR text are WARNINGS, not quarantine. Ordinary words
         # sit one letter from common names — "than"/Ethan, "grade"/Grace,
         # "names"/James, "carry"/Harry — so quarantining on them set aside most
