@@ -18,6 +18,7 @@ const { buildMenuTemplate } = require('./menu.cjs');
 const { windowPreferences } = require('./windowSettings.cjs');
 const { backendTempEnv, createRoot, removeRoot, sweepStale } = require('./tempRoot.cjs');
 const os = require('os');
+const { nextStartupStep, STARTUP_TIMEOUT_MESSAGE } = require('./startupWait.cjs');
 const {
   startupFailureDialog,
   earlyExitMessage,
@@ -66,7 +67,7 @@ let updateCheckInterval = null;
 let pendingMacUpdate = null;
 // Guards against a second 568 MB download while the first is still running.
 let macUpdateInFlight = false;
-// Set once the health check has passed and the window is being created. Before
+// Set once the health check has passed and the app page is being loaded. Before
 // that, a backend exit is a STARTUP failure and is reported by waitForBackend
 // with a more useful message than the generic "engine stopped" dialog.
 let backendReady = false;
@@ -76,22 +77,35 @@ let backendFailure = null;
 // apart: port held by another copy, or an engine that is missing a package.
 let backendStderrTail = '';
 
-/** Wait for the backend to respond on its port (30-second wall-clock timeout). */
-function waitForBackend(port, timeoutMs = 30000) {
+/**
+ * Wait for OUR backend to answer on its port, for as long as its process is
+ * alive (see startupWait.cjs). Resolves true when it is ready, or false when
+ * the user closed the app first.
+ */
+function waitForBackend(port) {
   return new Promise((resolve, reject) => {
-    const deadline = Date.now() + timeoutMs;
+    const startedAt = Date.now();
 
     const check = () => {
       // Our backend dying is terminal, and a healthy port does NOT prove
       // otherwise: an orphaned backend from a force-quit, or a second copy of
       // the app, answers on the same port without knowing THIS run's token.
       // Trusting it would open a window whose every request 401s.
-      if (backendFailure) {
+      const step = nextStartupStep({
+        failure: backendFailure,
+        quitting: !!app.isQuitting,
+        elapsedMs: Date.now() - startedAt,
+      });
+      if (step === 'stop') {
+        resolve(false);
+        return;
+      }
+      if (step === 'fail') {
         reject(new Error(backendFailure));
         return;
       }
-      if (Date.now() > deadline) {
-        reject(new Error('Backend did not start within 30 seconds'));
+      if (step === 'timeout') {
+        reject(new Error(STARTUP_TIMEOUT_MESSAGE));
         return;
       }
       // `settled` stops one request from scheduling two follow-up polls when
@@ -134,7 +148,7 @@ function waitForBackend(port, timeoutMs = 30000) {
             if (settled) return;
             if (ours) {
               settled = true;
-              resolve();
+              resolve(!app.isQuitting);
             } else {
               // Someone else is on our port. Keep polling: our own backend is
               // about to exit on "address already in use", and that sets
@@ -307,7 +321,12 @@ function startBackend() {
   });
 }
 
-/** Create the main application window. */
+const INDEX_PATH = path.join(__dirname, '..', 'dist', 'index.html');
+
+/**
+ * Create the main window, showing the "Starting up" page. It opens before the
+ * engine is ready, so a slow start never looks like an app that did not open.
+ */
 function createWindow() {
   // The app is light-only. Without this, Windows 11 in dark mode paints a dark
   // title bar over it.
@@ -320,7 +339,7 @@ function createWindow() {
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset' }
       : { autoHideMenuBar: true }),
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#F7F5F0',
     webPreferences: windowPreferences(path.join(__dirname, 'preload.cjs')),
   });
 
@@ -333,8 +352,7 @@ function createWindow() {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) =>
     callback(isPermissionAllowed(permission)));
 
-  const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
-  const appUrl = isDev ? DEV_SERVER : pathToFileURL(indexPath).href;
+  const appUrl = isDev ? DEV_SERVER : pathToFileURL(INDEX_PATH).href;
 
   // Defence in depth. This window renders only its own content, so it has no
   // legitimate reason to open a second window or navigate anywhere else.
@@ -357,15 +375,21 @@ function createWindow() {
     event.preventDefault();
   });
 
-  if (isDev) {
-    mainWindow.loadURL(DEV_SERVER);
-  } else {
-    mainWindow.loadFile(indexPath);
-  }
+  // Replaced by loadApp() before it finishes on a fast start, which rejects.
+  mainWindow.loadFile(path.join(__dirname, 'starting.html')).catch(() => {});
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+/** Swap the "Starting up" page for the app itself, once the engine is ready. */
+function loadApp() {
+  if (isDev) {
+    mainWindow.loadURL(DEV_SERVER);
+  } else {
+    mainWindow.loadFile(INDEX_PATH);
+  }
 }
 
 // ── Auto-updater ──────────────────────────────────────────────────────
@@ -756,13 +780,15 @@ if (!app.requestSingleInstanceLock()) {
       appName: app.name,
     });
     Menu.setApplicationMenu(menuTemplate ? Menu.buildFromTemplate(menuTemplate) : null);
-    startBackend();
+    createWindow();
 
     try {
-      await waitForBackend(BACKEND_PORT);
+      startBackend();
+      const ready = await waitForBackend(BACKEND_PORT);
+      if (!ready || !mainWindow) return; // closed while starting up
       console.log('Backend is ready');
       backendReady = true;
-      createWindow();
+      loadApp();
       if (!isDev) {
         setupAutoUpdater();
       }
