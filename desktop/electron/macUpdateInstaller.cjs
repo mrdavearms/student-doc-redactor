@@ -34,6 +34,20 @@ const {
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Electron's `fs` presents app.asar as a folder, so it cannot delete a tree
+ * with a packaged app in it. 'original-fs' is the same module without that.
+ * It exists only inside Electron; the checks run in plain Node.
+ */
+function unpatchedFs() {
+  try {
+    return require('original-fs');
+  } catch {
+    return fs;
+  }
+}
+const deleteTree = (dir) => unpatchedFs().promises.rm(dir, { recursive: true, force: true });
+
 // Redirect budget for the GitHub release download (github.com → release-assets.githubusercontent.com).
 const MAX_REDIRECTS = 5;
 // The staged copy is a full second copy of a ~1 GB app, plus the download itself.
@@ -374,10 +388,11 @@ async function recoverMissingApp(appPath, expectedBundleId) {
 /**
  * Delete a staging folder. It holds a full copy of the app — around a gigabyte
  * — so this runs whenever the staged content is not reusable.
+ * @returns {Promise<boolean>} false if it is still there
  */
 async function cleanStagingDir(appPath) {
   const stagingDir = path.join(path.dirname(appPath), STAGING_DIR_NAME);
-  await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+  return deleteTree(stagingDir).then(() => true, () => false);
 }
 
 /**
@@ -401,7 +416,7 @@ async function prepareMacUpdate({
 
   // Start from clean: a half-finished staging folder from an earlier attempt
   // would leave a stale .app for the swap script to move into place.
-  await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+  await deleteTree(stagingDir).catch(() => {});
   await makeStagingDir(stagingDir);
 
   // A private 0700 directory, so the download path is neither predictable nor
@@ -460,7 +475,7 @@ async function prepareMacUpdate({
     await fsp.writeFile(stagedMarkerPath(appPath), JSON.stringify(staged, null, 2), 'utf8');
     return staged;
   } catch (err) {
-    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    await deleteTree(stagingDir).catch(() => {});
     throw err;
   } finally {
     await fsp.rm(downloadDir, { recursive: true, force: true }).catch(() => {});

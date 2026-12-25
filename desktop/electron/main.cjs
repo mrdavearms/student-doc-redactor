@@ -648,7 +648,7 @@ const macSwap = createSwapLauncher({
   refuse: async ({ version, appPath }, reason) => {
     logUpdateProblem(`Downloaded update not installed: ${reason}`);
     blockUpdate(version);
-    await cleanStagingDir(appPath);
+    if (!(await cleanStagingDir(appPath))) logUpdateProblem('The refused update could not be deleted');
   },
   log: (reason) => logUpdateProblem(`Downloaded update kept for later: ${reason}`),
 });
