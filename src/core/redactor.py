@@ -7,6 +7,7 @@ Supports both text-layer redaction and OCR-based image redaction for scanned pag
 import io
 import os
 import re
+import unicodedata
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
@@ -16,6 +17,7 @@ from PIL import Image, ImageDraw
 import pytesseract
 
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
+import form_fields
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
 from text_extractor import OCR_TIMEOUT_SECONDS
 
@@ -258,6 +260,24 @@ def _pii_visible_in_text(pii_text: str, haystack: str, any_case: bool = False) -
     return False
 
 
+def _field_holds(texts: List[str], strings: List[str]) -> bool:
+    """
+    Whether any string a form field keeps contains any selected text.
+
+    The ONE rule for form fields: _delete_pii_widgets deletes by it and
+    verify_no_hidden_residue checks by it, so a field it clears cannot be
+    reported. Any case, as in all Stage 5 cleanup (rule 7a's exception:
+    over-removal only), but whole words, so "Joe" keeps a field saying
+    "Joelle". Apostrophes, line breaks, runs of spaces, hyphens and
+    underscores are read as in _pii_visible_in_text.
+    """
+    def plain(text):
+        return unicodedata.normalize('NFKC', text).replace('_', ' ')
+    haystacks = [plain(s) for s in strings if s]
+    return any(_pii_visible_in_text(plain(t), h, any_case=True)
+               for t in texts for h in haystacks)
+
+
 class PDFRedactor:
     """Handles permanent redaction of PDF documents"""
 
@@ -375,9 +395,11 @@ class PDFRedactor:
             # and annotation text on pages without detected PII items.
             all_texts_list = list(all_redacted_texts)
             for page in doc:
-                self._delete_pii_widgets(page, [t.lower() for t in all_texts_list])
+                self._delete_pii_widgets(page, all_texts_list)
                 self._delete_pii_links(page, all_texts_list)
                 self._delete_pii_annotations(page, all_texts_list)
+
+            self._clear_pii_fields(doc, all_texts_list)
 
             # ── Stage 6: Bookmarks ──
             self._redact_bookmarks(doc, all_texts_list)
@@ -976,76 +998,78 @@ class PDFRedactor:
 
     def _delete_pii_widgets(self, page: fitz.Page, redacted_texts: list):
         """
-        Delete form widgets whose field values contain any of the redacted texts.
+        Delete form widgets that hold any of the redacted texts.
 
         PDF form fields (AcroForm widgets) store values in annotation
         dictionaries, which apply_redactions() does not touch. The only
         reliable way to remove the data is to delete the widget entirely.
 
-        Args:
-            page: PyMuPDF page object (already redacted).
-            redacted_texts: Lowercased PII strings that were redacted on this page.
+        Widgets are told apart by xref, never by field name: a merged form can
+        use one name twice, and going by name deleted the wrong one.
+
+        Raises if a widget cannot be deleted, which fails the document.
         """
-        try:
-            widgets = list(page.widgets())
-        except Exception:
-            return  # Page has no widgets or widget API unavailable
+        doc = page.parent
+        xrefs = [a[0] for a in page.annot_xrefs() if a[1] == fitz.PDF_ANNOT_WIDGET]
+        if not xrefs or not redacted_texts:
+            return
+        # An appearance in an embedded font can only be read as page text. The
+        # page's own text is redacted by now, so a hit here is a widget's.
+        page_text = page.get_text()
+        shown = [t for t in redacted_texts if _pii_visible_in_text(t, page_text)]
 
-        # Collect field names to delete (don't modify iterator while iterating)
-        names_to_delete = []
-        for w in widgets:
-            val = (w.field_value or "").strip().lower()
-            if not val:
-                continue
-            for pii in redacted_texts:
-                # Word-boundary match, not raw substring: a short name like
-                # "Joe" must not delete a widget containing "Joelle" or "major".
-                if pii and re.search(r"\b" + re.escape(pii) + r"\b", val):
-                    names_to_delete.append(w.field_name)
-                    break
-
-        # Delete each widget in a fresh iterator pass to avoid invalidation
-        for name in names_to_delete:
-            try:
-                for w in page.widgets():
-                    if w.field_name == name:
-                        xref = w.xref  # capture before deletion
-                        # Not page.delete_widget(w): it also builds the NEXT
-                        # widget, which holds a second handle on the source PDF
-                        # that doc.close() does not release. On Windows that
-                        # left the teacher's original locked after the run.
-                        page.delete_annot(w._annot)
-                        self._clear_inherited_field_values(page.parent, xref, redacted_texts)
-                        break
-            except Exception:
-                pass  # Widget already removed or page changed
+        for xref in xrefs:
+            strings = [s for owner in (xref, *form_fields.parents(doc, xref))
+                       for s in form_fields.value_strings(doc, owner)]
+            holds = _field_holds(redacted_texts, strings)
+            if not holds and shown:
+                box_text = page.get_text(clip=page.load_widget(xref).rect)
+                holds = any(_pii_visible_in_text(t, box_text) for t in shown)
+            if holds:
+                self._delete_widget(page, xref)
 
     @staticmethod
-    def _clear_inherited_field_values(doc: fitz.Document, xref: int, redacted_texts: list):
-        """Null /V and /DV on any /Parent field of a deleted widget whose value holds PII.
+    def _delete_widget(page: fitz.Page, xref: int):
+        """Delete one widget, or raise. The message never says what it held."""
+        def present():
+            return xref in [a[0] for a in page.annot_xrefs()]
 
-        A kid widget can inherit its value from a parent field; deleting the
-        kid leaves the parent's /V in the file.
-        """
-        seen = set()
         try:
-            while True:
-                kind, ref = doc.xref_get_key(xref, "Parent")
-                if kind != "xref":
-                    return
-                xref = int(ref.split()[0])
-                if xref in seen:
-                    return
-                seen.add(xref)
-                for key in ("V", "DV"):
-                    k, val = doc.xref_get_key(xref, key)
-                    if k == "null":
-                        continue
-                    low = val.lower()
-                    if any(p and re.search(r"\b" + re.escape(p) + r"\b", low) for p in redacted_texts):
-                        doc.xref_set_key(xref, key, "null")
+            # Not page.delete_widget first: it also builds the NEXT widget,
+            # which holds a second handle on the source PDF that doc.close()
+            # does not release. On Windows that left the teacher's original
+            # locked after the run.
+            page.delete_annot(page.load_widget(xref)._annot)
         except Exception:
+            if present():
+                try:
+                    page.delete_widget(page.load_widget(xref))
+                except Exception:
+                    pass   # judged by the check below
+        if present():
+            raise RuntimeError(
+                f"a form field on page {page.number + 1} holds a selected item "
+                "and could not be removed"
+            )
+
+    @staticmethod
+    def _clear_pii_fields(doc: fitz.Document, redacted_texts: list):
+        """
+        Blank selected texts in the form fields that are left.
+
+        A deleted widget can inherit its value from a parent field, and a form
+        can list a field that is on no page; neither goes with a widget. A
+        field's own name and tooltip are blanked without deleting the field.
+        """
+        # XFA is a second copy of the form, answers included.
+        form_fields.strip_xfa(doc)
+        if not redacted_texts:
             return
+        for xref in form_fields.all_field_xrefs(doc):
+            if _field_holds(redacted_texts, form_fields.value_strings(doc, xref)):
+                form_fields.clear_values(doc, xref)
+            if _field_holds(redacted_texts, form_fields.label_strings(doc, xref)):
+                form_fields.clear_labels(doc, xref)
 
     def _delete_pii_links(self, page: fitz.Page, redacted_texts: list):
         """Remove link annotations whose URIs contain PII."""
@@ -1278,6 +1302,7 @@ class PDFRedactor:
         try:
             doc = fitz.open(str(pdf_path))
             failures.extend(self._image_residue(doc, redacted_texts))
+            failures.extend(self._field_residue(doc, redacted_texts))
             failures.extend(self._info_residue(doc))
             if doc.embfile_count() > 0:
                 failures.append(
@@ -1324,6 +1349,24 @@ class PDFRedactor:
         except Exception as e:
             # Fail closed: an image nobody could read may still hold the name.
             failures.append(f"Stored-image check could not run: {str(e)}")
+        return failures
+
+    @staticmethod
+    def _field_residue(doc: fitz.Document, redacted_texts: List[str]) -> List[str]:
+        """Selected texts left in a form field, hidden ones included. Same
+        rule and same strings as the deletion (_field_holds). Names the kind
+        of field, never what it holds."""
+        failures = []
+        for xref in form_fields.all_field_xrefs(doc):
+            strings = (form_fields.value_strings(doc, xref)
+                       + form_fields.label_strings(doc, xref))
+            if _field_holds(redacted_texts, strings):
+                failures.append(
+                    f"Form field ({form_fields.field_kind(doc, xref)}): "
+                    "a selected item is still stored in it"
+                )
+        if form_fields.has_xfa(doc):
+            failures.append("Form data (XFA) still present")
         return failures
 
     @classmethod
