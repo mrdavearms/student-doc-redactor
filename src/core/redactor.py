@@ -13,7 +13,7 @@ from contextlib import closing
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
-from typing import Callable, Iterator, List, Dict, Optional, Tuple
+from typing import Callable, Iterator, List, Dict, Optional, Sequence, Tuple, Union
 from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
@@ -167,23 +167,101 @@ _EMBEDDING_ANNOT_TYPES = {
 }
 
 
-def _fold_apostrophes(text: str) -> str:
-    """
-    Straight and curly apostrophes are the same character for matching.
+# Straight and curly quotes are the same character for matching. Detection
+# normalises the page text to straight ones and reports "O'Brien", but Word
+# writes "O’Brien" (U+2019) into the PDF, and that is what search_for, the OCR
+# word list and the verifiers see (rule 9).
+_QUOTES = {'\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"'}
 
-    Detection normalises the page text to straight quotes before matching, so
-    it reports "O'Brien" — but Word writes "O’Brien" (U+2019) into the PDF, and
-    that is what search_for, the OCR word list and the verifiers see. Without
-    folding, every O'Brien, O'Connor and D'Souza in a Word-authored report was
-    reported as redacted while the surname stayed readable, and then
-    quarantined by the OCR verifier (which reads the glyph back as ASCII).
-    """
-    return text.replace('\u2019', "'").replace('\u2018', "'")
+# Characters whose Unicode decomposition carries one of these tags are another
+# drawing of ordinary letters or digits: the "fi" ligature, full-width text.
+# Superscripts are left out on purpose: "Li²" is Li with a footnote, not "Li2".
+_SAME_LETTER_TAGS = ('<compat>', '<wide>', '<narrow>', '<font>')
 
 
-def _pad_redaction_rect(rect: fitz.Rect) -> fitz.Rect:
+def _plain_char(c: str, everything: bool) -> str:
+    if c < '\x80':
+        return c
+    if c in _QUOTES:
+        return _QUOTES[c]
+    if everything:
+        return unicodedata.normalize('NFKC', c)
+    if unicodedata.decomposition(c).startswith(_SAME_LETTER_TAGS):
+        plain = unicodedata.normalize('NFKC', c)
+        if plain.isalnum():
+            return plain
+    return c
+
+
+def _fold(text: str, separate: bool = False,
+          everything: bool = False) -> Tuple[str, List[Tuple[int, int]]]:
     """
-    Pad a text search rect sideways, and pull it IN vertically.
+    `text` as a reader sees it, and for every character of the result the
+    (start, end) it came from in `text`.
+
+    Accents are composed ("e" + combining mark is "ë"), ligatures spelled out,
+    and invisible characters dropped, a soft hyphen together with the line
+    break after it. With `separate`, invisible characters divide words and
+    accents stay apart instead. `everything` applies full NFKC, as detection
+    does to the text it reads.
+    """
+    out: List[str] = []
+    source: List[Tuple[int, int]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c, j = text[i], i + 1
+        if c >= '\x80' and unicodedata.category(c) == 'Cf':
+            if separate:
+                out.append('-' if c == '\u00ad' else ' ')
+                source.append((i, j))
+            elif c == '\u00ad':
+                line_break = re.compile(r'[^\S\n]*\n').match(text, j)
+                j = line_break.end() if line_break else j
+            i = j
+            continue
+        while not separate and j < n and text[j] >= '\x80' and unicodedata.combining(text[j]):
+            j += 1
+        plain = _plain_char(c, everything)
+        if j > i + 1:
+            plain = unicodedata.normalize('NFC', plain + text[i + 1:j])
+        out.extend(plain)
+        source.extend([(i, j)] * len(plain))
+        i = j
+    return ''.join(out), source
+
+
+def _fold_text(text: str) -> str:
+    """See _fold. Kept in this file until the engine has one shared version."""
+    return text if text.isascii() else _fold(text)[0]
+
+
+class _Readings:
+    """
+    The ways one text can be read, for matching names against it.
+
+    A soft hyphen is invisible inside "Quill\u00adfeather", but many fonts also
+    store the printed hyphen of "Smith-Jones" as one, so both readings count:
+    a name found in any reading is there. Build it once per page, not once per
+    name.
+    """
+
+    def __init__(self, text: str):
+        self.views: List[Tuple[str, Optional[List[Tuple[int, int]]]]] = []
+        if text.isascii():
+            self.views.append((text, None))
+            return
+        seen = set()
+        for options in ({}, {'separate': True}, {'everything': True}):
+            view, source = _fold(text, **options)
+            if view not in seen:
+                seen.add(view)
+                self.views.append((view, source))
+
+
+def _pad_redaction_rect(rect: fitz.Rect, sideways: bool = False) -> fitz.Rect:
+    """
+    Pad a text search rect sideways, and pull it IN vertically. For text that
+    runs up or down the page (`sideways`) it is the other way round.
 
     search_for returns the font's full line box, which at single spacing
     already overlaps the boxes of the lines above and below. Padding it by a
@@ -193,6 +271,9 @@ def _pad_redaction_rect(rect: fitz.Rect) -> fitz.Rect:
     the name's own glyphs — they fill most of the box — but no longer reaches
     into the next line.
     """
+    if sideways:
+        dx = min(2.0, rect.width * 0.2)
+        return fitz.Rect(rect.x0 + dx, rect.y0 - 1, rect.x1 - dx, rect.y1 + 1)
     dy = min(2.0, rect.height * 0.2)
     return fitz.Rect(rect.x0 - 1, rect.y0 + dy, rect.x1 + 1, rect.y1 - dy)
 
@@ -229,16 +310,42 @@ def _is_case_sensitive_pii(pii_text: str) -> bool:
     return case_mode(pii_text) == EXACT
 
 
-def _pii_visible_in_text(pii_text: str, haystack: str, any_case: bool = False) -> bool:
+def _name_spans(pii_text: str, haystack: Union[str, _Readings],
+                any_case: bool = False) -> Iterator[Tuple[int, int]]:
+    """Where _pii_visible_in_text finds the name: (start, end) in the text as given."""
+    pii = _fold_text(pii_text.strip())
+    exact = _is_case_sensitive_pii(pii) and not any_case
+    tokens = [re.escape(t) for t in re.split(_PII_SEP + r"+", pii) if t]
+    if not tokens:
+        return
+    pattern = (
+        r"(?<![A-Za-z0-9])"
+        + (_PII_SEP + r"*").join(tokens)
+        + r"(?:['’]s)?(?![A-Za-z0-9])"
+    )
+    if isinstance(haystack, str):
+        haystack = _Readings(haystack)
+    for view, source in haystack.views:
+        for hit in re.finditer(pattern, view, 0 if exact else re.IGNORECASE):
+            if any_case or case_allows(pii, hit.group()):
+                start, end = hit.span()
+                yield (start, end) if source is None else (
+                    source[start][0], source[end - 1][1])
+
+
+def _pii_visible_in_text(pii_text: str, haystack: Union[str, _Readings],
+                         any_case: bool = False) -> bool:
     """
-    Whole-word visibility check used by both verification paths.
+    Whole-word visibility check used by every verification path, and by the
+    text-layer redaction (_queue_missed_names), so the two cannot disagree.
 
     Substring checks caused false quarantines: after correctly redacting
     "Ann", the word "Annual" elsewhere made verification report the PII as
     still visible. This helper requires the PII to appear as (a) whole
     word(s) — not embedded inside a longer alphanumeric run — while still
     catching possessives ("Ann's") and multi-word PII that OCR wrapped,
-    hyphenated, or ran together.
+    hyphenated, or ran together, and every way a PDF can store the same
+    letters (_Readings).
 
     Args:
         pii_text: The redacted PII string (any case).
@@ -246,25 +353,24 @@ def _pii_visible_in_text(pii_text: str, haystack: str, any_case: bool = False) -
             case_rules: case-insensitive, except that two-letter PII must
             match as written and a name that is also an ordinary word
             ("Young") does not match in all lowercase. That is why the caller
-            must not lowercase it first.
+            must not lowercase it first. Pass a _Readings to check many names
+            against one text.
         any_case: Ignore the case rule entirely. Only for checking that a
             label contains no name in ANY case (sanitise_custom_role).
     """
-    pii = _fold_apostrophes(pii_text.strip())
-    haystack = _fold_apostrophes(haystack)
-    exact = _is_case_sensitive_pii(pii) and not any_case
-    tokens = [re.escape(t) for t in re.split(_PII_SEP + r"+", pii) if t]
-    if not tokens:
-        return False
-    pattern = (
-        r"(?<![A-Za-z0-9])"
-        + (_PII_SEP + r"*").join(tokens)
-        + r"(?:['’]s)?(?![A-Za-z0-9])"
-    )
-    for hit in re.finditer(pattern, haystack, 0 if exact else re.IGNORECASE):
-        if any_case or case_allows(pii, hit.group()):
-            return True
-    return False
+    return any(True for _ in _name_spans(pii_text, haystack, any_case))
+
+
+def _visible_names(texts: List[str], haystack: str) -> List[str]:
+    """Which of the selected texts (two characters or more) can be read there."""
+    readings = _Readings(haystack)
+    return [t for t in texts
+            if len(t.strip()) >= 2 and _pii_visible_in_text(t, readings)]
+
+
+# How the text layer is read for matching. The same for removal and for the
+# check, so what one sees the other does.
+_TEXT_FLAGS = fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_PRESERVE_LIGATURES
 
 
 def _field_holds(texts: List[str], strings: List[str]) -> bool:
@@ -284,7 +390,7 @@ def _field_holds(texts: List[str], strings: List[str]) -> bool:
     strings. Form fields only: they hold answers, where page text is prose.
     """
     def plain(text):
-        return _fold_apostrophes(unicodedata.normalize('NFKC', text)).replace('_', ' ')
+        return _fold_text(unicodedata.normalize('NFKC', text)).replace('_', ' ')
     selected = [plain(t) for t in texts]
     several = [words for words in (
         form_fields.word_counts(t) for t in selected if len(t.split()) > 1)
@@ -475,17 +581,21 @@ class PDFRedactor:
                     for text in search_texts:
                         # Search for text and redact all instances
                         self._redact_text_search(page, text)
+                    self._queue_missed_names(page, search_texts)
 
                     # Apply all redactions on this page (a no-op when the
                     # searches found nothing here). IMAGE_PIXELS blanks the
                     # image pixels under each box: on a searchable scan the
                     # black box alone only covers the name, and the name stays
                     # recoverable from the image bytes. Never IMAGE_REMOVE.
-                    redacted_rects = [
-                        a.rect for a in page.annots(types=[fitz.PDF_ANNOT_REDACT])
-                    ]
-                    self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
-                    self._blank_image_band(page, redacted_rects)
+                    self._apply_queued(page)
+                    # Taking a word out can bring the two around it together
+                    # as a selected name, which the check would then find.
+                    for _ in range(3):
+                        if not self._queue_missed_names(
+                                page, search_texts, leave=self._annotation_rects(page)):
+                            break
+                        self._apply_queued(page)
             if ahead is not None:
                 ahead.close()
                 ahead = None
@@ -620,6 +730,12 @@ class PDFRedactor:
         except ImportError:
             pass  # binary_resolver not available — use system defaults
 
+    def _apply_queued(self, page: fitz.Page) -> None:
+        """Carry out the redactions queued on a text-layer page."""
+        redacted_rects = [a.rect for a in page.annots(types=[fitz.PDF_ANNOT_REDACT])]
+        self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
+        self._blank_image_band(page, redacted_rects)
+
     def _blank_image_band(self, page: fitz.Page, redacted_rects: List[fitz.Rect]):
         """
         Second pass for searchable scans: blank a wider band of IMAGE pixels
@@ -695,8 +811,9 @@ class PDFRedactor:
             return
 
         # search_for is literal about apostrophes, so look for the name with
-        # straight AND curly ones — see _fold_apostrophes.
-        folded = _fold_apostrophes(text)
+        # straight AND curly ones. Other ways a page can store the name are
+        # _queue_missed_names' job.
+        folded = _fold_text(text)
         text_instances = []
         for candidate in dict.fromkeys([text, folded, folded.replace("'", '\u2019')]):
             text_instances.extend(
@@ -714,6 +831,80 @@ class PDFRedactor:
         else:
             for rect in text_instances:
                 page.add_redact_annot(_pad_redaction_rect(rect), fill=(0, 0, 0))
+
+    def _queue_missed_names(self, page: fitz.Page, texts: List[str],
+                            leave: Sequence[fitz.Rect] = ()) -> int:
+        """
+        Queue a redaction over every selected text that _pii_visible_in_text
+        finds in the page's own characters and that is not queued already.
+
+        search_for looks for the characters as typed, so it misses a name
+        stored another way: "ë" as "e" plus a mark, "fi" as one character, a
+        soft hyphen inside a surname, "Smith Jones" for "Smith-Jones". The
+        page is matched here exactly as verify_text_layer will match it.
+
+        Args:
+            leave: Areas to skip: the text of a form field or a note is not
+                removed by a redaction, but with the field or note itself.
+
+        Returns:
+            Number of redactions queued.
+        """
+        found = _visible_names(texts, page.get_text(flags=_TEXT_FLAGS))
+        if not found:
+            return 0
+
+        characters, boxes = [], []   # a box is (line number, direction, rect)
+        for block in page.get_text("rawdict", flags=_TEXT_FLAGS)["blocks"]:
+            for number, line in enumerate(block.get("lines", ())):
+                for span in line["spans"]:
+                    for char in span["chars"]:
+                        characters.append(char["c"])
+                        boxes.append(((block["number"], number), line["dir"],
+                                      fitz.Rect(char["bbox"])))
+                characters.append("\n")
+                boxes.append(None)
+        readings = _Readings("".join(characters))
+
+        done = [a.rect for a in page.annots(types=[fitz.PDF_ANNOT_REDACT])]
+        done.extend(leave)
+        queued = 0
+        for text in found:
+            for start, end in _name_spans(text, readings):
+                pieces: Dict[tuple, fitz.Rect] = {}
+                for i in range(start, end):
+                    if boxes[i] is None or characters[i].isspace():
+                        continue
+                    line, direction, rect = boxes[i]
+                    middle = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+                    if any(middle in r for r in done):
+                        continue
+                    # A slanted line is boxed letter by letter: one box round
+                    # all of it would take half the page.
+                    slanted = min(abs(direction[0]), abs(direction[1])) > 0.01
+                    key = (line, i) if slanted else (line,)
+                    sideways = abs(direction[1]) > abs(direction[0])
+                    pieces[key + (sideways,)] = (
+                        pieces.get(key + (sideways,), fitz.Rect(rect)) | rect)
+                for key, rect in pieces.items():
+                    rect = _pad_redaction_rect(rect, sideways=key[-1])
+                    page.add_redact_annot(rect, fill=(0, 0, 0))
+                    done.append(rect)
+                    queued += 1
+        return queued
+
+    @staticmethod
+    def _annotation_rects(page: fitz.Page) -> List[fitz.Rect]:
+        """Where the page's form fields and notes are."""
+        rects = []
+        for xref, *_ in page.annot_xrefs():
+            if not xref:
+                continue   # written into the page itself; refused in Stage 5
+            kind, value = page.parent.xref_get_key(xref, "Rect")
+            numbers = [float(n) for n in re.findall(r"-?\d*\.?\d+", value)]
+            if kind == "array" and len(numbers) == 4:
+                rects.append(fitz.Rect(numbers).normalize() * page.transformation_matrix)
+        return [r.normalize() for r in rects]
 
     def _is_whole_word_match(
         self,
@@ -736,14 +927,14 @@ class PDFRedactor:
         the surname Long readable where the verifier (rightly) sees it, so the
         document quarantined itself.
         """
-        needle = _fold_apostrophes(text.strip())
+        needle = _fold_text(text.strip())
         exact_case = _is_case_sensitive_pii(needle)
         word_pattern = re.compile(
             r"(?<![a-zA-Z0-9])" + re.escape(needle) + r"(?:'s)?(?![a-zA-Z0-9])",
             0 if exact_case else re.IGNORECASE,
         )
         for word_rect, word_text in word_rects:
-            word_clean = _fold_apostrophes(word_text.strip())
+            word_clean = _fold_text(word_text.strip())
             if any(case_allows(needle, hit.group())
                    for hit in word_pattern.finditer(word_clean)):
                 intersection = match_rect & word_rect
@@ -883,7 +1074,7 @@ class PDFRedactor:
             # Two-letter PII keeps its case ("Do" the surname, not "do"), so
             # the OCR word is compared as written too — see _is_case_sensitive_pii.
             exact_case = _is_case_sensitive_pii(pii_text)
-            pii_lower = _fold_apostrophes(pii_text if exact_case else pii_text.lower())
+            pii_lower = _fold_text(pii_text if exact_case else pii_text.lower())
             pii_words = pii_lower.split()
 
             if len(pii_words) == 1:
@@ -893,9 +1084,9 @@ class PDFRedactor:
                     # (case_rules). Checked before every branch below, the
                     # fuzzy one included: "young" is one letter from "Young"
                     # once lowercased, and would otherwise match anyway.
-                    if not case_allows(pii_text, _fold_apostrophes(ocr_word)):
+                    if not case_allows(pii_text, _fold_text(ocr_word)):
                         continue
-                    ocr_lower = _fold_apostrophes(ocr_word if exact_case else ocr_word.lower())
+                    ocr_lower = _fold_text(ocr_word if exact_case else ocr_word.lower())
                     # Preserve curly apostrophes in cleaned form
                     ocr_clean = re.sub(r"[^\w'\u2019]", '', ocr_lower)
                     if (
@@ -919,7 +1110,7 @@ class PDFRedactor:
                     match = True
                     for wi, pii_w in enumerate(pii_words):
                         ocr_w = ocr_words[start_idx + wi][0]
-                        ocr_clean = re.sub(r"[^\w']", '', _fold_apostrophes(ocr_w.lower()))
+                        ocr_clean = re.sub(r"[^\w']", '', _fold_text(ocr_w.lower()))
                         if (
                             ocr_clean != pii_w
                             and ocr_clean.rstrip(".,;:!?") != pii_w
@@ -1191,7 +1382,7 @@ class PDFRedactor:
         # is read. The page's own text is redacted by now, so a hit here is a
         # widget's.
         page_text = page.get_text()
-        shown = [t for t in redacted_texts if _pii_visible_in_text(t, page_text)]
+        shown = _visible_names(redacted_texts, page_text)
 
         for xref in xrefs:
             strings = [s for owner in (xref, *form[xref].parents)
@@ -1260,9 +1451,9 @@ class PDFRedactor:
         for link in links:
             uri = link.get("uri", "")
             if uri:
-                uri_lower = uri.lower()
+                uri_lower = _fold_text(uri).lower()
                 for pii_text in redacted_texts:
-                    if pii_text.lower() in uri_lower:
+                    if _fold_text(pii_text).lower() in uri_lower:
                         page.delete_link(link)
                         break
 
@@ -1282,9 +1473,9 @@ class PDFRedactor:
             ]
             for field_text in text_fields:
                 if field_text:
-                    field_lower = field_text.lower()
+                    field_lower = _fold_text(field_text).lower()
                     for pii_text in redacted_texts:
-                        if pii_text.lower() in field_lower:
+                        if _fold_text(pii_text).lower() in field_lower:
                             page.delete_annot(annot)
                             break
                     else:
@@ -1298,11 +1489,12 @@ class PDFRedactor:
             return
         modified = False
         for entry in toc:
-            title = entry[1]
+            title = _fold_text(entry[1])
             for pii_text in redacted_texts:
+                pii_text = _fold_text(pii_text)
                 if pii_text.lower() in title.lower():
                     pattern = re.compile(re.escape(pii_text), re.IGNORECASE)
-                    entry[1] = pattern.sub("[REDACTED]", entry[1])
+                    entry[1] = pattern.sub("[REDACTED]", _fold_text(entry[1]))
                     modified = True
         if modified:
             doc.set_toc(toc)
@@ -1346,6 +1538,32 @@ class PDFRedactor:
 
         except Exception as e:
             return False, f"Error verifying redaction: {str(e)}"
+
+    def verify_text_layer(self, pdf_path: Path,
+                          redacted_texts: List[str]) -> Tuple[bool, List[str]]:
+        """
+        Read the finished file's own text again and look for every selected
+        text. Same contract as verify_redaction_ocr.
+
+        OCR reads the page as a picture, so it misses a name printed sideways,
+        in small pale type or behind something else, which copy and paste
+        still gives away.
+        """
+        failures = []
+        doc = None
+        try:
+            doc = fitz.open(str(pdf_path))
+            for page in doc:
+                page_text = page.get_text(flags=_TEXT_FLAGS)
+                for text in _visible_names(redacted_texts, page_text):
+                    failures.append(
+                        f"Page {page.number + 1}: '{text}' still in the page's text")
+        except Exception as e:
+            failures.append(f"Text-layer verification error: {str(e)}")
+        finally:
+            if doc is not None:
+                doc.close()   # before the caller renames the file (rule 67)
+        return (len(failures) == 0, failures)
 
     def _strip_metadata(self, doc: fitz.Document):
         """Strip all identifying metadata from the PDF"""
@@ -1451,11 +1669,10 @@ class PDFRedactor:
                     ocr_text = answer.result()
 
                     # Check each redacted string (whole-word — see _pii_visible_in_text)
-                    for text in redacted_texts:
-                        if len(text.strip()) >= 2 and _pii_visible_in_text(text, ocr_text):
-                            failures.append(
-                                f"Page {page_num}: '{text}' still visible after redaction"
-                            )
+                    for text in _visible_names(redacted_texts, ocr_text):
+                        failures.append(
+                            f"Page {page_num}: '{text}' still visible after redaction"
+                        )
 
         except Exception as e:
             failures.append(f"OCR verification error: {str(e)}")
@@ -1514,7 +1731,6 @@ class PDFRedactor:
         (_images_the_render_shows): verify_redaction_ocr OCRs that render at
         300 DPI, so reading the same pixels again only costs time.
         """
-        texts = [t for t in redacted_texts if len(t.strip()) >= 2]
         failures = []
         try:
             skip = self._images_the_render_shows(doc)
@@ -1525,11 +1741,10 @@ class PDFRedactor:
             with closing(ocr_in_order(images, _ocr_text)) as answers:
                 for xref, answer in answers:
                     ocr_text = answer.result()
-                    for text in texts:
-                        if _pii_visible_in_text(text, ocr_text):
-                            failures.append(
-                                f"Stored image {xref}: '{text}' still readable in the image data"
-                            )
+                    for text in _visible_names(redacted_texts, ocr_text):
+                        failures.append(
+                            f"Stored image {xref}: '{text}' still readable in the image data"
+                        )
         except Exception as e:
             # Fail closed: an image nobody could read may still hold the name.
             failures.append(f"Stored-image check could not run: {str(e)}")

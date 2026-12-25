@@ -535,6 +535,9 @@ class RedactionService:
             return []
         check = (pdf_path, redacted_texts) + ((on_page,) if on_page else ())
         try:
+            # The file's own text, which holds names OCR cannot read
+            text_clean, text_failures = self._redactor.verify_text_layer(
+                pdf_path, redacted_texts)
             # Includes image-only pages, since they are redacted via PIL
             # ImageDraw in _redact_ocr_page()
             ocr_clean, ocr_failures = self._redactor.verify_redaction_ocr(*check)
@@ -546,9 +549,9 @@ class RedactionService:
         except Exception as e:
             # Fail closed: a check that did not finish has not passed.
             return [f"Verification could not be completed: {e}"]
-        if ocr_clean and residue_clean:
+        if text_clean and ocr_clean and residue_clean:
             return []
-        return (list(ocr_failures) + list(residue_failures)
+        return (list(text_failures) + list(ocr_failures) + list(residue_failures)
                 or ["Verification failed and gave no reason"])
 
     @staticmethod
