@@ -10,7 +10,7 @@ import re
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
-from typing import List, Dict, Tuple
+from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
@@ -142,6 +142,9 @@ def fuzzy_word_match(ocr_clean: str, pii_lower: str) -> bool:
 # join them when searching, so a name that OCR renders as "Smith - Jones" or
 # "sarah-williams" is still recognised as visible.
 _PII_SEP = r"[\s\-‐-―]"
+
+# A number in a PDF content stream: "595", "-.5", "841.6371".
+_PDF_NUMBER = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)")
 
 # Annotation types that carry a payload the page render does not show. Any of
 # these on a page is deleted outright: the payload can hold the original text.
@@ -1319,43 +1322,79 @@ class PDFRedactor:
             failures.append(f"Stored-image check could not run: {str(e)}")
         return failures
 
-    @staticmethod
-    def _images_the_render_shows(doc: fitz.Document) -> set:
+    @classmethod
+    def _images_the_render_shows(cls, doc: fitz.Document) -> set:
         """Images whose every pixel the 300 DPI page render shows, unhidden.
 
-        That is the sole image on a page with no text layer and no vector
-        drawings or clips, drawn once, at about page size, wholly on the page: a
-        scanned page, and every page _replace_page_with_image rebuilt.
-        Anything else is still read: on a text-layer page the image can sit
-        under a black box (the hidden residue this check exists for), a
-        second image or a drawing can cover it, a clip (a clip path, or the
-        bounding box of a form it is nested in) can cut it, and a small or off-page
-        placement shows less than the stored pixels hold. An image also
-        used by any other page is read too.
+        That is a scanned page, and every page _replace_page_with_image
+        rebuilt: see _sole_unhidden_image. Every other image is read, and so
+        is one of these if any other page uses it as well.
+
+        Fails closed: an error while deciding means the image is read. This
+        can only ever skip work the render check has already done.
         """
         candidates, must_read = set(), set()
         for page in doc:
-            images = {img[0] for img in page.get_images(full=True)}
-            xref = next(iter(images)) if len(images) == 1 else None
-            shown = False
-            # extended=True reports clips as well as drawings; a plain
-            # get_drawings() leaves them out.
-            if (xref is not None and not page.get_text("words")
-                    and not page.get_drawings(extended=True)):
-                rects = page.get_image_rects(xref)
-                box = page.cropbox
-                if len(rects) == 1:
-                    r = rects[0]
-                    inside = (r.x0 >= box.x0 - 1 and r.y0 >= box.y0 - 1
-                              and r.x1 <= box.x1 + 1 and r.y1 <= box.y1 + 1)
-                    page_sized = (r.width >= 0.9 * box.width
-                                  or r.height >= 0.9 * box.height)
-                    shown = inside and page_sized
-            if shown:
+            try:
+                images = {img[0] for img in page.get_images(full=True)}
+            except Exception:
+                return set()   # no telling which images this page uses
+            try:
+                xref = cls._sole_unhidden_image(page)
+            except Exception:
+                xref = None
+            if xref is not None:
                 candidates.add(xref)
             else:
                 must_read.update(images)
         return candidates - must_read
+
+    @staticmethod
+    def _sole_unhidden_image(page: fitz.Page) -> Optional[int]:
+        """
+        The page's one image, if the page draws that image in full and does
+        nothing else; otherwise None.
+
+        On a text-layer page the image can sit under a black box (the hidden
+        residue the caller exists for). A second image, a shading or an
+        annotation can cover it; a clip, a mask or transparency can hide part
+        of it; and a small or off-page placement shows less than the stored
+        pixels hold.
+        """
+        images = page.get_images(full=True)
+        if len({img[0] for img in images}) != 1:
+            return None
+        xref, smask = images[0][0], images[0][1]
+        doc = page.parent
+        # A mask hides pixels, and a Decode array can turn them all white.
+        if smask or any(doc.xref_get_key(xref, key)[0] != "null"
+                        for key in ("SMask", "Mask", "Decode")):
+            return None
+
+        # The page's own instructions may only place an image. This is what
+        # catches a clip made of blank text, which none of the calls below
+        # report, and transparency.
+        words = page.read_contents().split()
+        operators = [w for w in words
+                     if not w.startswith(b"/") and not _PDF_NUMBER.fullmatch(w)]
+        if not set(operators) <= {b"q", b"Q", b"cm", b"Do"} or operators.count(b"Do") != 1:
+            return None
+
+        # What is actually drawn, annotations and nested forms included.
+        # extended=True because a plain get_drawings() leaves out clips.
+        if [entry[0] for entry in page.get_bboxlog()] != ["fill-image"]:
+            return None
+        if page.get_text("words") or page.get_drawings(extended=True):
+            return None
+
+        rects = page.get_image_rects(xref)
+        if len(rects) != 1:
+            return None
+        r, box = rects[0], page.cropbox
+        inside = (r.x0 >= box.x0 - 1 and r.y0 >= box.y0 - 1
+                  and r.x1 <= box.x1 + 1 and r.y1 <= box.y1 + 1)
+        page_sized = r.width >= 0.9 * box.width or r.height >= 0.9 * box.height
+        return xref if inside and page_sized else None
 
     @staticmethod
     def _image_for_ocr(doc: fitz.Document, xref: int) -> Image.Image:
