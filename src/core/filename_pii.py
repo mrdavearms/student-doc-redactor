@@ -24,6 +24,7 @@ from typing import Iterable, List, Optional
 
 from case_rules import EXACT_MAX_LEN
 from common_words import COMMON_WORDS
+from document_text import without_unseen
 from pii_detector import MIN_NAME_LENGTH, _normalise_text, generate_name_variations
 
 _APOSTROPHES = "['\u2018\u2019]"
@@ -182,7 +183,7 @@ def strip_pii_from_filename(stem: str, name_variations: List[str]) -> str:
 
     # Normalize underscores → spaces so word boundaries work on "Surname_First_..." format.
     # NFC because macOS can store "ë" in a file name as two characters.
-    result = unicodedata.normalize('NFC', stem).replace('_', ' ')
+    result = unicodedata.normalize('NFC', without_unseen(stem)).replace('_', ' ')
 
     # Sort longest-first: strip "Joe Bloggs" before "Joe" to avoid orphaned fragments
     for variation in sorted(name_variations, key=len, reverse=True):

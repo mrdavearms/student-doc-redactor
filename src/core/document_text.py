@@ -21,15 +21,23 @@ GAP = "\u200b"
 
 # Take no room: joiners, zero-width spaces, marks for the direction of writing,
 # variation selectors.
-_INVISIBLE = re.compile(
-    "[\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f"
-    "\ufe00-\ufe0f\ufeff]")
-# Where a word was split over two lines, the line break goes with the hyphen.
-# U+2028 is the app's own mark between table cells, so it stays.
-_SOFT_HYPHEN = re.compile("\u00ad+(?:[^\\S\u2028]+(?=[^\\W\\d_]))?")
+_UNSEEN = ("\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f"
+           "\ufe00-\ufe0f\ufeff")
+_INVISIBLE = re.compile(f"[{_UNSEEN}]")
+_LETTER = "[^\\W\\d_]"
+_APOSTROPHES = "\u02bc\u02bb\u00b4\u2032`\uff07"
+# Where a word was split over two lines, the line break goes with the hyphen,
+# whatever unseen characters stand around either. U+2028 is the app's own mark
+# between table cells, so it stays. "*+" never retries: a long run of these
+# characters could otherwise be tried in every possible way.
+_HYPHEN = (f"\u00ad(?:(?:[^\\S\u2028]|[\u00ad{_UNSEEN}])*+(?={_LETTER}|['\u2018\u2019{_APOSTROPHES}])"
+           f"|[\u00ad{_UNSEEN}]*+)")
+_SOFT_HYPHEN = re.compile(_HYPHEN)
+# Another apostrophe between two letters, however many unseen characters are
+# between it and them.
 _LETTER_APOSTROPHE = re.compile(
-    "(?<=[^\\W\\d_])[\u02bc\u02bb\u00b4\u2032`\uff07](?=[^\\W\\d_])"
-    "|(?<=[\u0300-\u036f])[\u02bc\u02bb\u00b4\u2032`\uff07](?=[^\\W\\d_])")
+    f"(?:{_LETTER}|[\u0300-\u036f])(?:{_HYPHEN}|[{_UNSEEN}])*+([{_APOSTROPHES}])"
+    f"(?=(?:{_HYPHEN}|[{_UNSEEN}])*+{_LETTER})")
 _JAMO = re.compile("[\u1100-\u11ff]+")
 
 
@@ -58,7 +66,8 @@ def normalise_mapped(text: str) -> Tuple[str, List[Tuple[int, int]]]:
     if text.isascii():
         return text, [(i, i + 1) for i in range(len(text))]
     # Before NFKC, which turns U+00B4 into a space and a loose accent.
-    text = _LETTER_APOSTROPHE.sub("'", text)
+    # One character for one, so every place below is a place in the original.
+    text = _LETTER_APOSTROPHE.sub(lambda m: m.group()[:-1] + "'", text)
     out: List[str] = []
     places: List[Tuple[int, int]] = []
     start, end = 0, len(text)
@@ -73,12 +82,14 @@ def normalise_mapped(text: str) -> Tuple[str, List[Tuple[int, int]]]:
             stop = jamo.end() if jamo else start + 1
             while True:
                 following = stop
-                while following < end and _INVISIBLE.match(text[following]):
+                while following < end and (
+                        text[following] == '\u00ad' or _INVISIBLE.match(text[following])):
                     following += 1
                 if following == end or not _is_mark(text[following]):
                     break
                 stop = following + 1
-            piece = _normalise_text(_INVISIBLE.sub('', text[start:stop]))
+            piece = _normalise_text(
+                _INVISIBLE.sub('', text[start:stop]).replace('\u00ad', ''))
             if _stands_apart(c):
                 piece = GAP + piece + GAP
         out.append(piece)
@@ -90,6 +101,11 @@ def normalise_mapped(text: str) -> Tuple[str, List[Tuple[int, int]]]:
 def normalise(text: str) -> str:
     """The text as detection reads it, with GAP where the page had more."""
     return normalise_mapped(text)[0]
+
+
+def without_unseen(text: str) -> str:
+    """The text without soft hyphens or anything else that takes no room."""
+    return _INVISIBLE.sub('', _SOFT_HYPHEN.sub('', text))
 
 
 def name_text(name: str) -> str:

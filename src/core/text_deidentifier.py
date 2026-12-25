@@ -188,13 +188,19 @@ def _readings(text: str) -> List[str]:
     Not shared with replacement on purpose. If the two ever disagree about how
     a name is stored, this is what stops the file passing.
     """
-    text = re.sub(f"[{_OTHER_APOSTROPHES}`](?=[^\\W\\d_])", "'", text)
+    # The order matters. What is unseen goes first, so it cannot stand between
+    # a hyphen and its line break or an apostrophe and its letter. Folding is
+    # last, because it turns U+00B4 into a space and a loose accent.
     readings = []
     for hyphen, unseen in product(('', ' '), repeat=2):
-        reading = re.sub(r'\u00ad+(?:\s+(?=[^\W\d_]))?', hyphen, text)
         reading = ''.join(
-            unseen if unicodedata.category(c) == 'Cf' or '\ufe00' <= c <= '\ufe0f'
-            or c == '\u034f' else c for c in reading)
+            unseen if c != '\u00ad' and (
+                unicodedata.category(c) == 'Cf' or '\ufe00' <= c <= '\ufe0f' or c == '\u034f')
+            else c for c in text)
+        reading = re.sub(
+            f"\u00ad(?:[\\s\u00ad]*+(?=[^\\W\\d_]|['‘’{_OTHER_APOSTROPHES}`])|\u00ad*+)",
+            hyphen, reading)
+        reading = re.sub(f"[{_OTHER_APOSTROPHES}`](?=[^\\W\\d_])", "'", reading)
         readings.append(unicodedata.normalize('NFKC', reading))
     return list(dict.fromkeys(readings))
 
