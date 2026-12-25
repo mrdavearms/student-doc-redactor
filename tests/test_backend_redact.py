@@ -183,10 +183,12 @@ def test_detect_internal_error_returns_clean_500():
     assert "Detection failed" in detail
 
 
-def test_detect_bad_path_still_returns_400():
+def test_detect_bad_path_still_returns_400(tmp_path):
     """A genuine client error (missing file) must remain a 400, not become a 500."""
     resp = client.post("/api/pii/detect", json={
-        "pdf_paths": ["/no/such/file.pdf"],
+        # Not "/no/such/file.pdf": without a drive letter that is a relative
+        # path on Windows, which is refused earlier, with a 403.
+        "pdf_paths": [str(tmp_path / "no-such-file.pdf")],
         "student_name": "Joe Bloggs",
         "parent_names": [],
         "family_names": [],

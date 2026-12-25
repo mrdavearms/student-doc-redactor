@@ -45,7 +45,7 @@ class TestPrivateProfile:
         assert len(env_args) == 1, cmd
         uri = env_args[0].split('=', 1)[1]
         assert uri.startswith('file://')
-        profile = Path(uri[len('file://'):])
+        profile = Path.from_uri(uri)
         assert profile.is_relative_to(document_converter._temp_root())
         assert not profile.is_relative_to(tmp_path)
         # Before the mode flags, where soffice expects bootstrap variables.
@@ -141,7 +141,7 @@ class TestLockedProfile:
 
         def fake_run(cmd, **kwargs):
             uri = [a for a in cmd if a.startswith('-env:UserInstallation=')][0]
-            profile = Path(uri.split('=', 1)[1][len('file://'):])
+            profile = Path.from_uri(uri.split('=', 1)[1])
             xcu = profile / 'user' / 'registrymodifications.xcu'
             seen['text'] = xcu.read_text(encoding='utf-8') if xcu.exists() else None
             return SimpleNamespace(returncode=1, stdout='', stderr='x')
