@@ -151,6 +151,9 @@ export interface DocumentResult {
   earlier_output_exists?: boolean;
   earlier_output_name?: string | null;
   earlier_output_names?: string[];
+  /** Why the copy has another name than expected: a file with that name
+   *  appeared in the output folder during the run. */
+  output_name_note?: string | null;
 }
 
 /** How far the current run has got. `page` is null when it is not known. */
@@ -181,6 +184,11 @@ export interface RedactionResults {
   ocr_warnings: { filename: string; count: number }[];
   cancelled: boolean;
   output_folder_holds_originals: boolean;
+  /** Set when the log could not be saved, so it is only in `log_content`. */
+  log_warning?: string | null;
+  /** Copies an earlier run left half checked in the output folder. Names may
+   *  still be readable in them. */
+  leftover_unverified_files?: string[];
 }
 
 export interface DeidentifyDocumentResult {

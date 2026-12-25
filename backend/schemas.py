@@ -220,6 +220,9 @@ class DocumentResultResponse(BaseModel):
     earlier_output_exists: bool = False
     earlier_output_name: Optional[str] = None
     earlier_output_names: List[str] = []
+    # Why the copy has another name than expected: a file with that name
+    # appeared in the output folder during the run.
+    output_name_note: Optional[str] = None
 
 
 class OcrWarning(BaseModel):
@@ -245,6 +248,10 @@ class RedactionResultsResponse(BaseModel):
     ocr_warnings: List[OcrWarning]
     cancelled: bool = False
     output_folder_holds_originals: bool = False
+    # Set when the log could not be saved (log_path is None).
+    log_warning: Optional[str] = None
+    # Names of half-checked copies an earlier run left in the output folder.
+    leftover_unverified_files: List[str] = []
 
 
 # ── De-identification ────────────────────────────────────────────────────

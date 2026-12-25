@@ -943,11 +943,14 @@ def _redact(req: RedactRequest) -> RedactionResultsResponse:
                     earlier_output_exists=r.earlier_output_exists,
                     earlier_output_name=r.earlier_output_name,
                     earlier_output_names=r.earlier_output_names,
+                    output_name_note=r.output_name_note,
                 )
                 for r in results.document_results
             ],
             log_content=results.log_content,
             log_path=str(results.log_path) if results.log_path else None,
+            log_warning=results.log_warning,
+            leftover_unverified_files=results.leftover_unverified_files,
             total_documents=results.total_documents,
             successfully_redacted=results.successfully_redacted,
             verification_failures=[
