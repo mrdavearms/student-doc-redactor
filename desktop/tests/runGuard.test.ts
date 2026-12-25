@@ -1,6 +1,7 @@
+import { EventEmitter } from 'events';
 import { describe, it, expect } from 'vitest';
 // @ts-expect-error — plain CJS module, loaded directly by the Electron main process.
-import { createRunGuard, quitDialogOptions, choseToQuit } from '../electron/runGuard.cjs';
+import { createRunGuard, quitDialogOptions, choseToQuit, forgetRunWithPage } from '../electron/runGuard.cjs';
 
 describe('createRunGuard', () => {
   it('lets the app close freely when nothing is running', () => {
@@ -42,6 +43,29 @@ describe('createRunGuard', () => {
     guard.reset();
     expect(guard.shouldAsk()).toBe(false);
   });
+});
+
+describe('forgetRunWithPage', () => {
+  it.each(['did-finish-load', 'render-process-gone'])('forgets the run on %s', (event) => {
+    const guard = createRunGuard();
+    const page = new EventEmitter();
+    forgetRunWithPage(page, guard);
+    guard.setRunInProgress(true);
+    page.emit(event);
+    expect(guard.shouldAsk()).toBe(false);
+    // The page that replaces it can start a run of its own.
+    guard.setRunInProgress(true);
+    expect(guard.shouldAsk()).toBe(true);
+  });
+});
+
+it('asks again for a new run when an earlier "Quit anyway" did not close the app', () => {
+  const guard = createRunGuard();
+  guard.setRunInProgress(true);
+  guard.confirmQuit();
+  guard.setRunInProgress(false);
+  guard.setRunInProgress(true);
+  expect(guard.shouldAsk()).toBe(true);
 });
 
 describe('the question', () => {

@@ -15,9 +15,11 @@ const { isAllowedNavigation } = require('./navigation.cjs');
 const { isPermissionAllowed } = require('./permissions.cjs');
 const { newNonce, healthHeaders, isOwnBackend } = require('./backendIdentity.cjs');
 const { buildMenuTemplate } = require('./menu.cjs');
-const { createRunGuard, quitDialogOptions, choseToQuit } = require('./runGuard.cjs');
-const { windowPreferences } = require('./windowSettings.cjs');
-const { backendTempEnv, createRoot, removeRoot, sweepStale } = require('./tempRoot.cjs');
+const { createRunGuard, forgetRunWithPage, quitDialogOptions, choseToQuit } = require('./runGuard.cjs');
+const { windowPreferences, turnOffSpellchecker } = require('./windowSettings.cjs');
+const { backendTempEnv, claimRoot, createRoot, removeRoot, sweepStale, UNOWNED_MIN_AGE_MS } = require('./tempRoot.cjs');
+const { appendBounded } = require('./errorLog.cjs');
+const { createShutdown } = require('./shutdown.cjs');
 const os = require('os');
 const { nextStartupStep, STARTUP_TIMEOUT_MESSAGE } = require('./startupWait.cjs');
 const {
@@ -42,9 +44,17 @@ const {
   prepareMacUpdate,
   readStagedUpdate,
   cleanStagingDir,
-  readBundleId,
+  bundleReaders,
+  clearStaleSwapLock,
+  recoverMissingApp,
   writeSwapScript,
+  UPDATE_REJECTED,
 } = require('./macUpdateInstaller.cjs');
+
+const { createSwapLauncher } = require('./macSwap.cjs');
+const {
+  STATE_NAME, readState, writeState, isBlocked, settleAttempt, decideOffer,
+} = require('./updateState.cjs');
 
 // Per-session shared secret between the renderer and the Python backend.
 // Passed to the backend via env and handed to the renderer over IPC (NOT via
@@ -68,15 +78,17 @@ let updateCheckInterval = null;
 // Knows whether a run is in progress, so closing the app can ask first.
 const runGuard = createRunGuard();
 let quitQuestion = null;
-// Set once a macOS update has been downloaded and staged beside the installed
-// app. Holds the arguments the swap script needs; see macUpdate.cjs.
-let pendingMacUpdate = null;
 // Guards against a second 568 MB download while the first is still running.
 let macUpdateInFlight = false;
-// The last install attempt failed. The user can still press "Restart &
-// install", but quitting does not try again by itself in this session.
-let previousSwapFailed = false;
+// What the macOS updater remembers between launches; see updateState.cjs.
+let updateState = {};
+// Promise of what reviewLastMacInstall() found; started before the engine is.
+let macReview = null;
 const QUIT_INSTALL_TIMEOUT_MS = 10000;
+// How long the signature check may take (about a second is normal). At quit it
+// must fit inside the limit above; after the button the user is waiting for it.
+const QUIT_SIGNATURE_TIMEOUT_MS = 6000;
+const BUTTON_SIGNATURE_TIMEOUT_MS = 30000;
 // Set once the health check has passed and the app page is being loaded. Before
 // that, a backend exit is a STARTUP failure and is reported by waitForBackend
 // with a more useful message than the generic "engine stopped" dialog.
@@ -268,8 +280,9 @@ function startBackend() {
       : path.join(resourcesPath, 'bundled-python', 'bin', 'python3');
   }
 
-  sweepStale(os.tmpdir(), '');
+  sweepStale(os.tmpdir(), '', { unownedMinAgeMs: UNOWNED_MIN_AGE_MS });
   conversionRoot = createRoot(os.tmpdir());
+  claimRoot(conversionRoot, process.pid);
   const rootForThisBackend = conversionRoot;
 
   console.log(`Starting backend: ${pythonPath} -m uvicorn backend.main:app --port ${BACKEND_PORT}`);
@@ -370,6 +383,8 @@ function createWindow() {
   // The app is light-only. Without this, Windows 11 in dark mode paints a dark
   // title bar over it.
   nativeTheme.themeSource = 'light';
+  // See windowSettings.cjs: the Windows spellchecker downloads dictionaries.
+  turnOffSpellchecker(session.defaultSession);
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 750,
@@ -381,9 +396,6 @@ function createWindow() {
     backgroundColor: '#F7F5F0',
     webPreferences: windowPreferences(path.join(__dirname, 'preload.cjs')),
   });
-
-  // See windowSettings.cjs: the Windows spellchecker downloads dictionaries.
-  session.defaultSession.setSpellCheckerEnabled(false);
 
   // The app asks for no camera, microphone, location or notification access.
   // The one allowance is the clipboard write behind every Copy button; see
@@ -423,9 +435,7 @@ function createWindow() {
     askThenQuit();
   });
 
-  // A page that reloaded or crashed has lost its run, and cannot say so itself.
-  mainWindow.webContents.on('did-finish-load', () => runGuard.reset());
-  mainWindow.webContents.on('render-process-gone', () => runGuard.reset());
+  forgetRunWithPage(mainWindow.webContents, runGuard);
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -474,6 +484,21 @@ function macSelfUpdateBlockedReason() {
   });
 }
 
+/** Add a line to the local error log. Fixed wording only: never a path or a name. */
+function recordError(entry) {
+  try {
+    const line = JSON.stringify({ ...entry, recordedAt: new Date().toISOString() }) + '\n';
+    appendBounded(path.join(app.getPath('userData'), 'error.log'), line);
+  } catch (err) {
+    console.error('Failed to write error log:', err);
+  }
+}
+
+function logUpdateProblem(message) {
+  console.error(message);
+  recordError({ source: 'update', message });
+}
+
 /** Send to the renderer, tolerating a window that has since been closed. */
 function sendToWindow(channel, ...args) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -481,29 +506,60 @@ function sendToWindow(channel, ...args) {
   }
 }
 
-/**
- * Read and clear the marker the swap script writes when it fails.
- *
- * Everything the script does happens after this process has exited with stdio
- * discarded, so without this a failed swap is completely invisible — the old
- * app just relaunches and silently re-downloads the same update forever.
- */
-function reportPreviousSwapFailure() {
-  const markerPath = path.join(app.getPath('userData'), FAILURE_MARKER_NAME);
-  let reason = null;
+const updateStatePath = () => path.join(app.getPath('userData'), STATE_NAME);
+
+function saveUpdateState(state) {
+  updateState = state;
   try {
-    reason = fs.readFileSync(markerPath, 'utf8').trim();
-    fs.unlinkSync(markerPath);
-  } catch {
-    return; // No marker: the last swap either succeeded or never ran.
+    writeState(updateStatePath(), state);
+  } catch (err) {
+    logUpdateProblem(`Could not save the update state (${err.code})`);
   }
-  if (!reason) return;
-  console.error(`Previous update did not install: ${reason}`);
-  previousSwapFailed = true;
-  // The window does not exist yet at this point in startup.
-  app.whenReady().then(() => {
-    setTimeout(() => sendToWindow('update-error', reason), 3000);
+}
+
+/** Do not install or download this version again unless the user asks. */
+function blockUpdate(version) {
+  saveUpdateState({ ...updateState, failedVersion: version });
+}
+
+/** Read and clear the marker the swap script writes when it fails, or null. */
+function takeSwapFailure() {
+  const markerPath = path.join(app.getPath('userData'), FAILURE_MARKER_NAME);
+  try {
+    const reason = fs.readFileSync(markerPath, 'utf8').trim();
+    fs.unlinkSync(markerPath);
+    return reason || null;
+  } catch {
+    return null; // No marker: the last swap either succeeded or never ran.
+  }
+}
+
+/**
+ * Find out at launch how the last macOS install went, wherever this copy was
+ * opened from. Everything the swap script does happens after the app has exited
+ * with stdio discarded, so without this a failed swap is invisible and the same
+ * update is downloaded and fails again, forever.
+ * @returns {Promise<{clear: boolean, failure: string | null}>} clear: false when
+ *   a staging folder still holds the only copy of the app
+ */
+async function reviewLastMacInstall() {
+  const saved = readState(updateStatePath());
+  updateState = saved;
+  // First, and before anything clears a staging folder.
+  if (saved.attempt) {
+    const outcome = await recoverMissingApp(saved.attempt.appPath, BUNDLE_ID);
+    if (outcome !== 'nothing') {
+      logUpdateProblem(`The app was missing after an interrupted install: ${outcome}`);
+    }
+    // Keep the attempt on record, and touch nothing, until it can be put back.
+    if (outcome === 'failed') return { clear: false, failure: null };
+  }
+  const { state, failure } = settleAttempt(saved, {
+    currentVersion: app.getVersion(), failure: takeSwapFailure(),
   });
+  if (JSON.stringify(state) !== JSON.stringify(saved)) saveUpdateState(state);
+  if (failure) logUpdateProblem(`Previous update did not install: ${failure}`);
+  return { clear: true, failure };
 }
 
 /** Re-adopt an update staged before an earlier quit, or clear it if unusable. */
@@ -513,7 +569,7 @@ async function adoptStagedUpdate() {
   // Only a strictly NEWER version is adopted: a leftover older update must
   // never be swapped in over a newer copy the user installed by hand.
   if (staged && isNewerVersion(staged.version, app.getVersion())) {
-    pendingMacUpdate = { ...staged, appPath };
+    macSwap.setPending({ ...staged, appPath });
     console.log(`Re-using update ${staged.version} staged earlier`);
   } else {
     await cleanStagingDir(appPath);
@@ -535,6 +591,7 @@ async function runMacSelfUpdate(info) {
   const staged = await prepareMacUpdate({
     appPath: installedAppPath(),
     version: info.version,
+    currentVersion: app.getVersion(),
     asset,
     downloadUrl,
     tempDir: app.getPath('temp'),
@@ -542,49 +599,36 @@ async function runMacSelfUpdate(info) {
     onProgress: (percent) => sendToWindow('download-progress', percent),
   });
 
-  pendingMacUpdate = { ...staged, appPath: installedAppPath() };
+  macSwap.setPending({ ...staged, appPath: installedAppPath() });
   sendToWindow('update-downloaded', staged.version);
 }
 
 /**
- * Check the staged macOS update once more and start the script that installs
- * it after this process exits. Used by "Restart & install" (which reopens the
- * app) and by an ordinary quit (which does not).
+ * Installs the staged macOS update, for "Restart & install" (which reopens the
+ * app) and for an ordinary quit (which does not).
  *
  * The swap cannot happen from inside the running bundle, so it is handed to a
- * detached script that waits for this process to exit, replaces the app
- * (keeping a backup to roll back to) and, if asked, relaunches it.
- *
- * @returns {Promise<{ok: true} | {ok: false, message: string}>}
+ * detached script that waits for this process to exit, replaces the app and, if
+ * asked, relaunches it. macSwap.cjs makes sure that happens at most once.
  */
-async function launchMacSwap({ relaunch }) {
+const macSwap = createSwapLauncher({
   // Paths come from where the app is installed, never from staged.json.
-  const { appPath } = pendingMacUpdate;
-  const decision = await decideRestart({
-    appPath, bundleId: BUNDLE_ID, exists: fs.existsSync, readBundleId,
+  decide: ({ appPath }, { relaunch }) => decideRestart({
+    appPath, bundleId: BUNDLE_ID, currentVersion: app.getVersion(), exists: fs.existsSync,
+    ...bundleReaders(relaunch ? BUTTON_SIGNATURE_TIMEOUT_MS : QUIT_SIGNATURE_TIMEOUT_MS),
     lstat: fs.lstatSync, uid: typeof process.getuid === 'function' ? process.getuid() : null,
-  });
-  if (decision.action === 'abort') {
-    console.error(`Staged update not installed: ${decision.message}`);
-    pendingMacUpdate = null;
-    if (decision.clean) await cleanStagingDir(appPath);
-    return { ok: false, message: decision.message };
-  }
-  const { scriptPath, stagedApp, backupPath, stagingDir } = decision.paths;
-  try {
+  }),
+  prepare: async ({ stagingDir, scriptPath }, { version, appPath }) => {
+    if (!(await clearStaleSwapLock(stagingDir))) {
+      throw Object.assign(new Error('An install is already under way'), { code: 'BUSY' });
+    }
     // Rewrite the script from our own text so an edited swap.sh is never run.
     await writeSwapScript(scriptPath, buildSwapScript());
-  } catch (err) {
-    console.error('Could not prepare the update installer:', err.message);
-    pendingMacUpdate = null;
-    await cleanStagingDir(appPath);
-    return { ok: false, message: 'The downloaded update could not be verified.' };
-  }
-
-  const userData = app.getPath('userData');
-  let child;
-  try {
-    child = spawn(
+    saveUpdateState({ ...updateState, attempt: { version, appPath } });
+  },
+  start: ({ scriptPath, stagedApp, backupPath, stagingDir }, { appPath }, { relaunch }) => {
+    const userData = app.getPath('userData');
+    const child = spawn(
       '/bin/bash',
       [
         scriptPath, String(process.pid), appPath, stagedApp, backupPath, stagingDir,
@@ -593,38 +637,37 @@ async function launchMacSwap({ relaunch }) {
       ],
       { detached: true, stdio: 'ignore' }
     );
-  } catch (err) {
-    console.error('Could not start the update installer:', err.message);
-    return { ok: false, message: 'The update could not be started.' };
-  }
-  // A spawn failure surfaces asynchronously; if it fires before we quit, the
-  // app stays open and says so rather than closing into nothing.
-  child.on('error', (err) => {
-    console.error('Update installer failed to start:', err.message);
-    sendToWindow('update-error', 'The update could not be started.');
-  });
-  child.unref();
-  pendingMacUpdate = null; // never start a second swap for the same quit
-  return { ok: true };
-}
+    child.unref();
+    // Only a script that is really running may be left to it: otherwise the app
+    // would close and nothing would ever reopen it.
+    return new Promise((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', reject);
+    });
+  },
+  refuse: async ({ version, appPath }, reason) => {
+    logUpdateProblem(`Downloaded update not installed: ${reason}`);
+    blockUpdate(version);
+    if (!(await cleanStagingDir(appPath))) logUpdateProblem('The refused update could not be deleted');
+  },
+  log: (reason) => logUpdateProblem(`Downloaded update kept for later: ${reason}`),
+});
 
 /**
  * Install a staged macOS update as the app closes, as Windows already does.
  * Without this only the "Restart & install" button installs it, so a release
  * whose screen is broken would strand Mac users on that release.
  */
-async function installStagedUpdateOnQuit() {
-  if (!shouldInstallOnQuit({
-    platform: process.platform,
-    pending: pendingMacUpdate,
-    currentVersion: app.getVersion(),
-    previousSwapFailed,
-  })) return;
-  // Bounded, so a check that hangs can never stop the app from closing.
-  await Promise.race([
-    launchMacSwap({ relaunch: false }),
-    new Promise((resolve) => setTimeout(resolve, QUIT_INSTALL_TIMEOUT_MS)),
-  ]);
+function installStagedUpdateOnQuit() {
+  return macSwap.installOnQuit({
+    timeoutMs: QUIT_INSTALL_TIMEOUT_MS,
+    allowed: (pending) => shouldInstallOnQuit({
+      platform: process.platform,
+      pending,
+      currentVersion: app.getVersion(),
+      previousSwapFailed: isBlocked(updateState, pending.version),
+    }),
+  });
 }
 
 function setupAutoUpdater() {
@@ -635,20 +678,23 @@ function setupAutoUpdater() {
   // let electron-updater DETECT the update and install it ourselves — see
   // macUpdate.cjs. autoDownload stays off on both branches of the Mac path.
   const canAutoUpdate = process.platform === 'win32';
-  const macBlockedReason = macSelfUpdateBlockedReason();
+  let macBlockedReason = macSelfUpdateBlockedReason();
   autoUpdater.autoDownload = canAutoUpdate;
   autoUpdater.autoInstallOnAppQuit = canAutoUpdate;
 
   if (process.platform === 'darwin') {
-    if (macBlockedReason) {
-      console.log(`macOS self-update unavailable: ${macBlockedReason}`);
-    } else {
-      reportPreviousSwapFailure();
-      // Adopt an update staged before a previous quit rather than deleting it.
-      // Deleting unconditionally meant anyone who postponed the restart
-      // re-downloaded ~568 MB on every single launch, forever.
-      adoptStagedUpdate().catch(() => {});
-    }
+    if (macBlockedReason) console.log(`macOS self-update unavailable: ${macBlockedReason}`);
+    macReview
+      .then(({ clear, failure }) => {
+        // The page has only just been asked to load.
+        if (failure) setTimeout(() => sendToWindow('update-error', failure), 3000);
+        if (!clear) macBlockedReason = 'the installed app is waiting to be restored';
+        // Adopt an update staged before a previous quit rather than deleting it.
+        // Deleting unconditionally meant anyone who postponed the restart
+        // re-downloaded ~568 MB on every single launch, forever.
+        if (!macBlockedReason) return adoptStagedUpdate();
+      })
+      .catch((err) => logUpdateProblem(`Could not review the last update (${err.code || err.name})`));
   }
 
   autoUpdater.on('update-available', (info) => {
@@ -661,25 +707,22 @@ function setupAutoUpdater() {
     }
 
     if (process.platform === 'darwin' && !macBlockedReason) {
-      // Already staged — either earlier in this session or before a relaunch.
-      // Re-answering "ready" keeps the daily re-check from knocking the banner
-      // back to "downloading" and re-fetching half a gigabyte.
-      if (pendingMacUpdate && pendingMacUpdate.version === info.version) {
-        sendToWindow('update-downloaded', pendingMacUpdate.version);
+      const step = decideOffer({
+        offered: info.version, staged: macSwap.version(), installing: macSwap.installing(),
+        downloading: macUpdateInFlight, state: updateState,
+      });
+      if (step === 'ready') {
+        // Re-answering "ready" keeps the daily re-check from knocking the banner
+        // back to "downloading" and re-fetching half a gigabyte.
+        sendToWindow('update-downloaded', macSwap.version());
         return;
       }
-      // A newer version arrived while one is already staged. Keep what we have:
-      // re-staging deletes the working update FIRST, so a failed download would
-      // lose a perfectly installable one. The newer version is picked up after
-      // the pending one is applied.
-      if (pendingMacUpdate) {
-        console.log(
-          `Update ${info.version} deferred — ${pendingMacUpdate.version} is already staged`
-        );
-        sendToWindow('update-downloaded', pendingMacUpdate.version);
+      if (step === 'manual') {
+        console.log(`Update ${info.version} failed to install before, so it is not downloaded again`);
+        sendToWindow('update-available-manual', info.version);
         return;
       }
-      if (macUpdateInFlight) {
+      if (step === 'downloading') {
         // Must not return silently: a manual "Check for Updates" leaves the UI
         // in `checking` and it reports a bogus "are you connected?" error.
         sendToWindow('update-available', info.version);
@@ -688,11 +731,17 @@ function setupAutoUpdater() {
 
       // Show the same downloading UI Windows gets, then do the work ourselves.
       macUpdateInFlight = true;
+      macSwap.setPending(null); // the download clears the staging folder
       sendToWindow('update-available', info.version);
       runMacSelfUpdate(info)
         .catch((err) => {
           console.error('macOS self-update failed:', err.message);
-          pendingMacUpdate = null;
+          // It arrived intact and still cannot be used, so fetching it again
+          // at every launch would not help.
+          if (err.code === UPDATE_REJECTED) {
+            logUpdateProblem(err.message);
+            blockUpdate(info.version);
+          }
           sendToWindow('update-available-manual', info.version);
         })
         .finally(() => {
@@ -810,8 +859,9 @@ ipcMain.handle('restart-and-install', async () => {
   // Ask before the installer is started: it waits for this app to exit, so it
   // must never be running while the user decides to stay.
   if (!(await mayQuit())) return;
-  if (pendingMacUpdate) {
-    const { ok, message } = await launchMacSwap({ relaunch: true });
+  if (process.platform === 'darwin') {
+    const { ok, busy, message } = await macSwap.launch({ relaunch: true });
+    if (busy) return; // a second press; the first is dealing with it
     if (!ok) {
       sendToWindow('update-error', message);
       return;
@@ -839,17 +889,7 @@ ipcMain.handle('get-app-version', () => {
   return app.getVersion();
 });
 
-ipcMain.handle('log-error', async (_event, payload) => {
-  try {
-    const path = require('path');
-    const { appendBounded } = require('./errorLog.cjs');
-    const logPath = path.join(app.getPath('userData'), 'error.log');
-    const line = JSON.stringify({ ...payload, recordedAt: new Date().toISOString() }) + '\n';
-    appendBounded(logPath, line);
-  } catch (err) {
-    console.error('Failed to write error log:', err);
-  }
-});
+ipcMain.handle('log-error', (_event, payload) => recordError(payload));
 
 // ── App lifecycle ─────────────────────────────────────────────────────
 
@@ -875,6 +915,12 @@ if (!app.requestSingleInstanceLock()) {
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
     createWindow();
+    // Before the engine, so a copy whose engine is broken still puts back an
+    // app that went missing.
+    if (process.platform === 'darwin' && !isDev) {
+      macReview = reviewLastMacInstall();
+      macReview.catch(() => {}); // reported by setupAutoUpdater()
+    }
 
     try {
       startBackend();
@@ -930,30 +976,20 @@ function stopBackend() {
   });
 }
 
-// Everything that must finish before the app goes: stop the backend, then hand
-// a staged macOS update to its installer. Every wait inside is bounded.
-let shutdown = null;
-let shutdownDone = false;
-app.on('before-quit', (event) => {
-  // Before anything is stopped: the user may choose to keep working.
-  if (!app.isQuitting && runGuard.shouldAsk()) {
-    event.preventDefault();
-    askThenQuit();
-    return;
-  }
-  app.isQuitting = true;
-  if (updateCheckInterval) {
+// The order of all this, and why, is in shutdown.cjs. Every wait is bounded.
+app.on('before-quit', createShutdown({
+  isQuitting: () => !!app.isQuitting,
+  shouldAsk: () => runGuard.shouldAsk(),
+  ask: askThenQuit,
+  onQuitting: () => {
+    app.isQuitting = true;
     clearInterval(updateCheckInterval);
     updateCheckInterval = null;
-  }
-  if (shutdownDone || (!shutdown && !backendProcess && !pendingMacUpdate)) return;
-  event.preventDefault();
-  if (shutdown) return; // already under way; it quits when it is done
-  shutdown = stopBackend()
-    .then(installStagedUpdateOnQuit)
-    .catch((err) => console.error('Problem while closing:', err.message))
-    .then(() => {
-      shutdownDone = true;
-      app.quit();
-    });
-});
+  },
+  hasWork: () => !!backendProcess || macSwap.hasWork(),
+  stopBackend,
+  installUpdate: installStagedUpdateOnQuit,
+  quit: () => app.quit(),
+  forceExit: () => app.exit(0),
+  log: (message) => console.error('Problem while closing:', message),
+}));

@@ -270,7 +270,52 @@ describe('staged name is fixed', () => {
 describe('decideRestart', () => {
   const appPath = '/Applications/Redaction Tool 2.app';
   const p = stagingPaths(appPath);
-  const base = { appPath, bundleId: BUNDLE_ID };
+  const runnable = (o = {}) => ({ isFile: () => true, size: 100, mode: 0o100755, ...o });
+  const base = {
+    appPath, bundleId: BUNDLE_ID, currentVersion: '1.9.7',
+    readBundleVersion: async () => '1.10.0',
+    statExecutable: async () => runnable(),
+    verifySignature: async () => 'valid',
+  };
+  const good = { ...base, exists: () => true, readBundleId: async () => BUNDLE_ID };
+
+  // staged.json says which version is staged. It is a text file; the bundle is
+  // what would actually be installed, so the bundle is what gets asked.
+  it.each(['1.0.0', '1.9.7', '1.10.0-', ''])('refuses a bundle that really is version "%s"', async (v) => {
+    const r = await decideRestart({ ...good, readBundleVersion: async () => v });
+    expect(r).toMatchObject({ action: 'abort', clean: true, reason: 'not newer than the running version' });
+  });
+
+  it.each([
+    ['is a folder or a link', runnable({ isFile: () => false })],
+    ['is empty', runnable({ size: 0 })],
+    ['may not be run', runnable({ mode: 0o100644 })],
+  ])('refuses a bundle whose program %s', async (_name, st) => {
+    const r = await decideRestart({ ...good, statExecutable: async () => st });
+    expect(r).toMatchObject({ action: 'abort', clean: true, reason: 'the program file is missing or damaged' });
+  });
+
+  it('refuses a bundle whose program is missing', async () => {
+    const r = await decideRestart({ ...good, statExecutable: async () => { throw new Error('ENOENT'); } });
+    expect(r).toMatchObject({ action: 'abort', clean: true });
+  });
+
+  it('refuses a bundle that no longer matches its own signature', async () => {
+    const r = await decideRestart({ ...good, verifySignature: async () => 'invalid' });
+    expect(r).toMatchObject({ action: 'abort', clean: true, reason: 'the contents do not match the signature' });
+  });
+
+  it('leaves a good copy for next time when the signature check runs out of time', async () => {
+    const r = await decideRestart({ ...good, verifySignature: async () => 'unknown' });
+    expect(r.action).toBe('later');
+    expect(r.clean).toBeFalsy();
+  });
+
+  it('refuses when any check was left out', async () => {
+    for (const missing of ['currentVersion', 'readBundleVersion', 'statExecutable', 'verifySignature']) {
+      expect(await decideRestart({ ...good, [missing]: undefined })).toMatchObject({ action: 'abort' });
+    }
+  });
 
   it('installs when files exist and the bundle id matches, for any installed name', async () => {
     const r = await decideRestart({
@@ -387,6 +432,25 @@ describe('buildSwapScript', () => {
   });
 });
 
+describe('buildSwapScript — one step, one script', () => {
+  const script = buildSwapScript();
+  it('tries the one-step exchange before the two moves', () => {
+    const exchange = script.indexOf('if exchange; then');
+    expect(exchange).toBeGreaterThan(-1);
+    expect(exchange).toBeLessThan(script.indexOf('/bin/mv -- "$TARGET" "$BACKUP"'));
+  });
+  it('takes the lock before it looks at anything else', () => {
+    const lock = script.indexOf('/bin/mkdir "$LOCK"');
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(script.indexOf('kill -0 "$PID"'));
+  });
+  it('holds the helper in single quotes, so it must contain none', () => {
+    const helper = /-l JavaScript -e '([^\n]*)' "\$STAGED"/.exec(script)?.[1];
+    expect(helper).toContain('renamex_np');
+    expect(helper).not.toContain("'");
+  });
+});
+
 describe('shouldInstallOnQuit', () => {
   const ready = {
     platform: 'darwin',
@@ -416,6 +480,34 @@ describe('shouldInstallOnQuit', () => {
   it('does not retry by itself in a session that began with a failed install', () => {
     expect(shouldInstallOnQuit({ ...ready, previousSwapFailed: true })).toBe(false);
   });
+});
+
+describe.skipIf(process.platform !== 'darwin')('swap scripts running together', () => {
+  it('never lose the app', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-race-'));
+    try {
+      const file = join(dir, 'swap.sh');
+      writeFileSync(file, buildSwapScript());
+      const results = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+        const target = join(dir, `${i}`, 'Redaction Tool.app');
+        const p = stagingPaths(target);
+        mkdirSync(target, { recursive: true });
+        writeFileSync(join(target, 'v'), 'OLD');
+        mkdirSync(p.stagedApp, { recursive: true });
+        writeFileSync(join(p.stagedApp, 'v'), 'NEW');
+        const app = spawn('/bin/sleep', ['0.3']);
+        const swap = () => new Promise((r) => spawn('/bin/bash', [
+          file, String(app.pid), target, p.stagedApp, p.backupPath, p.stagingDir,
+          join(dir, 'log'), join(dir, `marker${i}`), 'no-relaunch',
+        ]).on('exit', r));
+        await Promise.all([swap(), swap(), swap()]);
+        return existsSync(join(target, 'v')) ? readFileSync(join(target, 'v'), 'utf8') : 'NO APP';
+      }));
+      expect(results).toEqual(Array(8).fill('NEW'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 });
 
 describe('buildSwapScript — installing on quit', () => {

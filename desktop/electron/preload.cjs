@@ -3,7 +3,22 @@
  * Exposes minimal APIs to the renderer process.
  */
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+/**
+ * Where a dropped file is on disk, or '' if that cannot be told. A sandboxed
+ * preload can only require 'electron', so this lives here and is tested by
+ * running this file (see preload.test.ts).
+ */
+function getPathForFile(file) {
+  if (!file || typeof file !== 'object' || typeof file.name !== 'string') return '';
+  try {
+    const found = webUtils.getPathForFile(file);
+    return typeof found === 'string' ? found : '';
+  } catch {
+    return '';
+  }
+}
 
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
@@ -12,6 +27,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   selectFile: () => ipcRenderer.invoke('select-file'),
   saveFileAs: (defaultPath, kind) => ipcRenderer.invoke('save-file-as', defaultPath, kind),
+  getPathForFile,
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   // Call with true when a redact or de-identify run starts and false when it
   // ends (finished, failed or cancelled). While true, closing the app asks.

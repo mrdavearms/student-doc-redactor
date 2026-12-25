@@ -5,6 +5,7 @@
  * Runs against a fake app path in a temp directory, so nothing in
  * /Applications is touched and no bogus update can be clicked.
  */
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -89,6 +90,55 @@ console.log('== cleanStagingDir removes the folder ==');
 stage(good);
 await installer.cleanStagingDir(appPath);
 check('staging removed', fs.existsSync(stagingDir), 'false');
+
+console.log('== A lock left by a script that was killed is cleared; a live one is not ==');
+const lock = path.join(stagingDir, 'swap.lock');
+const lockWith = (pid, ageMs = 0) => {
+  stage(good);
+  fs.mkdirSync(lock);
+  if (pid !== null) fs.writeFileSync(path.join(lock, 'pid'), String(pid));
+  const then = new Date(Date.now() - ageMs);
+  fs.utimesSync(lock, then, then);
+};
+const dead = spawnSync('/usr/bin/true').pid;
+const HOUR = 60 * 60 * 1000;
+stage(good);
+check('no lock', await installer.clearStaleSwapLock(stagingDir), 'true');
+lockWith(process.pid);
+check('script still running', await installer.clearStaleSwapLock(stagingDir), 'false');
+check('its lock is left alone', fs.existsSync(lock), 'true');
+lockWith(null);
+check('made this moment, no number yet', await installer.clearStaleSwapLock(stagingDir), 'false');
+lockWith(dead);
+check('script is dead', await installer.clearStaleSwapLock(stagingDir), 'true');
+check('only the lock is removed', `${fs.existsSync(lock)} ${fs.existsSync(stagedApp)}`, 'false true');
+lockWith(process.pid, HOUR);
+check('number reused by something else', await installer.clearStaleSwapLock(stagingDir), 'true');
+
+console.log('== An app lost between the two moves is put back at the next launch ==');
+const backup = path.join(stagingDir, 'previous.app');
+const interrupted = ({ id = BUNDLE_ID, program = true } = {}) => {
+  stage(good);
+  fs.chmodSync(stagingDir, 0o700);
+  fs.rmSync(appPath, { recursive: true, force: true });
+  fs.mkdirSync(path.join(backup, 'Contents', 'MacOS'), { recursive: true });
+  fs.writeFileSync(path.join(backup, 'Contents', 'Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>${id}</string>
+    <key>CFBundleExecutable</key><string>Redaction Tool</string></dict></plist>`);
+  if (program) fs.writeFileSync(path.join(backup, 'Contents', 'MacOS', 'Redaction Tool'), 'x', { mode: 0o755 });
+};
+interrupted();
+check('put back', await installer.recoverMissingApp(appPath, BUNDLE_ID), 'restored');
+check('at the installed path', fs.existsSync(path.join(appPath, 'Contents', 'MacOS', 'Redaction Tool')), 'true');
+check('nothing to do the second time', await installer.recoverMissingApp(appPath, BUNDLE_ID), 'nothing');
+interrupted();
+fs.mkdirSync(appPath);
+check('an app already there is never replaced', await installer.recoverMissingApp(appPath, BUNDLE_ID), 'nothing');
+check('and the backup stays', fs.existsSync(backup), 'true');
+interrupted({ id: 'com.someone.else' });
+check('a different application is not put there', await installer.recoverMissingApp(appPath, BUNDLE_ID), 'failed');
+interrupted({ program: false });
+check('nor a copy without its program', await installer.recoverMissingApp(appPath, BUNDLE_ID), 'failed');
 
 console.log(`\npersistence: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

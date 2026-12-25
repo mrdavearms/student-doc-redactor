@@ -13,6 +13,8 @@ function createRunGuard() {
     /** Returns false, changing nothing, when the renderer sent a non-boolean. */
     setRunInProgress(value) {
       if (typeof value !== 'boolean') return false;
+      // A new run is a new question, even if an earlier "Quit anyway" fell through.
+      if (value && !running) confirmed = false;
       running = value;
       return true;
     },
@@ -22,6 +24,12 @@ function createRunGuard() {
     /** The page reloaded or the engine died, so there is no run left to protect. */
     reset() { running = false; },
   };
+}
+
+/** A page that reloaded or crashed has lost its run, and cannot say so itself. */
+function forgetRunWithPage(webContents, guard) {
+  webContents.on('did-finish-load', () => guard.reset());
+  webContents.on('render-process-gone', () => guard.reset());
 }
 
 const BUTTONS = ['Keep working', 'Quit anyway'];
@@ -41,4 +49,4 @@ function quitDialogOptions() {
 
 const choseToQuit = (response) => BUTTONS[response] === 'Quit anyway';
 
-module.exports = { createRunGuard, quitDialogOptions, choseToQuit };
+module.exports = { createRunGuard, forgetRunWithPage, quitDialogOptions, choseToQuit };

@@ -26,10 +26,27 @@ const {
   stagedUpdateIsUsable,
   stagingIsTrusted,
   stagingPaths,
+  isRunnableFile,
+  judgeBundle,
+  SWAP_LOCK_NAME,
   STAGED_APP_NAME,
 } = require('./macUpdate.cjs');
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Electron's `fs` presents app.asar as a folder, so it cannot delete a tree
+ * with a packaged app in it. 'original-fs' is the same module without that.
+ * It exists only inside Electron; the checks run in plain Node.
+ */
+function unpatchedFs() {
+  try {
+    return require('original-fs');
+  } catch {
+    return fs;
+  }
+}
+const deleteTree = (dir) => unpatchedFs().promises.rm(dir, { recursive: true, force: true });
 
 // Redirect budget for the GitHub release download (github.com → release-assets.githubusercontent.com).
 const MAX_REDIRECTS = 5;
@@ -41,6 +58,10 @@ const REQUIRED_FREE_BYTES = 3 * 1024 * 1024 * 1024;
 // ~1 GB `ditto` reports nothing, so without these staging ticks a slow disk
 // makes a perfectly successful update report itself as timed out.
 const DOWNLOAD_PROGRESS_CEILING = 90;
+// Nobody is waiting on this one, unlike the same check at quit (main.cjs).
+const STAGING_SIGNATURE_TIMEOUT_MS = 80000;
+/** `code` of the error for a release that downloaded properly but must not be installed. */
+const UPDATE_REJECTED = 'UPDATE_REJECTED';
 const STAGE_PROGRESS = { mounted: 92, copied: 96, verified: 98 };
 
 /**
@@ -216,6 +237,38 @@ async function readPlistKey(appPath, key) {
 const readBundleVersion = (appPath) => readPlistKey(appPath, 'CFBundleShortVersionString');
 const readBundleId = (appPath) => readPlistKey(appPath, 'CFBundleIdentifier');
 
+/** lstat the program the bundle says it runs. Throws if it names no plain file. */
+async function statExecutable(appPath) {
+  const name = await readPlistKey(appPath, 'CFBundleExecutable');
+  if (!name || name.startsWith('.') || name !== path.basename(name)) throw new Error('No program file');
+  return fsp.lstat(path.join(appPath, 'Contents', 'MacOS', name));
+}
+
+/**
+ * Ask macOS whether every file in the bundle is the one that was signed.
+ * About a second for this app (~1 GB, 6,400 files). A check that runs out of
+ * time, or could not be started, is 'unknown' rather than 'invalid'.
+ * @returns {Promise<'valid' | 'invalid' | 'unknown'>}
+ */
+async function verifySignature(appPath, timeoutMs) {
+  try {
+    await execFileAsync('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], {
+      timeout: timeoutMs, killSignal: 'SIGKILL',
+    });
+    return 'valid';
+  } catch (err) {
+    return typeof err.code === 'number' && !err.killed ? 'invalid' : 'unknown';
+  }
+}
+
+/** The readers judgeBundle() needs, with a time limit for the slow one. */
+const bundleReaders = (signatureTimeoutMs) => ({
+  readBundleId,
+  readBundleVersion,
+  statExecutable,
+  verifySignature: (appPath) => verifySignature(appPath, signatureTimeoutMs),
+});
+
 /**
  * Create the staging folder ourselves: a plain mkdir (it fails if anything is
  * already there), then confirm with lstat that it is a real directory, not a
@@ -269,13 +322,77 @@ async function writeSwapScript(scriptPath, text) {
   await fsp.writeFile(scriptPath, text, { mode: 0o755, flag: 'wx' });
 }
 
+// A swap script waits a minute for the app, and a little longer for others.
+const SWAP_LOCK_MAX_MS = 10 * 60 * 1000;
+
+/**
+ * Clear the lock of a swap script that was killed (a power cut, say), so the
+ * next install is not refused for ever. Called just before starting a script,
+ * when no other can be starting: launches are one at a time (macSwap.cjs) and
+ * so is the app itself. Removes only the lock folder.
+ * @returns {Promise<boolean>} false when a script really is still at work
+ */
+async function clearStaleSwapLock(stagingDir, now = Date.now()) {
+  const lock = path.join(stagingDir, SWAP_LOCK_NAME);
+  let made;
+  try {
+    made = (await fsp.lstat(lock)).mtimeMs;
+  } catch {
+    return true; // no lock
+  }
+  if (now - made < SWAP_LOCK_MAX_MS) {
+    const pid = Number(await fsp.readFile(path.join(lock, 'pid'), 'utf8').catch(() => ''));
+    // No number yet: the script may have made the folder this very moment.
+    if (!pid && now - made < 10000) return false;
+    try {
+      if (pid) {
+        process.kill(pid, 0);
+        return false;
+      }
+    } catch {
+      // Not running.
+    }
+  }
+  await fsp.rm(lock, { recursive: true, force: true });
+  return true;
+}
+
+/**
+ * Put back an app that an interrupted install left in the staging folder: the
+ * fallback in the swap script moves the old app out before the new one in, and
+ * a power cut between the two leaves nothing at the installed path. A missing
+ * app cannot start itself, so this runs whenever ANY copy starts, for example
+ * the one on the disk image. `appPath` is where the update was being installed.
+ * @returns {Promise<'nothing' | 'restored' | 'failed'>} 'failed' means the only
+ *   copy is still in the staging folder, which must then not be cleared.
+ */
+async function recoverMissingApp(appPath, expectedBundleId) {
+  const { stagingDir, backupPath } = stagingPaths(appPath);
+  const statOf = (p) => fsp.lstat(p).catch(() => null);
+  if (await statOf(appPath)) return 'nothing';
+  const backup = await statOf(backupPath);
+  if (!backup) return 'nothing';
+  try {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+    if (!stagingIsTrusted([await statOf(stagingDir)], uid) || !backup.isDirectory()) return 'failed';
+    if ((await readBundleId(backupPath)) !== expectedBundleId) return 'failed';
+    if (!isRunnableFile(await statExecutable(backupPath))) return 'failed';
+    await fsp.rename(backupPath, appPath);
+    return 'restored';
+  } catch {
+    // A swap script may have finished the job while we were looking.
+    return (await statOf(appPath)) ? 'nothing' : 'failed';
+  }
+}
+
 /**
  * Delete a staging folder. It holds a full copy of the app — around a gigabyte
  * — so this runs whenever the staged content is not reusable.
+ * @returns {Promise<boolean>} false if it is still there
  */
 async function cleanStagingDir(appPath) {
   const stagingDir = path.join(path.dirname(appPath), STAGING_DIR_NAME);
-  await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+  return deleteTree(stagingDir).then(() => true, () => false);
 }
 
 /**
@@ -283,7 +400,7 @@ async function cleanStagingDir(appPath) {
  * Throws on any problem; the caller falls back to the manual-download prompt.
  */
 async function prepareMacUpdate({
-  appPath, version, asset, downloadUrl, tempDir, expectedBundleId, onProgress,
+  appPath, version, currentVersion, asset, downloadUrl, tempDir, expectedBundleId, onProgress,
 }) {
   const parentDir = path.dirname(appPath);
   const stagingDir = path.join(parentDir, STAGING_DIR_NAME);
@@ -299,7 +416,7 @@ async function prepareMacUpdate({
 
   // Start from clean: a half-finished staging folder from an earlier attempt
   // would leave a stale .app for the swap script to move into place.
-  await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+  await deleteTree(stagingDir).catch(() => {});
   await makeStagingDir(stagingDir);
 
   // A private 0700 directory, so the download path is neither predictable nor
@@ -328,22 +445,17 @@ async function prepareMacUpdate({
       ? await stageFromZip(downloadPath, stagingDir, onProgress)
       : await stageFromDmg(downloadPath, stagingDir, onProgress);
 
-    // The identity check is the strict one: it is what stops a mis-picked or
-    // substituted image installing as this app. The version is belt-and-braces
-    // — the checksum already pinned the bytes to this release — and is NOT
-    // fatal, because `mac.bundleShortVersion` or a pre-release tag can
-    // legitimately make it differ from the release version.
-    const stagedBundleId = await readBundleId(stagedApp);
-    if (expectedBundleId && stagedBundleId !== expectedBundleId) {
-      throw new Error(
-        `The downloaded update is a different application (${stagedBundleId}), so it was not installed`
-      );
-    }
-    const stagedVersion = await readBundleVersion(stagedApp).catch(() => null);
-    if (stagedVersion && stagedVersion !== version) {
-      console.warn(
-        `Staged bundle reports version ${stagedVersion}, expected ${version} — continuing on identity match`
-      );
+    // Look at what was unpacked before offering it. The bundle's own version
+    // may differ from the release's (`mac.bundleShortVersion`, a pre-release
+    // tag), so it only has to be newer than the app that is running.
+    const { verdict, reason } = await judgeBundle({
+      app: stagedApp, bundleId: expectedBundleId, currentVersion,
+      ...bundleReaders(STAGING_SIGNATURE_TIMEOUT_MS),
+    });
+    if (verdict !== 'ok') {
+      const err = new Error(`The downloaded update was not usable: ${reason}`);
+      if (verdict === 'bad') err.code = UPDATE_REJECTED;
+      throw err;
     }
     if (onProgress) onProgress(STAGE_PROGRESS.verified);
 
@@ -352,7 +464,7 @@ async function prepareMacUpdate({
 
     const staged = {
       version,
-      bundleId: stagedBundleId,
+      bundleId: expectedBundleId,
       stagedApp,
       scriptPath,
       backupPath: path.join(stagingDir, 'previous.app'),
@@ -363,7 +475,7 @@ async function prepareMacUpdate({
     await fsp.writeFile(stagedMarkerPath(appPath), JSON.stringify(staged, null, 2), 'utf8');
     return staged;
   } catch (err) {
-    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    await deleteTree(stagingDir).catch(() => {});
     throw err;
   } finally {
     await fsp.rm(downloadDir, { recursive: true, force: true }).catch(() => {});
@@ -381,4 +493,9 @@ module.exports = {
   stageFromZip,
   readBundleVersion,
   readBundleId,
+  bundleReaders,
+  clearStaleSwapLock,
+  recoverMissingApp,
+  verifySignature,
+  UPDATE_REJECTED,
 };
