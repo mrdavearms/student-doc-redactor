@@ -61,7 +61,11 @@ function Mentions({ label, mentions }: { label: string; mentions: LooseMention[]
 export default function RestoreNames() {
   const navigateTo = useStore((s) => s.navigateTo);
   // Came from a finished de-identify run (files or pasted text)? Go back to it.
-  const hasResults = useStore((s) => s.deidentifyResults !== null || s.pasteOutput !== null);
+  // Only the result the finish screen would show counts: a leftover from the
+  // other kind of input led to "Processing not complete."
+  const hasResults = useStore((s) => (s.inputMode === 'paste'
+    ? s.pasteOutput !== null
+    : s.workflowMode === 'deidentify' && s.deidentifyResults !== null));
 
   const [nameKey, setNameKey] = useState<{ key: NameKey; conflicts: string[]; skippedLines: number[] } | null>(null);
   const [keyText, setKeyText] = useState('');

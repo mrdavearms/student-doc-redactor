@@ -264,6 +264,7 @@ describe('RestoreNames: privacy and getting there', () => {
     await user.click(screen.getByRole('button', { name: /back to the start/i }));
     expect(useStore.getState().currentScreen).toBe('mode_selection');
     first.unmount();
+    useStore.getState().setInputMode('paste');
     useStore.getState().setPasteOutput({ text: '[Student]', replacements: 1, leftovers: [] });
     render(<RestoreNames />);
     await user.click(screen.getByRole('button', { name: /back to your results/i }));
