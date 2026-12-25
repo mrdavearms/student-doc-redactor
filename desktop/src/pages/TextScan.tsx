@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, ArrowLeft } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { useStore } from '../store';
 import { digest } from '../lib/digest';
 import { api } from '../api';
 import { useDetection } from '../hooks/useDetection';
+import { Alert, Button, PageHeader, Progress } from '../components/ui';
 
 /**
  * What this screen actually knows happened, independent of the shared
@@ -44,7 +45,7 @@ export default function TextScan() {
       // rather than left to look like a freeze.
       message: 'Reading your text and looking for personal information. '
         + "The first scan after opening the app takes about 7 seconds longer "
-        + "while the language model loads — that's expected, not a freeze.",
+        + "while the name finder loads. That's expected, not a freeze.",
       run: (names, signal) =>
         api.detectText({ text: pastedText, ...names }, { signal }),
     }).then((outcome) => {
@@ -85,39 +86,34 @@ export default function TextScan() {
   // button), so they cannot reliably describe what THIS mount's scan did.
   // `status` starts at 'running' and is only ever updated from the settled
   // outcome of the detection call this screen itself started (see the effect
-  // above), so it can't claim a scan finished when one never ran.
-  const subtitle = loading
-    ? 'Reading your text and looking for personal information.'
+  // above), so it never claims a scan finished when one never ran.
+  const problem = loading
+    ? null
     : status === 'failed'
       ? 'The scan could not finish. See the message above, or go back and try again.'
       : status === 'declined'
-        ? 'No scan was run — you chose not to re-scan after changing your details. Go back to review them.'
+        ? 'No scan was run, because you chose not to scan again after changing your details. Go back to review them.'
         : status === 'no_text'
           ? "There's no text to scan. Go back and paste some text first."
-          : 'Scan finished.';
+          : null;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">Scanning your text</h2>
-        <p className="text-sm text-slate-500 mt-1">{subtitle}</p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        className="mb-0"
+        title="Scanning your text"
+        lead="Looking for personal information. Your text stays on this computer."
+      />
 
-      {loading && (
-        <div className="flex items-center gap-3 text-sm text-slate-500 bg-white rounded-xl border border-slate-200 p-5">
-          <RefreshCw size={16} className="animate-spin text-primary-500" />
-          Scanning…
-        </div>
+      {problem ? (
+        <Alert tone="warning">{problem}</Alert>
+      ) : (
+        <Progress label="Reading your text…" />
       )}
 
-      <div className="pt-2">
-        <button
-          onClick={() => { abortDetection(); navigateTo('folder_selection'); }}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors"
-        >
-          <ArrowLeft size={16} /> Back
-        </button>
-      </div>
+      <Button variant="secondary" onClick={() => { abortDetection(); navigateTo('folder_selection'); }}>
+        <ArrowLeft size={16} aria-hidden="true" /> Back
+      </Button>
     </div>
   );
 }

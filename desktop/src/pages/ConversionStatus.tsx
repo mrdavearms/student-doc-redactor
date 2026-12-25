@@ -1,14 +1,13 @@
 import { useEffect, useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import {
-  CheckCircle, XCircle, AlertTriangle, FileText, ArrowRight, ArrowLeft,
-  ChevronDown, ChevronUp, Lock, RefreshCw,
-} from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, TriangleAlert } from 'lucide-react';
 import { useStore } from '../store';
 import { basename } from '../lib/paths';
 import { api } from '../api';
 import { friendlyError } from '../lib/errorMessage';
 import { useDetection } from '../hooks/useDetection';
+import { dependencyRows } from '../lib/firstDependencies';
+import { namedSkipCount, skippedGroups } from '../lib/firstScreensContract';
+import { Alert, Badge, Button, Card, PageHeader, Progress, type BadgeTone } from '../components/ui';
 import type { DependencyStatus } from '../types';
 
 export default function ConversionStatus() {
@@ -22,7 +21,8 @@ export default function ConversionStatus() {
 
   const [deps, setDeps] = useState<DependencyStatus | null>(null);
   const [processing, setProcessing] = useState(false);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  // What failed on this screen. The shared error message can be dismissed.
+  const [problem, setProblem] = useState<'check' | 'prepare' | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const isFileMode = inputMode === 'file';
@@ -31,7 +31,10 @@ export default function ConversionStatus() {
 
   // Check dependencies on mount
   useEffect(() => {
-    api.checkDependencies().then(setDeps).catch((e) => setError(friendlyError(e)));
+    api.checkDependencies().then(setDeps).catch((e) => {
+      setProblem('check');
+      setError(friendlyError(e));
+    });
   }, [setError]);
 
   // Leaving this screen (the sidebar's "change pathway" link stays live
@@ -49,6 +52,7 @@ export default function ConversionStatus() {
     if (!deps) return;
     if (conversionResults && conversionFolderPath === sourceKey) return;
     setProcessing(true);
+    setProblem(null);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const work = isFileMode
@@ -57,7 +61,10 @@ export default function ConversionStatus() {
     work
       .then((r) => setConversionResults(r))
       .catch((e) => {
-        if (e.name !== 'AbortError') setError(friendlyError(e));
+        if (e.name !== 'AbortError') {
+          setProblem('prepare');
+          setError(friendlyError(e));
+        }
       })
       .finally(() => setProcessing(false));
     return () => ctrl.abort();
@@ -65,14 +72,13 @@ export default function ConversionStatus() {
       conversionFolderPath, setConversionResults, setError]);
 
   const results = conversionResults;
-  const toggle = (key: string) => setExpanded((s) => ({ ...s, [key]: !s[key] }));
 
   const handleContinue = async () => {
     if (!results) return;
     const allPdfs = [...results.pdf_files, ...results.converted_files];
     await runDetection({
       fingerprint: { pdfs: allPdfs },
-      message: 'Extracting text and detecting PII...',
+      message: 'Reading your documents and looking for personal information…',
       run: async (names, signal) => {
         try {
           return await api.detectPII({ pdf_paths: allPdfs, ...names }, { signal });
@@ -105,63 +111,62 @@ export default function ConversionStatus() {
     continueRef.current();
   }, [isFileMode, processing, results, sourceKey, autoAdvancedKey, setAutoAdvancedKey]);
 
+  // Only the two things this screen depends on; the name finder is Setup's job.
+  const rows = deps ? dependencyRows(deps).filter((r) => r.id !== 'names') : [];
+  const skipped = skippedGroups(results);
+  const skippedCount = namedSkipCount(skipped);
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">
-          {isFileMode ? 'Preparing Your Document' : 'Document Conversion'}
-        </h2>
-        <p className="text-sm text-slate-500 mt-1">
-          {isFileMode
-            ? 'Checking dependencies and preparing the document you selected.'
-            : 'Checking dependencies and converting Word documents to PDF.'}
-        </p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        className="mb-0"
+        title={isFileMode ? 'Preparing your document' : 'Preparing your documents'}
+        lead={isFileMode
+          ? 'Getting the document you chose ready to be checked.'
+          : 'Word documents are turned into PDFs so they can be checked.'}
+      />
 
-      {/* Dependencies */}
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="bg-white rounded-xl border border-slate-200 p-5"
-      >
-        <h3 className="text-sm font-medium text-slate-600 mb-3">Dependencies</h3>
-        {!deps ? (
-          <div className="flex items-center gap-2 text-sm text-slate-400">
-            <RefreshCw size={14} className="animate-spin" /> Checking...
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-3">
-            <StatusBadge ok={deps.libreoffice_ok} label={`LibreOffice: ${deps.libreoffice_message}`} />
-            <StatusBadge ok={deps.tesseract_ok} label={deps.tesseract_ok ? 'Tesseract OCR: Available' : 'Tesseract OCR: Not available'} warn={!deps.tesseract_ok} />
-          </div>
-        )}
+      {!deps ? (
+        problem !== 'check' && <Progress label="Checking what is installed…" />
+      ) : (
+        <ul aria-label="On this computer" className="space-y-1">
+          {rows.map((row) => (
+            <li key={row.id} className="flex gap-2 text-sm">
+              {row.ready
+                ? <Check size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-accent" />
+                : <TriangleAlert size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-warning" />}
+              <span className="text-muted">
+                <span className="font-semibold text-ink">{row.label}: {row.ready ? 'ready' : 'missing'}.</span>{' '}
+                {row.detail}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
 
-        {deps && !deps.can_convert_word && (
-          <div className="mt-3 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800 space-y-2">
-            <p className="font-medium">LibreOffice is needed to convert Word documents to PDF.</p>
-            <p>If your folder only contains PDF files, you can continue without it.</p>
-            <p>
-              To install: visit{' '}
-              <button
-                onClick={() => window.electronAPI?.openExternal?.('https://www.libreoffice.org/download/download-libreoffice/')}
-                className="text-primary-600 underline hover:text-primary-800"
-              >
-                libreoffice.org/download
-              </button>
-              , download the installer, and run it. No need to restart this app.
-            </p>
-          </div>
-        )}
-      </motion.section>
+      {deps && !deps.can_convert_word && (
+        <Alert tone="warning" title="LibreOffice is needed to open Word documents">
+          <p>If your folder only has PDF files, you can continue without it.</p>
+          <p>
+            To install it, visit{' '}
+            <button
+              type="button"
+              onClick={() => window.electronAPI?.openExternal?.('https://www.libreoffice.org/download/download-libreoffice/')}
+              className="min-h-6 text-accent underline hover:text-accent-strong"
+            >
+              libreoffice.org/download
+            </button>
+            , download the installer and run it. No need to restart this app.
+          </p>
+        </Alert>
+      )}
 
-      {/* Processing */}
       {processing && (
-        <div className="flex items-center justify-between py-4">
-          <div className="flex items-center gap-3 text-sm text-slate-500">
-            <RefreshCw size={16} className="animate-spin text-primary-500" />
-            {isFileMode ? 'Preparing document...' : 'Converting documents...'}
-          </div>
-          <button
+        <div className="flex items-end justify-between gap-4">
+          <Progress label={isFileMode ? 'Preparing your document…' : 'Preparing your documents…'} />
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => {
               if (confirm('Cancel document processing? You can restart from the previous step.')) {
                 abortRef.current?.abort();
@@ -169,108 +174,105 @@ export default function ConversionStatus() {
                 navigateTo('folder_selection');
               }
             }}
-            className="px-4 py-2 rounded-lg text-sm text-red-600 hover:bg-red-50 border border-red-200 transition-colors btn-press"
           >
             Cancel
-          </button>
+          </Button>
         </div>
       )}
 
-      {/* Results */}
+      {problem && !processing && !results && (
+        <Alert tone="danger">
+          {problem === 'check'
+            ? 'The app could not check what is installed, so nothing has been prepared. Go back and try again.'
+            : 'Your documents could not be prepared. Go back and try again.'}
+        </Alert>
+      )}
+
       {results && (
-        <motion.section
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="space-y-4"
-        >
-          {/* Metrics */}
-          <div className="grid grid-cols-4 gap-3">
-            <MetricCard label="Total Files" value={results.total_files} />
-            <MetricCard label="PDFs Ready" value={results.processable_count} color="emerald" />
-            <MetricCard label="Converted" value={results.converted_files.length} color="blue" />
-            <MetricCard label="Flagged" value={results.flagged_count} color={results.flagged_count > 0 ? 'amber' : 'slate'} />
-          </div>
+        <section aria-label="Results" className="space-y-3">
+          <dl className="grid grid-cols-4 gap-3">
+            <Metric label="Files found" value={results.total_files} />
+            <Metric label="Ready to check" value={results.processable_count} />
+            <Metric label="Converted from Word" value={results.converted_files.length} />
+            <Metric label="Need attention" value={results.flagged_count} warn={results.flagged_count > 0} />
+          </dl>
 
-          {/* File lists */}
-          {results.pdf_files.length > 0 && (
-            <Expandable
-              title={`Original PDFs (${results.pdf_files.length})`}
-              expanded={expanded.pdfs}
-              toggle={() => toggle('pdfs')}
-              icon={<FileText size={14} className="text-blue-400" />}
-            >
-              {results.pdf_files.map((p) => <FileRow key={p} path={p} />)}
-            </Expandable>
-          )}
-
-          {results.converted_files.length > 0 && (
-            <Expandable
-              title={`Converted from Word (${results.converted_files.length})`}
-              expanded={expanded.converted}
-              toggle={() => toggle('converted')}
-              icon={<CheckCircle size={14} className="text-emerald-400" />}
-            >
-              {results.converted_files.map((p) => <FileRow key={p} path={p} />)}
-            </Expandable>
+          {results.failed_conversions.length > 0 && (
+            <FileList title="Could not be prepared" count={results.failed_conversions.length} tone="danger" badge="Not checked" open>
+              <p className="mb-2 text-sm text-muted">
+                These files will not be checked or changed. Do not share them until you have checked them yourself.
+              </p>
+              <ul className="space-y-1">
+                {results.failed_conversions.map((f) => (
+                  <li key={f.path} className="text-sm text-muted">
+                    <FileName path={f.path} />: {f.reason}
+                  </li>
+                ))}
+              </ul>
+            </FileList>
           )}
 
           {results.password_protected.length > 0 && (
-            <Expandable
-              title={`Password Protected (${results.password_protected.length})`}
-              expanded={expanded.protected ?? true}
-              toggle={() => toggle('protected')}
-              icon={<Lock size={14} className="text-amber-400" />}
-              defaultExpanded
-            >
-              <p className="text-xs text-amber-600 mb-2">These files will be skipped. Unlock them manually if needed.</p>
-              {results.password_protected.map((p) => <FileRow key={p} path={p} />)}
-            </Expandable>
+            <FileList title="Password protected" count={results.password_protected.length} tone="warning" badge="Not checked" open>
+              <p className="mb-2 text-sm text-muted">
+                These files will be skipped. Remove the password, then start again to include them.
+              </p>
+              <Names items={results.password_protected} />
+            </FileList>
           )}
 
-          {results.failed_conversions.length > 0 && (
-            <Expandable
-              title={`Failed Conversions (${results.failed_conversions.length})`}
-              expanded={expanded.failed ?? true}
-              toggle={() => toggle('failed')}
-              icon={<XCircle size={14} className="text-red-400" />}
-              defaultExpanded
-            >
-              {results.failed_conversions.map((f) => (
-                <div key={f.path} className="text-xs text-slate-500 py-1">
-                  {fileName(f.path)}: <span className="text-red-500">{f.reason}</span>
-                </div>
-              ))}
-            </Expandable>
+          {skippedCount > 0 && (
+            <FileList title="Files not looked at" count={skippedCount} tone="warning" badge="Not checked" open>
+              {skipped.unsupported.length > 0 && (
+                <SkipGroup heading="Not a PDF or Word document" names={skipped.unsupported} />
+              )}
+              {skipped.subfolders.length > 0 && (
+                <SkipGroup heading="Folders inside your folder (their files were not opened)" names={skipped.subfolders} />
+              )}
+              {skipped.other.length > 0 && <SkipGroup heading="Other" names={skipped.other} />}
+            </FileList>
           )}
-        </motion.section>
+
+          {skipped.hiddenCount > 0 && (
+            <p className="text-sm text-muted">
+              {skipped.hiddenCount} hidden or temporary system file{skipped.hiddenCount === 1 ? ' was' : 's were'} also
+              left alone.
+            </p>
+          )}
+
+          {results.pdf_files.length > 0 && (
+            <FileList title="PDFs" count={results.pdf_files.length}>
+              <Names items={results.pdf_files} />
+            </FileList>
+          )}
+          {results.converted_files.length > 0 && (
+            <FileList title="Converted from Word" count={results.converted_files.length}>
+              <Names items={results.converted_files} />
+            </FileList>
+          )}
+        </section>
       )}
 
-      {/* No files */}
       {results && results.processable_count === 0 && (
-        <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">
+        <Alert tone="danger">
           {isFileMode
             ? 'That document could not be prepared. Check the details above, or go back and choose another file.'
-            : 'No files available for processing. Check your folder and try again.'}
-        </div>
+            : 'There are no files that can be checked. Look in your folder, then go back and try again.'}
+        </Alert>
       )}
 
-      {/* Navigation */}
-      <div className="flex justify-between pt-2">
-        <button
+      <div className="flex justify-between">
+        <Button
+          variant="secondary"
           onClick={() => { abortRef.current?.abort(); abortDetection(); setLoading(false); navigateTo('folder_selection'); }}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors"
         >
-          <ArrowLeft size={16} /> Back
-        </button>
+          <ArrowLeft size={16} aria-hidden="true" /> Back
+        </Button>
 
         {results && results.processable_count > 0 && (
-          <button
-            onClick={handleContinue}
-            className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium
-                       bg-primary-600 text-white hover:bg-primary-700 shadow-sm hover:shadow transition-all btn-press"
-          >
-            Continue <ArrowRight size={16} />
-          </button>
+          <Button onClick={handleContinue}>
+            Find personal information <ArrowRight size={16} aria-hidden="true" />
+          </Button>
         )}
       </div>
     </div>
@@ -279,67 +281,52 @@ export default function ConversionStatus() {
 
 /* ── Helpers ──────────────────────────────────────────────────────────── */
 
-function fileName(path: string) {
-  return basename(path);
-}
-
-function StatusBadge({ ok, label, warn }: { ok: boolean; label: string; warn?: boolean }) {
+function Metric({ label, value, warn }: { label: string; value: number; warn?: boolean }) {
   return (
-    <div className={`flex items-center gap-2 text-xs rounded-lg px-3 py-2 ${
-      ok ? 'bg-emerald-50 text-emerald-700' : warn ? 'bg-amber-50 text-amber-700' : 'bg-red-50 text-red-700'
+    <div className={`flex flex-col-reverse justify-end rounded-card border px-3 py-2 ${
+      warn ? 'border-warning bg-warning-tint' : 'border-line bg-surface'
     }`}>
-      {ok ? <CheckCircle size={14} /> : warn ? <AlertTriangle size={14} /> : <XCircle size={14} />}
-      {label}
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="m-0 font-serif text-lg font-semibold text-ink">{value}</dd>
     </div>
   );
 }
 
-function MetricCard({ label, value, color = 'slate' }: { label: string; value: number; color?: string }) {
-  const colors: Record<string, string> = {
-    slate: 'text-slate-800',
-    emerald: 'text-emerald-600',
-    blue: 'text-blue-600',
-    amber: 'text-amber-600',
-  };
-  return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4 text-center">
-      <p className={`text-2xl font-semibold ${colors[color] || colors.slate}`}>{value}</p>
-      <p className="text-[12px] text-slate-400 mt-1 uppercase tracking-wide">{label}</p>
-    </div>
-  );
-}
-
-function Expandable({
-  title, expanded, toggle, icon, children, defaultExpanded,
-}: {
-  title: string; expanded?: boolean; toggle: () => void;
-  icon: React.ReactNode; children: React.ReactNode; defaultExpanded?: boolean;
+function FileList({ title, count, tone, badge, open, children }: {
+  title: string; count: number; tone?: BadgeTone; badge?: string; open?: boolean; children: React.ReactNode;
 }) {
-  const isOpen = expanded ?? defaultExpanded ?? false;
   return (
-    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-      <button onClick={toggle} className="w-full flex items-center gap-2 px-4 py-3 text-sm text-slate-600 hover:bg-slate-50 transition-colors">
-        {icon}
-        <span className="flex-1 text-left font-medium">{title}</span>
-        {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-      </button>
-      <AnimatePresence>
-        {isOpen && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            className="overflow-hidden"
-          >
-            <div className="px-4 pb-3">{children}</div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    <Card className="p-0">
+      <details open={open}>
+        <summary className="flex min-h-10 cursor-pointer items-center gap-2 rounded-card px-4 py-2 text-sm font-semibold text-ink">
+          <span>{title} ({count})</span>
+          {badge && <Badge tone={tone}>{badge}</Badge>}
+        </summary>
+        <div className="max-h-56 overflow-y-auto px-4 pb-3" tabIndex={0} role="group" aria-label={title}>
+          {children}
+        </div>
+      </details>
+    </Card>
   );
 }
 
-function FileRow({ path }: { path: string }) {
-  return <p className="text-xs text-slate-500 py-0.5 pl-2">{fileName(path)}</p>;
+function FileName({ path }: { path: string }) {
+  return <span className="break-all font-mono text-ink">{basename(path)}</span>;
+}
+
+function Names({ items }: { items: string[] }) {
+  return (
+    <ul className="space-y-0.5">
+      {items.map((p) => <li key={p} className="text-sm"><FileName path={p} /></li>)}
+    </ul>
+  );
+}
+
+function SkipGroup({ heading, names }: { heading: string; names: string[] }) {
+  return (
+    <div className="mb-2">
+      <p className="text-sm font-semibold text-muted">{heading}</p>
+      <Names items={names} />
+    </div>
+  );
 }
