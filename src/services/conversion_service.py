@@ -31,6 +31,9 @@ class ConversionResults:
     converted_files: List[Path] = field(default_factory=list)
     failed_conversions: List[Tuple[Path, str]] = field(default_factory=list)
     password_protected: List[Path] = field(default_factory=list)
+    # Entries nobody looked at: [{'name': str, 'reason': 'unsupported_type' |
+    # 'subfolder' | 'hidden_or_lock'}]. Not in any of the counts below.
+    skipped_files: List[Dict[str, str]] = field(default_factory=list)
 
     @property
     def total_files(self) -> int:
@@ -90,6 +93,7 @@ class ConversionService:
             converted_files=raw['converted_files'],
             failed_conversions=raw['failed_conversions'],
             password_protected=raw['password_protected'],
+            skipped_files=raw['skipped_files'],
         )
 
     def process_folder(self, folder_path: Path) -> ConversionResults:
@@ -109,4 +113,5 @@ class ConversionService:
             converted_files=raw['converted_files'],
             failed_conversions=raw['failed_conversions'],
             password_protected=raw['password_protected'],
+            skipped_files=raw['skipped_files'],
         )
