@@ -9,6 +9,8 @@ declare global {
       selectFolder: () => Promise<string | null>;
       selectFile?: () => Promise<string | null>;
       saveFileAs?: (defaultPath?: string, kind?: 'pdf' | 'txt') => Promise<string | null>;
+      /** Path of a file dropped on the window, or '' if it has none. */
+      getPathForFile?: (file: File) => string;
       openExternal: (url: string) => Promise<void>;
       /** While true, closing the app asks for confirmation. Send false when the run ends. */
       setRunInProgress?: (value: boolean) => Promise<void>;
