@@ -3,7 +3,7 @@
  * Spawns the Python FastAPI backend and creates the app window.
  */
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const http = require('http');
@@ -76,8 +76,6 @@ let macUpdateInFlight = false;
 // The last install attempt failed. The user can still press "Restart &
 // install", but quitting does not try again by itself in this session.
 let previousSwapFailed = false;
-// The computer is restarting: a swap started now could be cut off half way.
-let systemShuttingDown = false;
 const QUIT_INSTALL_TIMEOUT_MS = 10000;
 // Set once the health check has passed and the app page is being loaded. Before
 // that, a backend exit is a STARTUP failure and is reported by waitForBackend
@@ -621,7 +619,6 @@ async function installStagedUpdateOnQuit() {
     pending: pendingMacUpdate,
     currentVersion: app.getVersion(),
     previousSwapFailed,
-    systemShuttingDown,
   })) return;
   // Bounded, so a check that hangs can never stop the app from closing.
   await Promise.race([
@@ -877,7 +874,6 @@ if (!app.requestSingleInstanceLock()) {
       appName: app.name,
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
-    powerMonitor.on('shutdown', () => { systemShuttingDown = true; });
     createWindow();
 
     try {

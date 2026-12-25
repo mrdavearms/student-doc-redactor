@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
@@ -393,7 +393,6 @@ describe('shouldInstallOnQuit', () => {
     pending: { version: '1.10.0' },
     currentVersion: '1.9.7',
     previousSwapFailed: false,
-    systemShuttingDown: false,
   };
 
   it('installs a newer staged update when the app quits', () => {
@@ -416,10 +415,6 @@ describe('shouldInstallOnQuit', () => {
 
   it('does not retry by itself in a session that began with a failed install', () => {
     expect(shouldInstallOnQuit({ ...ready, previousSwapFailed: true })).toBe(false);
-  });
-
-  it('does not start a swap while the computer is shutting down', () => {
-    expect(shouldInstallOnQuit({ ...ready, systemShuttingDown: true })).toBe(false);
   });
 });
 
@@ -468,5 +463,33 @@ describe('buildSwapScript — installing on quit', () => {
 
   it.skipIf(process.platform !== 'darwin')('restores the old app, without opening it, when the swap fails', () => {
     expect(run(['no-relaunch'], false)).toEqual({ version: 'OLD', opened: false, failed: true });
+  });
+
+  it.skipIf(process.platform !== 'darwin')('finishes even when a logout or shutdown asks it to stop', async () => {
+    // At shutdown macOS sends SIGTERM to every process just as the app exits.
+    // Stopping between the two moves would leave the user with no app.
+    const dir = mkdtempSync(join(tmpdir(), 'rt-swap-'));
+    try {
+      const target = join(dir, 'Redaction Tool.app');
+      const staging = join(dir, 'staging');
+      mkdirSync(target);
+      mkdirSync(join(staging, 'staged.app'), { recursive: true });
+      writeFileSync(join(staging, 'staged.app', 'v'), 'NEW');
+      const file = join(dir, 'swap.sh');
+      writeFileSync(file, buildSwapScript());
+      const app = spawn('/bin/sleep', ['30']);
+      const swap = spawn('/bin/bash', [
+        file, String(app.pid), target, join(staging, 'staged.app'), join(staging, 'previous.app'),
+        staging, join(dir, 'log'), join(dir, 'marker'), 'no-relaunch',
+      ]);
+      const done = new Promise((r) => swap.on('exit', (code, signal) => r({ code, signal })));
+      while (!existsSync(join(dir, 'log'))) await new Promise((r) => setTimeout(r, 20));
+      swap.kill('SIGTERM');
+      app.kill();
+      expect(await done).toEqual({ code: 0, signal: null });
+      expect(readFileSync(join(target, 'v'), 'utf8')).toBe('NEW');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

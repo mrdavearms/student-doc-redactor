@@ -144,6 +144,11 @@ PID="$1"; TARGET="$2"; STAGED="$3"; BACKUP="$4"; STAGING="$5"; LOG="$6"; MARKER=
 
 log()  { /bin/echo "[$(/bin/date +%Y-%m-%dT%H:%M:%S)] $*" >> "$LOG" 2>/dev/null; }
 fail() { log "FAILED: $*"; /bin/echo "$*" > "$MARKER" 2>/dev/null; }
+
+# A logout or shutdown sends SIGTERM just as the app exits. Stopping between the
+# two moves below would leave no app installed, so finish first.
+trap '' TERM HUP INT
+
 log "swap starting (pid $PID)"
 
 # Wait up to 60s for the old app to let go of its files.
@@ -268,15 +273,14 @@ function isNewerVersion(candidate, current) {
  *
  * Only a strictly newer version, checked again here although adoption checked
  * it too. decideRestart() then re-verifies the bundle itself, exactly as for
- * "Restart & install". Not after a failed attempt in the same session (an
- * install that always fails must not repeat by itself on every quit), and not
- * while the computer is shutting down, which could stop the swap half way.
+ * "Restart & install". Not after a failed attempt in the same session: an
+ * install that always fails must not repeat by itself on every quit.
  */
 function shouldInstallOnQuit({
-  platform, pending, currentVersion, previousSwapFailed, systemShuttingDown,
+  platform, pending, currentVersion, previousSwapFailed,
 }) {
   if (platform !== 'darwin' || !pending) return false;
-  if (previousSwapFailed || systemShuttingDown) return false;
+  if (previousSwapFailed) return false;
   return isNewerVersion(pending.version, currentVersion);
 }
 
