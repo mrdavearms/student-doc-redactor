@@ -4,7 +4,7 @@ import { useStore } from '../../store';
 import { api } from '../../api';
 import { friendlyError } from '../../lib/errorMessage';
 import {
-  countInText, findCoveringGroup, groupMatches, groupSelectionKeys,
+  countInText, detectedLines, findCoveringGroup, groupMatches, groupSelectionKeys, onLines,
 } from '../../lib/reviewGroups';
 import type { DocumentPII } from '../../types';
 
@@ -22,6 +22,7 @@ interface AddMissedItemProps {
   onBusyChange: (busy: boolean) => void;
 }
 
+// Pasted text is searched here, so this one is a true count of places.
 const places = (n: number) => `${n} ${n === 1 ? 'place' : 'places'}`;
 
 /** Add a text the app missed, to this document or to all of them. */
@@ -48,9 +49,9 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
     const covering = findCoveringGroup(groupMatches(target.matches), typed);
     if (covering) {
       setSelections(groupSelectionKeys([covering], path), true);
-      const found = covering.places.filter((p) => !p.manual).length;
+      const found = detectedLines(covering).length;
       return found > 0
-        ? `Already in the list, found in ${places(found)}. It is ticked, so it will be ${removed}.`
+        ? `Already in the list, found ${onLines(found)}. It is ticked, so it will be ${removed}.`
         : `Already added. It is ticked, so it will be ${removed} wherever it appears.`;
     }
 

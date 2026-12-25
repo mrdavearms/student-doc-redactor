@@ -2,7 +2,7 @@ import { memo, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Badge, Button, Checkbox } from '../ui';
 import { splitContext } from '../../lib/context';
-import { pagesPhrase, type GroupState, type ReviewGroup, type ReviewPlace } from '../../lib/reviewGroups';
+import { detectedLines, onLines, pagesPhrase, type GroupState, type ReviewGroup, type ReviewPlace } from '../../lib/reviewGroups';
 
 interface ReviewRowProps {
   group: ReviewGroup;
@@ -43,11 +43,11 @@ export const ReviewRow = memo(function ReviewRow({
   const placesId = useId();
   const box = useRef<HTMLInputElement>(null);
 
-  const detected = group.places.filter((p) => !p.manual);
+  const detected = detectedLines(group);
   const count = detected.length;
   const where = count === 0
     ? 'everywhere it appears'
-    : `${count} ${count === 1 ? 'place' : 'places'}${isPaste ? '' : `, ${pagesPhrase(group.pages)}`}`;
+    : `${onLines(count)}${isPaste ? '' : `, ${pagesPhrase(group.pages)}`}`;
 
   return (
     // content-visibility lets the browser skip rows that are off screen, so a
@@ -119,7 +119,7 @@ export const ReviewRow = memo(function ReviewRow({
               >
                 {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
                 <span>
-                  {open ? 'Hide places' : `Show all ${count} places`}{' '}
+                  {open ? 'Hide lines' : `Show all ${count} lines`}{' '}
                   <span className="sr-only">for {group.text}</span>
                 </span>
               </Button>

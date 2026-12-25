@@ -15,6 +15,21 @@ const state = () => useStore.getState();
 const box = (name: RegExp) => screen.getByRole('checkbox', { name });
 const summary = () => screen.getByTestId('review-summary').textContent;
 const announced = () => screen.getAllByRole('status').map((e) => e.textContent).join(' ');
+/** Detection reports a text once per line, however often it is on that line. */
+it('counts lines, never places, and one line once', async () => {
+  const twice = 'Mei Li sat with Mei  Li';
+  open('redact', [doc('c.pdf', [
+    match('Mei Li', { page_num: 2, context: twice }), match('Mei  Li', { page_num: 2, context: twice }),
+    match('Kim Vo'), match('Kim Vo', { line_num: 9 }),
+  ])]);
+  expect(box(/^Mei Li on 1 line, page 2$/)).toBeChecked();
+  expect(box(/^Kim Vo on 2 lines, page 1$/)).toBeChecked();
+  expect(screen.getAllByRole('button', { name: /^Show all/ })).toHaveLength(1);
+  await userEvent.type(screen.getByRole('textbox', { name: 'Text to remove' }), 'kim vo{Enter}');
+  expect((await screen.findAllByText(/Already in the list, found on 2 lines\./)).length).toBeGreaterThan(0);
+  expect(document.body.textContent).not.toMatch(/\d places?\b/);
+});
+
 const d = doc('a.pdf', [match('Mei Li'), match('Mei'), match('Li'), match('Mei  Li', { line_num: 4 })]);
 
 function open(mode: WorkflowMode = 'redact', documents = [d]) {

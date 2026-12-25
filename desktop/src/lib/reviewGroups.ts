@@ -302,6 +302,22 @@ export function kindCounts(groups: ReviewGroup[]): { kind: ReviewKind; count: nu
     .filter((k) => k.count > 0);
 }
 
+/**
+ * The places detection found, one per line. It reports a text once per line,
+ * so two mentions on one line are one place here: say "lines", not "places".
+ */
+export function detectedLines(group: ReviewGroup): ReviewPlace[] {
+  const seen = new Set<string>();
+  return group.places.filter((p) => {
+    const line = `${p.page}:${p.line}`;
+    if (p.manual || seen.has(line)) return false;
+    seen.add(line);
+    return true;
+  });
+}
+
+export const onLines = (n: number) => `on ${n} ${n === 1 ? 'line' : 'lines'}`;
+
 /** "page 3", "pages 1, 2 and 7", "pages 1 to 9 and 12". */
 export function pagesPhrase(pages: number[]): string {
   const sorted = [...new Set(pages)].sort((a, b) => a - b);
