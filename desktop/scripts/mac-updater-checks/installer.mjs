@@ -82,6 +82,45 @@ console.log('== Read identity + version off the staged bundle ==');
 check('CFBundleIdentifier', await installer.readBundleId(stagedApp), 'au.com.antigravity.redaction-tool');
 check('CFBundleShortVersionString', await installer.readBundleVersion(stagedApp), '9.9.9');
 
+console.log('== Only a complete, newer copy of this app may be installed ==');
+const { judgeBundle, BUNDLE_ID } = require(path.join(ELECTRON_DIR, 'macUpdate.cjs'));
+const judge = async (app, currentVersion = '1.0.0') => {
+  const { verdict, reason } = await judgeBundle({
+    app, bundleId: BUNDLE_ID, currentVersion, ...installer.bundleReaders(20000),
+  });
+  return reason ? `${verdict}: ${reason}` : verdict;
+};
+// A signed bundle needs a real program, so borrow a small one from the system.
+const signedCopy = (name, change = () => {}) => {
+  const copy = path.join(WORK, name);
+  execFileSync('/usr/bin/ditto', [stagedApp, copy]);
+  // The fake framework above is not signable, and is not what this is about.
+  fs.rmSync(path.join(copy, 'Contents', 'Frameworks'), { recursive: true });
+  const exe = path.join(copy, 'Contents', 'MacOS', 'Redaction Tool');
+  fs.copyFileSync('/bin/echo', exe);
+  fs.mkdirSync(path.join(copy, 'Contents', 'Resources'));
+  fs.writeFileSync(path.join(copy, 'Contents', 'Resources', 'engine.py'), 'print(1)');
+  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', copy], { stdio: 'ignore' });
+  change(copy, exe);
+  return copy;
+};
+check('complete and newer', await judge(signedCopy('ok.app')), 'ok');
+check('same version', await judge(signedCopy('same.app'), '9.9.9'), 'bad: not newer than the running version');
+check('older version', await judge(signedCopy('older.app'), '10.0.0'), 'bad: not newer than the running version');
+check('program deleted', await judge(signedCopy('gone.app', (_a, exe) => fs.rmSync(exe))),
+  'bad: the application could not be read');
+check('program is a link', await judge(signedCopy('link.app', (_a, exe) => {
+  fs.rmSync(exe); fs.symlinkSync('/bin/echo', exe);
+})), 'bad: the program file is missing or damaged');
+check('one file missing', await judge(signedCopy('gutted.app', (a) =>
+  fs.rmSync(path.join(a, 'Contents', 'Resources', 'engine.py')))),
+  'bad: the contents do not match the signature');
+check('one file changed', await judge(signedCopy('edited.app', (a) =>
+  fs.appendFileSync(path.join(a, 'Contents', 'Resources', 'engine.py'), '#'))),
+  'bad: the contents do not match the signature');
+check('no time to check is not a refusal',
+  await installer.verifySignature(signedCopy('slow.app'), 1), 'unknown');
+
 console.log('== No stale mount left behind ==');
 check('image detached',
   execFileSync('/sbin/mount').toString().includes('Redaction Tool Test') ? 'still-mounted' : 'detached',

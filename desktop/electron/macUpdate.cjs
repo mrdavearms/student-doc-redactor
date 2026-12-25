@@ -316,14 +316,58 @@ function stagingIsTrusted(entries, uid) {
   );
 }
 
+/** Can this lstat result be the program inside an app? */
+function isRunnableFile(st) {
+  return !!st && st.isFile() && st.size > 0 && (st.mode & 0o111) !== 0;
+}
+
 /**
- * Decide what "Restart & install" does. Pure: file checks are injected.
- * Returns { action: 'install', paths } or { action: 'abort', message, clean: true }.
- * Every abort asks for the staging folder to be deleted so an unusable ~1 GB
- * bundle is not re-adopted at the next launch.
+ * Look at the bundle itself, not at what staged.json says about it, and decide
+ * whether it may replace the running app. All reading is injected.
+ *
+ * The version matters most: staged.json once said 9.9.9 over a 1.0.0 bundle and
+ * the older app was installed. The program file and the signature catch a copy
+ * that something has partly deleted since it was unpacked. The signature is
+ * ad-hoc, so it proves the copy is COMPLETE and unaltered, not who made it.
+ *
+ * @returns {Promise<{verdict: 'ok' | 'bad' | 'unknown', reason?: string}>}
+ *   'unknown' means a check could not be finished, which is no reason to throw
+ *   a half-gigabyte download away.
  */
-async function decideRestart({ appPath, bundleId, exists, readBundleId, lstat, uid }) {
+async function judgeBundle({
+  app, bundleId, currentVersion,
+  readBundleId, readBundleVersion, statExecutable, verifySignature,
+}) {
+  const bad = (reason) => ({ verdict: 'bad', reason });
+  try {
+    if ((await readBundleId(app)) !== bundleId) return bad('a different application');
+    if (!isNewerVersion(await readBundleVersion(app), currentVersion)) {
+      return bad('not newer than the running version');
+    }
+    if (!isRunnableFile(await statExecutable(app))) {
+      return bad('the program file is missing or damaged');
+    }
+    const signature = await verifySignature(app);
+    if (signature === 'unknown') return { verdict: 'unknown', reason: 'the check did not finish in time' };
+    if (signature !== 'valid') return bad('the contents do not match the signature');
+    return { verdict: 'ok' };
+  } catch {
+    return bad('the application could not be read');
+  }
+}
+
+/**
+ * Decide whether the staged update may be installed, for "Restart & install"
+ * and for an ordinary quit alike. Pure: file checks are injected.
+ * Returns { action: 'install', paths }, or { action: 'abort', message, reason,
+ * clean: true }, or { action: 'later', message, reason } when the copy may be
+ * fine but could not be checked in time. Every abort asks for the staging
+ * folder to be deleted so an unusable ~1 GB bundle is not re-adopted at the
+ * next launch. `message` is for the user, `reason` for the log.
+ */
+async function decideRestart({ appPath, exists, lstat, uid, ...bundleChecks }) {
   const paths = stagingPaths(appPath);
+  const unverified = 'The downloaded update could not be verified.';
   if (lstat) {
     let entries;
     try {
@@ -332,16 +376,19 @@ async function decideRestart({ appPath, bundleId, exists, readBundleId, lstat, u
       entries = null;
     }
     if (!stagingIsTrusted(entries, uid === undefined ? null : uid)) {
-      return { action: 'abort', clean: true, message: 'The downloaded update could not be verified.' };
+      return { action: 'abort', clean: true, message: unverified, reason: 'the update folder is not private' };
     }
   }
   if (!exists(paths.scriptPath) || !exists(paths.stagedApp)) {
-    return { action: 'abort', clean: true, message: 'The downloaded update is no longer available.' };
+    return {
+      action: 'abort', clean: true,
+      message: 'The downloaded update is no longer available.', reason: 'files are missing',
+    };
   }
-  try {
-    if ((await readBundleId(paths.stagedApp)) !== bundleId) throw new Error('different application');
-  } catch {
-    return { action: 'abort', clean: true, message: 'The downloaded update could not be verified.' };
+  const { verdict, reason } = await judgeBundle({ app: paths.stagedApp, ...bundleChecks });
+  if (verdict === 'bad') return { action: 'abort', clean: true, message: unverified, reason };
+  if (verdict === 'unknown') {
+    return { action: 'later', message: 'The downloaded update could not be checked in time.', reason };
   }
   return { action: 'install', paths };
 }
@@ -351,6 +398,7 @@ module.exports = {
   NO_RELAUNCH,
   stagingIsTrusted,
   decideRestart,
+  judgeBundle,
   STAGED_APP_NAME,
   isNewerVersion,
   stagingPaths,

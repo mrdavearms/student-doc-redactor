@@ -18,6 +18,7 @@ const { buildMenuTemplate } = require('./menu.cjs');
 const { createRunGuard, forgetRunWithPage, quitDialogOptions, choseToQuit } = require('./runGuard.cjs');
 const { windowPreferences, turnOffSpellchecker } = require('./windowSettings.cjs');
 const { backendTempEnv, claimRoot, createRoot, removeRoot, sweepStale, UNOWNED_MIN_AGE_MS } = require('./tempRoot.cjs');
+const { appendBounded } = require('./errorLog.cjs');
 const { createShutdown } = require('./shutdown.cjs');
 const os = require('os');
 const { nextStartupStep, STARTUP_TIMEOUT_MESSAGE } = require('./startupWait.cjs');
@@ -43,7 +44,7 @@ const {
   prepareMacUpdate,
   readStagedUpdate,
   cleanStagingDir,
-  readBundleId,
+  bundleReaders,
   writeSwapScript,
 } = require('./macUpdateInstaller.cjs');
 
@@ -78,6 +79,10 @@ let macUpdateInFlight = false;
 // install", but quitting does not try again by itself in this session.
 let previousSwapFailed = false;
 const QUIT_INSTALL_TIMEOUT_MS = 10000;
+// How long the signature check may take (about a second is normal). At quit it
+// must fit inside the limit above; after the button the user is waiting for it.
+const QUIT_SIGNATURE_TIMEOUT_MS = 6000;
+const BUTTON_SIGNATURE_TIMEOUT_MS = 30000;
 // Set once the health check has passed and the app page is being loaded. Before
 // that, a backend exit is a STARTUP failure and is reported by waitForBackend
 // with a more useful message than the generic "engine stopped" dialog.
@@ -473,6 +478,21 @@ function macSelfUpdateBlockedReason() {
   });
 }
 
+/** Add a line to the local error log. Fixed wording only: never a path or a name. */
+function recordError(entry) {
+  try {
+    const line = JSON.stringify({ ...entry, recordedAt: new Date().toISOString() }) + '\n';
+    appendBounded(path.join(app.getPath('userData'), 'error.log'), line);
+  } catch (err) {
+    console.error('Failed to write error log:', err);
+  }
+}
+
+function logUpdateProblem(message) {
+  console.error(message);
+  recordError({ source: 'update', message });
+}
+
 /** Send to the renderer, tolerating a window that has since been closed. */
 function sendToWindow(channel, ...args) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -534,6 +554,7 @@ async function runMacSelfUpdate(info) {
   const staged = await prepareMacUpdate({
     appPath: installedAppPath(),
     version: info.version,
+    currentVersion: app.getVersion(),
     asset,
     downloadUrl,
     tempDir: app.getPath('temp'),
@@ -560,13 +581,16 @@ async function launchMacSwap({ relaunch }) {
   // Paths come from where the app is installed, never from staged.json.
   const { appPath } = pendingMacUpdate;
   const decision = await decideRestart({
-    appPath, bundleId: BUNDLE_ID, exists: fs.existsSync, readBundleId,
+    appPath, bundleId: BUNDLE_ID, currentVersion: app.getVersion(), exists: fs.existsSync,
+    ...bundleReaders(relaunch ? BUTTON_SIGNATURE_TIMEOUT_MS : QUIT_SIGNATURE_TIMEOUT_MS),
     lstat: fs.lstatSync, uid: typeof process.getuid === 'function' ? process.getuid() : null,
   });
-  if (decision.action === 'abort') {
-    console.error(`Staged update not installed: ${decision.message}`);
-    pendingMacUpdate = null;
-    if (decision.clean) await cleanStagingDir(appPath);
+  if (decision.action !== 'install') {
+    logUpdateProblem(`Downloaded update not installed: ${decision.reason}`);
+    if (decision.clean) {
+      pendingMacUpdate = null;
+      await cleanStagingDir(appPath);
+    }
     return { ok: false, message: decision.message };
   }
   const { scriptPath, stagedApp, backupPath, stagingDir } = decision.paths;
@@ -838,17 +862,7 @@ ipcMain.handle('get-app-version', () => {
   return app.getVersion();
 });
 
-ipcMain.handle('log-error', async (_event, payload) => {
-  try {
-    const path = require('path');
-    const { appendBounded } = require('./errorLog.cjs');
-    const logPath = path.join(app.getPath('userData'), 'error.log');
-    const line = JSON.stringify({ ...payload, recordedAt: new Date().toISOString() }) + '\n';
-    appendBounded(logPath, line);
-  } catch (err) {
-    console.error('Failed to write error log:', err);
-  }
-});
+ipcMain.handle('log-error', (_event, payload) => recordError(payload));
 
 // ── App lifecycle ─────────────────────────────────────────────────────
 
