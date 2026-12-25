@@ -120,17 +120,17 @@ class TestWidgetRedaction:
             out = Path(tmp) / "output.pdf"
             _create_pdf_with_widgets(src, {
                 "Student": "JOE BLOGGS",
-                "Informant": "Jane Holmes",
-                "Examiner1": "Angela Rogers",
-                "Examiner2": "Angela Rogers",
+                "Informant": "Priya Sample",
+                "Examiner1": "Morgan Example",
+                "Examiner2": "Morgan Example",
                 "Score": "72",
             })
 
             redactor = PDFRedactor()
             items = [
                 RedactionItem(page_num=1, text="JOE BLOGGS"),
-                RedactionItem(page_num=1, text="Jane Holmes"),
-                RedactionItem(page_num=1, text="Angela Rogers"),
+                RedactionItem(page_num=1, text="Priya Sample"),
+                RedactionItem(page_num=1, text="Morgan Example"),
             ]
             success, msg = redactor.redact_pdf(src, out, items)
 

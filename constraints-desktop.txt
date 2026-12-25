@@ -32,7 +32,7 @@ colorama==0.4.6
 confection==0.1.5
 cymem==2.0.13
 fastapi==0.141.1
-filelock==4.2.1
+filelock==4.3.0
 h11==0.16.0
 httptools==0.7.1
 idna==3.15

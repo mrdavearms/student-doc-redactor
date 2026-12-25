@@ -1,4 +1,4 @@
-# CLAUDE.md for the Python engine (src/core, src/services, src/ui)
+# CLAUDE.md for the Python engine (src/core, src/services)
 
 Moved word for word from the repo-level CLAUDE.md in December 2026. Claude Code loads this file
 when it works on files in this folder. Rule numbers are the repo-wide ones that code comments
@@ -47,6 +47,8 @@ The service layer (`src/services/redaction_service.py`) orchestrates this and ha
 
 ### 1. `navigate_to()` must NEVER be inside a `with st.spinner():` block (Streamlit only)
 
+*Retired: the Streamlit app was removed in December 2026. Kept so the rule numbers stay put.*
+
 `navigate_to()` calls `st.rerun()`, which raises `RerunException`. If called inside a `with st.spinner()` context manager, the `__exit__` never runs cleanly. Always structure like this:
 
 ```python
@@ -90,7 +92,7 @@ Values in practice: `'regex'`, `'presidio'`, and `'manual'` (user-added during d
 
 ### 8. Presidio is an optional dependency (but required in bundled app)
 
-`_init_presidio()` catches all exceptions and sets the analyzer to `None` unless `require_ner=True`. The Streamlit app degrades gracefully to regex-only detection. The bundled desktop app passes `require_ner=True` — if Presidio/spaCy fails to load, it raises `RuntimeError` and the Setup screen shows a blocking error.
+`_init_presidio()` catches all exceptions and sets the analyzer to `None` unless `require_ner=True`. Without `require_ner`, detection degrades to regex only. The bundled desktop app passes `require_ner=True` — if Presidio/spaCy fails to load, it raises `RuntimeError` and the Setup screen shows a blocking error.
 
 ### 10. Metadata stripping happens inside `redact_pdf()`
 
@@ -175,7 +177,7 @@ Both rebuild sites call `PDFRedactor._replace_page_with_image()`. The fresh `/Re
 
 ### 18. Filename PII redaction is handled by the service layer
 
-`redaction_service.py` checks if the student name appears in document filenames. If found, the output filename has PII replaced with `[REDACTED]`. This logic is in the service layer, not in `redactor.py`.
+`redaction_service.py` checks if the student name appears in document filenames. If found, the PII is removed from the output filename. This logic is in the service layer, not in `redactor.py`.
 
 Filename matching stays case-insensitive for names that are also ordinary words (rule 7a's stated exception): "young william report.pdf" still loses "young".
 
@@ -364,7 +366,7 @@ Cost, measured on Apple Silicon: 30 pages with a logo on every page and one scre
 
 ### 77. One unreadable document must not abort detection, and must never be silent
 
-`DetectionService.detect_all` used to raise on the first document that failed to extract, so one damaged PDF stopped every other document in the folder. It now catches per document and records `(path, reason)` in `DetectionResults.failed_documents`; `documents` holds ONLY the scanned ones, so the Streamlit path (`st.session_state.documents = detection_results.documents`) stays consistent and gets a `st.warning` per failure. `/api/pii/detect` passes the list through as `failed_documents: [{path, filename, reason}]` (schema default `[]`, so the paste endpoint needs no change).
+`DetectionService.detect_all` used to raise on the first document that failed to extract, so one damaged PDF stopped every other document in the folder. It now catches per document and records `(path, reason)` in `DetectionResults.failed_documents`; `documents` holds ONLY the scanned ones. `/api/pii/detect` passes the list through as `failed_documents: [{path, filename, reason}]` (schema default `[]`, so the paste endpoint needs no change).
 
 The renderer shows it in `FailedDocumentsNotice` on BOTH `document_review` and `no_pii_found` — the second because a run where every readable document is clean lands there, and "your folder appears clean" above a silently dropped file is the exact lie this rule exists to prevent. When NOTHING was scanned, `useDetection` sets an error and returns `'failed'` instead of navigating (`allDocumentsFailed`), so the wizard stays on the conversion screen. Failed documents are never sent to redact: `FinalConfirmation` builds the request from `detectionResults.documents`. The extraction error string maps to a friendly message in `errorMessage.ts` because the raw one contains the file path, which contains the student's name.
 
@@ -392,34 +394,6 @@ The Word files come from outside the school, and a fresh LibreOffice profile has
 - `/org.openoffice.Office.Writer/Content/Update/Link` = `0`, the value LibreOffice's source code documents as "never" (`LinkUpdateMode`: NEVER=0, MANUAL=1, AUTOMATIC=2). The schema gives no numeric mapping, and it cannot be observed in headless conversion: on LibreOffice 26.8 a section linked to a local file kept its cached text with this set to 0, 1 or 2, and even with the document's own `LinkUpdateMode` set to "always". `test_writer_link_never_does_not_update_linked_section` guards that the locked profile keeps the cached text.
 
 Measured on LibreOffice 26.8 (25 Oct 2026): a `.docx` with an externally linked picture (`r:link`, `TargetMode="External"`) and a remote attached template made NO request during headless conversion even before this change, and not with Writer link update set to "always" either; LibreOffice keeps the link in the document but does not fetch it. So the lock is defence in depth for other versions and link types, not a fix for an observed leak. `tests/test_document_converter.py::test_no_remote_fetch_from_linked_image` is the guard: real LibreOffice converts that synthetic file with the "remote" URLs pointing at a listener on `127.0.0.1`, asserts the listener saw nothing, and checks the PDF still holds the text. It is skipped when LibreOffice is not installed. `test_profile_written_before_conversion` checks the five values are on disk when `subprocess.run` is called.
-
-## Session State Keys (Streamlit)
-
-All keys initialised in `session_state.init_session_state()`:
-
-| Key | Type | Purpose |
-|-----|------|---------|
-| `current_screen` | str | Screen router key |
-| `folder_path` | Path | Selected folder |
-| `student_name` | str | Student's full name |
-| `parent_names` | str | Comma-separated parent names |
-| `family_names` | str | Comma-separated family names |
-| `documents` | list | Found PDF paths |
-| `conversion_results` | dict | Word → PDF conversion outcomes |
-| `flagged_files` | list | Files flagged for manual review |
-| `detected_pii` | dict | PII matches keyed by document |
-| `current_doc_index` | int | Which document is being reviewed |
-| `user_selections` | dict | Per-document user approval choices |
-| `global_decisions` | dict | Bulk approve/reject decisions |
-| `redacted_folder` | Path | Output folder path |
-| `log_content` | str | Audit log string |
-| `organisation_names` | str | Comma-separated organisation names |
-| `redact_header_footer` | bool | Whether to blank header/footer zones |
-| `processing_complete` | bool | Completion flag |
-| `verification_failures` | list | (filename, text) tuples where verification failed |
-| `ocr_warnings` | list | (filename, count) tuples for OCR page warnings |
-
----
 
 ## Detection Confidence Values (Regex Engine)
 

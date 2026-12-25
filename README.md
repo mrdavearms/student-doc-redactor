@@ -19,6 +19,8 @@ Built for Australian teachers, psychologists, and support staff who handle sensi
 > | **macOS** (Apple Silicon) | `.dmg` installer | Drag to Applications. First launch shows a one-time security prompt — see [Security warnings on first launch](#security-warnings-on-first-launch). |
 > | **Windows** (64-bit) | `.exe` installer | Run the installer. First launch may show "Windows protected your PC" — see [Security warnings on first launch](#security-warnings-on-first-launch). |
 >
+> **Macs need Apple Silicon (M1 or later).** Intel Macs are not supported.
+>
 > **LibreOffice** (free) is required to process Word documents. The app will prompt you to install it on first launch if it's missing. [Download LibreOffice](https://www.libreoffice.org/download/download-libreoffice/). If you only work with PDFs, LibreOffice is not needed.
 >
 > If you prefer to run from source, see [Installation Guide](#-installation-guide) or [Desktop App (Developer)](#desktop-app-developer) below.
@@ -45,7 +47,7 @@ Nothing changes in how you use the app.
 - **No unredacted copies left behind.** Word files are converted into a temporary copy before they are checked. That copy is now deleted when you quit, even after a crash or a forced quit, and **Start over** deletes it straight away.
 - **Word files cannot reach the internet or run macros.** Documents are opened with all online and macro features switched off.
 - **The app trusts only its own engine.** At start-up it checks the engine's identity without handing over its private password, and the engine refuses requests the app never makes.
-- **Safer updates on Mac.** The app will never install an older version over a newer one, and it checks the downloaded update has not been tampered with before installing it.
+- **Safer updates on Mac.** The app will never install an older version over a newer one, and it checks the downloaded update arrived complete and undamaged before installing it. (This catches corruption, not tampering: the checksum comes from the same release as the download.)
 
 Nothing changes in how you use the app.
 
@@ -98,20 +100,9 @@ Whichever of the two outputs above you want, you can start it from any of these:
 
 Paste is not a separate mode — it's a third way to hand the app something to work on. The pasted text appears in the review screen as a document called "Pasted text", and everything from there (review, Who's who, confirm) works exactly as it does for a real file. The only difference is at the end: instead of writing to an output folder, you get the cleaned result on screen to copy or optionally save.
 
-### Two Ways to Run
-
-| | Desktop App | Streamlit (browser) |
-|--|-------------|-------------------|
-| **What** | Native app for Mac and Windows (Electron) | Opens in your web browser |
-| **Best for** | Everyday use | Developers / advanced users |
-| **Run** | Double-click the installed app, or `cd desktop && npm run dev:electron` | `source venv/bin/activate && streamlit run app.py` |
-| **Status** | Primary — actively developed | Legacy — still works, not the focus |
-
-Both use the same detection and redaction engines underneath.
-
----
-
 ## Screenshots
+
+> These screenshots are from an older version of the app. Some screens have changed since.
 
 <table>
   <tr>
@@ -147,7 +138,8 @@ This matters most for a tool handling children's data.
 | Original files never modified | Redacted copies are saved separately. Your source documents are untouched. |
 | Text is permanently destroyed | Redacted text cannot be recovered via copy/paste, search, or any PDF tool. It is not hidden — it is gone. |
 | Metadata is stripped | Author names, dates, and hidden document properties (XMP data) are removed from output PDFs. |
-| 100% local processing | No internet connection required. Your documents never leave your computer. |
+| 100% local processing | No internet connection is needed to process documents. Your documents never leave your computer. |
+| Internet use | Only for app updates: the app checks GitHub for a newer version when it starts (and once a day while it stays open) and downloads it from there. Nothing else. |
 | No accounts or cloud services | Nothing is uploaded anywhere. Ever. |
 | Scanned pages handled | Image-only pages (scans) are redacted via OCR + image rewriting. No page is left behind. |
 | Redaction verified | After redaction, the tool re-scans the output at 300 DPI to confirm the text is visually gone. |
@@ -240,14 +232,14 @@ The tool doesn't just search for the exact name you typed. It automatically gene
 
 | Input | Variations Generated |
 |-------|---------------------|
-| `Joe Bloggs` | "Joe Bloggs", "Joe", "Bloggs", "J Bloggs", "J. Bloggs", "JF", "J.F." |
+| `Joe Bloggs` | "Joe Bloggs", "Joe", "Bloggs", "J. Bloggs", "Joe B.", "J.B." |
 
 It also handles:
 
 - **Possessive forms**: "Joe's" and "Joe's" (curly apostrophes) are matched as "Joe"
 - **Contextual family detection**: If a line contains "(mother)" or "(father)", nearby names are flagged even without explicit labels
 - **Parenthetical name patterns**: "Joe (parent: Sarah Bloggs)" catches both the student and parent name
-- **Short names preserved**: Even 2-character names like "Jo" are matched if they exactly match the student name you entered
+- **Short names preserved**: Two-letter names such as "Jo" or "Li" are matched exactly as written, capital letter included
 
 #### Names that are also everyday words
 
@@ -267,12 +259,14 @@ On **scanned pages** there is one catch. If a poor scan reads the name "Young" a
 
 ### Filename Redaction
 
-If the student's name appears in the **filename** of a document (e.g. `Joe_Bloggs_Assessment.pdf`), the output file's name will have the PII replaced with `[REDACTED]`:
+If the student's name appears in the **filename** of a document (e.g. `Joe_Bloggs_Assessment.pdf`), the name is removed from the output file's name:
 
 ```
 Input:  Joe_Bloggs_Assessment.pdf
-Output: [REDACTED]_[REDACTED]_Assessment_redacted.pdf
+Output: Assessment_redacted.pdf
 ```
+
+If nothing is left once the names are removed, the file is called `document`.
 
 This prevents accidental disclosure through file names in shared folders or email attachments.
 
@@ -291,7 +285,7 @@ Most PDFs have a searchable text layer. For these pages:
 3. It applies the redaction — **permanently destroying the underlying text**
 4. The redacted area becomes a solid black rectangle
 
-This uses PyMuPDF's `apply_redactions()` with `images=PDF_REDACT_IMAGE_NONE` — meaning the text-layer step leaves the page's images alone. Pictures are dealt with separately, in Strategy 2b below, so a full-page scan is never wiped out by a text redaction.
+This uses PyMuPDF's `apply_redactions()` with `images=PDF_REDACT_IMAGE_PIXELS`: any picture underneath a redaction box has just those pixels blanked, so a name in a scan behind searchable text is removed from the picture too. The rest of the picture is left alone, so a full-page scan is never wiped out by a text redaction. Text elsewhere inside pictures is handled in Strategy 2b below.
 
 ### Strategy 2 — OCR Image Redaction (scanned pages)
 
@@ -366,7 +360,7 @@ Every detected item is scored from **0.0** (uncertain) to **1.0** (certain). You
 The desktop app includes UX features designed for non-technical users:
 
 - **First-run setup screen** — automatically checks for LibreOffice on launch. If missing, a guided install prompt appears with a direct download link and a "Check Again" button. Auto-advances when LibreOffice is detected. Skip it if you only work with PDFs.
-- **Auto-update notifications** — the app silently checks for updates in the background. When a new version is ready, a banner appears with download progress and a one-click "Restart & install" button.
+- **Auto-update notifications** — the app checks GitHub for updates when it starts, and once a day while it stays open. When a new version is ready, a banner appears with download progress and a one-click "Restart & install" button.
 - **First-run walkthrough** — 4-step guided introduction that appears on first launch. Dismissible, with a "Quick Guide" button in the sidebar to re-open it any time.
 - **Contextual help tooltips** — `?` icons next to every input field explaining what it does and why, in plain English.
 - **Before/after preview** — Split-view comparison of original vs redacted pages on the completion screen. Images are fetched on-demand and never persisted to disk.
@@ -388,12 +382,12 @@ The desktop app includes UX features designed for non-technical users:
 
 | Requirement | macOS | Windows |
 |-------------|-------|---------|
-| **OS** | macOS 12+ (Apple Silicon or Intel) | Windows 10/11 (64-bit) |
+| **OS** | macOS 12+ on Apple Silicon (Intel Macs are not supported) | Windows 10/11 (64-bit) |
 | **LibreOffice** | Needed for Word docs — [download](https://www.libreoffice.org/download/download-libreoffice/) | Needed for Word docs — [download](https://www.libreoffice.org/download/download-libreoffice/) |
 | **Tesseract OCR** | Bundled in the app | Bundled in the app |
 | **Disk space** | ~2 GB | ~2 GB |
 | **RAM** | 8 GB recommended | 8 GB recommended |
-| **Internet** | Only during installation | Only during installation |
+| **Internet** | To install, and for app updates | To install, and for app updates |
 
 The desktop app bundles Python, Tesseract, and all AI models. You only need to install LibreOffice separately if you want to process Word documents (.doc/.docx). If you only work with PDFs, nothing else is needed.
 
@@ -406,11 +400,11 @@ The desktop app bundles Python, Tesseract, and all AI models. You only need to i
 | **Tesseract OCR** | Required for scanned/image-only PDFs |
 | **Disk space** | ~2 GB (for the spaCy AI model) |
 
-> **Linux** is not currently supported but is on the roadmap.
+> **Linux** is not supported.
 
 ### Security Warnings on First Launch
 
-The app isn't yet registered with Apple or Microsoft (the paid code-signing certificates that remove these prompts are on the roadmap). The **first** time you open it, your computer shows a one-time "unrecognised app" warning. **This is expected — the app is safe, runs entirely on your own computer, and none of your documents ever leave it.**
+The app isn't yet registered with Apple or Microsoft (removing these prompts needs paid code-signing certificates). The **first** time you open it, your computer shows a one-time "unrecognised app" warning. **This is expected — the app is safe, runs entirely on your own computer, and none of your documents ever leave it.**
 
 **macOS**
 
@@ -432,7 +426,7 @@ Because the installer isn't code-signed, Microsoft Defender SmartScreen may show
 2. On the blue SmartScreen box, click the small **More info** link.
 3. Click the **Run anyway** button that appears, then follow the installer.
 
-You only need to do this once per new version. Code signing for both platforms is planned for a future release.
+You only need to do this once per new version. Code signing is not done yet; it needs paid certificates.
 
 ---
 
@@ -518,10 +512,10 @@ This creates a private workspace for the tool's Python code (so it doesn't inter
 ```bash
 python3.13 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints-desktop.txt
 ```
 
-This step downloads the AI models and may take **5-10 minutes**. You'll see a progress bar. That's normal.
+`requirements.txt` installs everything needed to run the engine and its tests. `constraints-desktop.txt` holds the exact versions the released app is built with.
 
 ---
 
@@ -529,6 +523,20 @@ This step downloads the AI models and may take **5-10 minutes**. You'll see a pr
 
 ```bash
 python -m spacy download en_core_web_lg
+```
+
+This downloads the AI language model and may take **5-10 minutes**. You'll see a progress bar. That's normal.
+
+---
+
+### Step 9 — Install Node.js
+
+The app's window is built with Node.js.
+
+```bash
+brew install node@22
+brew link --overwrite node@22
+cd desktop && npm install && cd ..
 ```
 
 ---
@@ -541,30 +549,17 @@ You're ready to run the tool. You won't need to repeat these steps — just star
 
 ## Running the App
 
-### Streamlit version (browser-based)
-
 1. Open Terminal
 2. Navigate to the tool's folder:
    ```bash
    cd ~/student-doc-redactor
    ```
-3. Run the app:
+3. Start the app:
    ```bash
-   ./run.sh
+   cd desktop && npm run dev:electron
    ```
-4. Your browser will open automatically to `http://localhost:8501`
 
-To stop: press **Control + C** in Terminal.
-
-### Desktop App (Developer)
-
-To run the desktop app in development mode:
-
-```bash
-cd desktop && npm install && npm run dev:electron
-```
-
-This starts Vite (hot reload), auto-spawns the FastAPI backend, and opens the Electron window.
+This starts Vite (hot reload), opens the Electron window and starts the Python engine from `venv/`. To stop: press **Control + C** in Terminal.
 
 To build installers locally:
 
@@ -577,6 +572,8 @@ cd desktop && npm run dist:win
 ```
 
 The output appears in `desktop/release/`.
+
+Releases are built by GitHub Actions when a `v*` tag is pushed, and nothing is published unless the tests pass. A separate "Windows test build" workflow, run by hand, produces an installer for testing without releasing it.
 
 ---
 
@@ -633,7 +630,7 @@ For pasted text there's nothing to convert, so this screen instead reads and sca
 
 This is the most important screen. **You review every item the tool found** — nothing is redacted without your approval.
 
-- **Tick the checkbox** next to items you want redacted — everything is ticked by default
+- **Tick the checkbox** next to items you want redacted — everything is ticked by default (in de-identify mode, a few automatically found kinds, such as possible organisations, start unticked)
 - **Leave items unticked** only if you are certain they should stay (e.g. a score label misread as a name)
 - **Confidence badges**: High (green), Medium (amber), Low (rose) — helps you decide on borderline items
 - **Accept All & Continue**: Accepts all ticked items and moves to the summary — recommended for most users
@@ -749,20 +746,16 @@ Your virtual environment may not be active. Run:
 
 ```bash
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints-desktop.txt
 ```
 
 ### "Port already in use"
 
-Streamlit will automatically try the next available port (8502, 8503, etc.). Check the Terminal output for the correct URL. For the desktop app, the backend runs on port 8765 — if that's in use, check for another instance running.
-
-### Browser doesn't open (Streamlit)
-
-Manually navigate to: **http://localhost:8501**
+The app's engine uses port 8765. If that's in use, check for another copy of the app running.
 
 ### Word documents not converting
 
-Make sure LibreOffice is installed (Step 3 above). On Intel Macs, the tool also checks `/usr/local/bin/soffice` (Homebrew) and the app bundle automatically.
+Make sure LibreOffice is installed (Step 3 above).
 
 ### Scanned documents not being read
 
@@ -780,54 +773,7 @@ Scanned pages are redacted using OCR (optical character recognition). The qualit
 
 ## Roadmap
 
-```mermaid
-gantt
-    title Bulk Redaction Tool — Development Status
-    dateFormat  YYYY-MM
-    section Core Engine
-    Regex PII detection           :done, 2025-02, 2025-04
-    2-engine AI detection         :done, 2025-04, 2026-01
-    Metadata stripping            :done, 2026-01, 2026-02
-    OCR verification              :done, 2026-01, 2026-02
-    Form widget redaction         :done, 2026-02, 2026-03
-    Filename PII redaction        :done, 2026-02, 2026-03
-    OCR redaction (scanned pages) :done, 2026-02, 2026-03
-    Signature detection           :done, 2026-02, 2026-03
-    Organisation name detection   :done, 2026-02, 2026-03
-    Header/footer zone blanking   :done, 2026-02, 2026-03
-    257-test suite                :done, 2026-02, 2026-04
-    section Desktop App — v1.0
-    Electron + React + FastAPI    :done, 2026-02, 2026-03
-    Mac DMG build                 :done, 2026-02, 2026-03
-    Walkthrough + onboarding      :done, 2026-02, 2026-03
-    Contextual help tooltips      :done, 2026-02, 2026-03
-    Before/after preview          :done, 2026-02, 2026-03
-    Custom output path            :done, 2026-02, 2026-03
-    Witty progress comments       :done, 2026-02, 2026-03
-    section Desktop App — v1.1
-    Windows support + installer   :done, 2026-03, 2026-04
-    First-run setup screen        :done, 2026-03, 2026-04
-    Auto-update system            :done, 2026-03, 2026-04
-    section Desktop App — v1.2
-    292-test suite                :done, 2026-04, 2026-05
-    Audit security fixes          :done, 2026-04, 2026-05
-    section Desktop App — v1.3
-    Plain-English error messages  :done, 2026-05, 2026-05
-    Engine startup banner         :done, 2026-05, 2026-05
-    React error boundary          :done, 2026-05, 2026-05
-    Cancel + partial output cleanup :done, 2026-05, 2026-05
-    Nothing-to-redact screen      :done, 2026-05, 2026-05
-    section Desktop App — v1.3.1
-    Redaction safety hardening    :done, 2026-05, 2026-05
-    Request timeouts + crash recovery :done, 2026-05, 2026-05
-    section Desktop App — v1.9
-    Paste-text pathway            :done, 2026-08, 2026-08
-    section Coming Soon
-    Mac code signing              :active, 2026-05, 2026-07
-    section Future
-    Linux support                 :2026-07, 2026-10
-    Batch processing (multiple students) :2026-07, 2026-10
-```
+- **Code signing for Mac and Windows:** not yet; needs paid certificates.
 
 ---
 
@@ -836,8 +782,7 @@ gantt
 ### Repository
 
 ```
-GitHub: https://github.com/mrdavearms/student-doc-redactor (primary)
-GitLab: https://gitlab.com/davearmswork/bulk-redaction-tool (mirror)
+GitHub: https://github.com/mrdavearms/student-doc-redactor
 ```
 
 Branches: `main` (stable) · `test` (development)
@@ -846,100 +791,21 @@ Branches: `main` (stable) · `test` (development)
 
 ```
 student-doc-redactor/
-├── app.py                          # Streamlit entry point (legacy)
-├── run.sh                          # Streamlit launch script
-├── requirements.txt                # Python dependencies
-├── CLAUDE.md                       # AI development context
-│
+├── requirements.txt          # Development: engine + test packages
+├── requirements-desktop.txt  # Packages bundled into the released app
+├── constraints-desktop.txt   # Exact versions the released app is built with
+├── CLAUDE.md                 # AI development context
+├── backend/                  # FastAPI layer between the window and the engine
 ├── src/
-│   ├── core/
-│   │   ├── pii_orchestrator.py     # 2-engine orchestrator (main detection entry point)
-│   │   ├── pii_detector.py         # Regex detection engine + PIIMatch dataclass
-│   │   ├── presidio_recognizers.py # 6 custom Australian Presidio recognizers
-│   │   ├── nickname_map.py         # ~100-entry Australian nickname dictionary
-│   │   ├── redactor.py             # Multi-path redaction + metadata strip + signature detection
-│   │   ├── text_extractor.py       # Text + OCR extraction from PDFs
-│   │   ├── document_converter.py   # LibreOffice Word to PDF conversion
-│   │   ├── binary_resolver.py      # Cross-platform binary path resolution
-│   │   ├── logger.py               # Audit log generation and save
-│   │   └── session_state.py        # Streamlit session management
-│   ├── services/
-│   │   ├── conversion_service.py   # Document conversion business logic
-│   │   ├── detection_service.py    # PII detection business logic
-│   │   └── redaction_service.py    # Redaction orchestration + custom output paths
-│   └── ui/
-│       └── screens.py              # All 5 Streamlit screens
-│
-├── backend/
-│   ├── main.py                     # FastAPI API layer + detection cache
-│   └── schemas.py                  # Pydantic request/response models
-│
+│   ├── core/                 # Detection, redaction, verification, conversion, audit log
+│   └── services/             # Conversion, detection, redaction and de-identify workflows
 ├── desktop/
-│   ├── electron/
-│   │   ├── main.cjs                # Electron main process (spawns backend)
-│   │   └── preload.cjs             # Electron preload (IPC bridge)
-│   ├── src/
-│   │   ├── App.tsx                 # React entry point, screen router
-│   │   ├── main.tsx                # Vite entry point
-│   │   ├── store.ts                # Zustand single store
-│   │   ├── api.ts                  # HTTP client for backend
-│   │   ├── types.ts                # TypeScript type definitions
-│   │   ├── index.css               # Tailwind v4 theme + utility classes
-│   │   ├── electron.d.ts           # Electron IPC type declarations
-│   │   ├── hooks/
-│   │   │   └── useUpdater.ts           # Auto-update state machine
-│   │   ├── lib/
-│   │   │   └── errorMessage.ts         # User-friendly error message formatter
-│   │   ├── pages/
-│   │   │   ├── FolderSelection.tsx     # Step 1: folder + student details
-│   │   │   ├── ConversionStatus.tsx    # Step 2: Word to PDF conversion
-│   │   │   ├── DocumentReview.tsx      # Step 3: review detected PII
-│   │   │   ├── NoPiiFound.tsx          # Terminal: nothing to redact
-│   │   │   ├── FinalConfirmation.tsx   # Step 4: confirm + output options
-│   │   │   ├── Completion.tsx          # Step 5: results + preview
-│   │   │   └── Setup.tsx               # First-run: LibreOffice check
-│   │   └── components/
-│   │       ├── Layout.tsx              # Main layout, animated transitions
-│   │       ├── Sidebar.tsx             # Step indicator, logo, walkthrough
-│   │       ├── Walkthrough.tsx         # 4-step first-run onboarding
-│   │       ├── ErrorBoundary.tsx       # React error boundary wrapper
-│   │       ├── ErrorFallback.tsx       # Error boundary fallback UI
-│   │       ├── HelpTip.tsx             # Contextual ? tooltip popover
-│   │       ├── AboutModal.tsx          # 3-tab About dialog
-│   │       ├── PreviewSection.tsx      # Before/after PDF preview
-│   │       ├── DocumentCard.tsx        # Per-document summary card
-│   │       ├── RedactionProgress.tsx   # Progress bar + witty comments
-│   │       └── UpdateBanner.tsx        # Auto-update notification bar
-│   ├── tests/
-│   │   ├── errorMessage.test.ts        # friendlyError unit tests
-│   │   └── routing.test.ts             # Post-detection routing tests
-│   ├── package.json
-│   ├── vite.config.ts
-│   └── vitest.config.ts
-│
-├── docs/
-│   ├── plans/                      # Implementation plans (reference only)
-│   └── legacy/                     # Outdated docs moved from root
-│
-└── tests/
-    ├── test_pii_detector.py         # 52 tests
-    ├── test_pii_detector_names.py   # 65 tests
-    ├── test_pii_orchestrator.py     # 25 tests
-    ├── test_presidio_recognizers.py # 18 tests
-    ├── test_redactor.py             # 11 tests
-    ├── test_signature_detection.py  # 16 tests
-    ├── test_ocr_redaction.py        # 28 tests
-    ├── test_ocr_verification.py     # 7 tests
-    ├── test_metadata_stripping.py   # 8 tests
-    ├── test_widget_redaction.py     # 6 tests
-    ├── test_filename_redaction.py   # 13 tests
-    ├── test_zone_redaction.py       # 5 tests
-    ├── test_session_state.py        # 2 tests
-    ├── test_binary_resolver.py      # 6 tests
-    ├── test_integration.py          # 10 tests
-    ├── test_adversarial.py          # 7 tests
-    ├── test_false_positives.py      # 4 tests
-    └── test_cleanup_api.py          # 13 tests
+│   ├── electron/             # Window, engine start-up, updates
+│   ├── src/                  # React screens, state and API client
+│   └── tests/                # Desktop tests
+├── scripts/                  # Bundling and end-to-end check scripts
+├── tests/                    # Engine tests (synthetic documents only)
+└── docs/
 ```
 
 ### Running Tests
@@ -948,15 +814,13 @@ student-doc-redactor/
 venv/bin/python3.13 -m pytest tests/ -v
 ```
 
-All 750 Python tests should pass — well under a minute on most machines (26 seconds on the machine this was last measured on; runtime varies with Tesseract availability).
+Tests that need Tesseract are skipped if it isn't installed, so install it before relying on a pass.
 
-The desktop app has its own test suite, covering the pure TypeScript modules (state, API client, routing, and the Electron helper modules that have been split out into testable functions):
+The desktop app has its own tests (state, API client, screens and the Electron helper modules):
 
 ```bash
 cd desktop && npm test
 ```
-
-All 183 desktop tests should pass in a few seconds.
 
 ### Tech Stack
 
@@ -965,13 +829,12 @@ All 183 desktop tests should pass in a few seconds.
 | Desktop UI | Electron + React + Vite + Tailwind v4 + Framer Motion |
 | Desktop state | Zustand |
 | API layer | FastAPI + Pydantic |
-| Legacy UI | Streamlit |
 | PDF processing | PyMuPDF (fitz) |
 | Image redaction | Pillow (PIL) ImageDraw |
 | AI / NER | Microsoft Presidio + spaCy `en_core_web_lg` |
 | OCR | Tesseract + pytesseract |
 | Word conversion | LibreOffice headless |
-| Tests | pytest (844 tests) + Vitest (222 tests) |
+| Tests | pytest + Vitest |
 | Language | Python 3.13+ / TypeScript |
 
 ---

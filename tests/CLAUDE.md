@@ -18,7 +18,7 @@ tests/
 ├── test_ocr_verification.py          # post-redaction OCR verification (300 DPI re-scan)
 ├── test_metadata_stripping.py        # PDF metadata removal (author, XMP, embedded files)
 ├── test_widget_redaction.py          # AcroForm widget deletion (incl. word-boundary match)
-├── test_filename_redaction.py        # PII in filenames → [REDACTED] replacement, case-insensitive for common-word names
+├── test_filename_redaction.py        # PII removed from filenames, case-insensitive for common-word names
 ├── test_zone_redaction.py            # header/footer zone blanking (Stage 0)
 ├── test_manual_pii.py                # manual PII addition endpoint (validation, cache append, redact round-trip)
 ├── test_folder_endpoints.py          # /api/folder/validate and /process refuse relative paths and file paths
@@ -36,7 +36,6 @@ tests/
 ├── test_person_roles_api.py          # /people + /labels contracts, roles reaching output, renumbering
 ├── test_single_document.py           # single-file conversion, /api/file/* endpoints, custom output filename, save-over-source guard
 ├── test_cleanup_api.py               # cleanup path-traversal guards, .txt patterns, key file undeletable
-├── test_session_state.py             # session state key initialisation
 ├── test_binary_resolver.py           # cross-platform Tesseract/LibreOffice path resolution
 ├── test_text_extractor.py            # coord extraction + /api/preview fitz handle closing
 ├── test_backend_detection_race.py    # overlapping scans: the newest-started detection wins the cache, an older one gets 409; discard supersedes an abandoned scan
