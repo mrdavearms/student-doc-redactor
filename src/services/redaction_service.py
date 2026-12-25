@@ -7,6 +7,7 @@ Framework-agnostic — no Streamlit imports.
 import os
 import shutil
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePath
 from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
@@ -148,7 +149,8 @@ class RedactionService:
         Args:
             request: RedactionRequest with all inputs
             should_cancel: called between documents; True stops the run
-            on_progress: called with (phase, document number from 1)
+            on_progress: called with (phase, document number from 1, page
+                number from 1, page count); the page is None until known
             on_output: called with the path of each file this run writes
 
         Returns:
@@ -210,7 +212,8 @@ class RedactionService:
                 output_filename_override=filename_override,
                 claimed_names=claimed_names,
                 source_documents=request.documents,
-                on_phase=(lambda phase, n=number: on_progress(phase, n))
+                on_phase=(lambda phase, page=None, page_count=None, n=number:
+                          on_progress(phase, n, page, page_count))
                 if on_progress else None,
                 on_output=on_output,
             )
@@ -307,6 +310,8 @@ class RedactionService:
         on_output=None,
     ) -> DocumentResult:
         """Process a single document: filter selections, redact, verify."""
+        # Page reports are asked for only when someone is listening.
+        pages_of = (lambda phase: partial(on_phase, phase)) if on_phase else (lambda phase: None)
         on_phase = on_phase or (lambda phase: None)
         on_output = on_output or (lambda path: None)
         doc_data = detected_pii.get(doc, {})
@@ -433,6 +438,7 @@ class RedactionService:
         success, message = self._redactor.redact_pdf(
             doc, working_path, redaction_items,
             redact_header_footer=redact_header_footer,
+            on_page=pages_of("redacting"),
         )
         if not success:
             logger.add_flagged_file(doc.name, f"Redaction failed: {message}")
@@ -442,7 +448,7 @@ class RedactionService:
 
         redacted_texts = [m.text for m in selected_matches]
         on_phase("checking")
-        failures = self._verify(working_path, redacted_texts)
+        failures = self._verify(working_path, redacted_texts, pages_of("checking"))
         if failures:
             for failure_msg in failures:
                 logger.add_flagged_file(
@@ -509,20 +515,20 @@ class RedactionService:
             for source in sources
         )
 
-    def _verify(self, pdf_path: Path, redacted_texts: List[str]) -> List[str]:
+    def _verify(self, pdf_path: Path, redacted_texts: List[str],
+                on_page=None) -> List[str]:
         """Every post-redaction check. Returns the failures; empty means clean."""
         if not redacted_texts:
             return []
+        check = (pdf_path, redacted_texts) + ((on_page,) if on_page else ())
         try:
             # Includes image-only pages, since they are redacted via PIL
             # ImageDraw in _redact_ocr_page()
-            ocr_clean, ocr_failures = self._redactor.verify_redaction_ocr(
-                pdf_path, redacted_texts
-            )
+            ocr_clean, ocr_failures = self._redactor.verify_redaction_ocr(*check)
             # The render cannot see image bytes under a black box,
             # attachments, document properties or thumbnails.
             residue_clean, residue_failures = (
-                self._redactor.verify_no_hidden_residue(pdf_path, redacted_texts)
+                self._redactor.verify_no_hidden_residue(*check)
             )
         except Exception as e:
             # Fail closed: a check that did not finish has not passed.

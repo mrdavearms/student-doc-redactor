@@ -363,6 +363,22 @@ class TestTheRun:
         assert len(calls) == 5          # nothing of the second document was started
         assert not [t for t in threading.enumerate() if t.name.startswith("ocr")]
 
+    def test_real_pages_are_reported_on_the_calling_thread(self, tmp_path, monkeypatch, workers):
+        _fake_ocr(monkeypatch, "image_to_data", lambda n: _data("Joe Bloggs"))
+        _fake_ocr(monkeypatch, "image_to_string", lambda n: "clean")
+        seen, threads = [], set()
+
+        def on_progress(*report):
+            seen.append(report)
+            threads.add(threading.current_thread())
+        doc = _scan(tmp_path / "a.pdf", 5)
+        RedactionService().execute(_request(tmp_path, [doc]), on_progress=on_progress)
+        pages = [(n, 5) for n in range(1, 6)]
+        assert seen == (
+            [("redacting", 1, None, None)] + [("redacting", 1, *p) for p in pages]
+            + [("checking", 1, None, None)] + [("checking", 1, *p) for p in pages] * 2)
+        assert threads == {threading.current_thread()}
+
     def test_a_broken_progress_callback_never_breaks_the_work(self, tmp_path, monkeypatch, workers):
         _fake_ocr(monkeypatch, "image_to_data", lambda n: _data("Joe Bloggs"))
         _fake_ocr(monkeypatch, "image_to_string", lambda n: "clean")
