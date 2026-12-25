@@ -843,16 +843,17 @@ class DeidentificationService:
         ]
         selected_texts = list({m.text.strip() for m in replaced_matches})
         labels = pmap.all_labels()
-        full_output = "\n\n".join(
-            f"{_PAGE_MARKER.format(n)}\n\n{page_outputs[n]}"
-            for n in sorted(page_outputs)
-        )
-
-        # Verification runs BEFORE decoration: full_output still uses the
+        # Verification runs BEFORE decoration: the pages still use the
         # whitespace cell separator, so the verify patterns bridge cell joins
         # exactly as the replace pass did. Decorating first would blind both
         # passes to a PII value straddling a table-cell boundary.
-        leftovers = verify_deidentified(full_output, selected_texts, labels)
+        # Page by page, so the words the app adds between pages are never taken
+        # for the document's: "--- Page 1 ---" is not a student called Page.
+        leftovers: List[str] = []
+        for page_num in sorted(page_outputs):
+            for item in verify_deidentified(page_outputs[page_num], selected_texts, labels):
+                if item not in leftovers:
+                    leftovers.append(item)
         # Near misses on OCR text are WARNINGS, not quarantine. Ordinary words
         # sit one letter from common names — "than"/Ethan, "grade"/Grace,
         # "names"/James, "carry"/Harry — so quarantining on them set aside most
@@ -865,6 +866,10 @@ class DeidentificationService:
                 if item not in leftovers and item not in fuzzy_hits:
                     fuzzy_hits.append(item)
 
+        full_output = "\n\n".join(
+            f"{_PAGE_MARKER.format(n)}\n\n{page_outputs[n]}"
+            for n in sorted(page_outputs)
+        )
         # Only now do cell separators become visible table dividers.
         full_output = full_output.replace(_CELL_SEP, ' | ')
 

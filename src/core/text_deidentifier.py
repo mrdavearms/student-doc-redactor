@@ -9,9 +9,11 @@ slip through readable.
 """
 
 import re
+import unicodedata
 from typing import Dict, List, Tuple
 
-from case_rules import NOT_LOWERCASE, case_mode
+from case_rules import EXACT, NOT_LOWERCASE, case_mode
+from document_text import ZERO_WIDTH_SPACE, normalise
 from role_labels import labels_carrying_names  # noqa: F401 (part of verification, imported from here)
 from redactor import _PII_SEP, _is_case_sensitive_pii, _pii_visible_in_text, fuzzy_word_match
 
@@ -36,31 +38,29 @@ def _pattern_for(pii_text: str) -> str:
     # Two-letter PII is matched as written even though the combined pattern is
     # compiled IGNORECASE: "(?-i:Do)" replaces the surname Do, not every "do".
     if _is_case_sensitive_pii(pii_text):
-        return '(?-i:' + _any_apostrophe(re.escape(pii_text.strip())) + ')'
+        return '(?-i:' + _spelt(pii_text.strip()) + ')'
     # A name that is also an ordinary word matches in any case except all
     # lowercase: "Young" and "YOUNG" are the name, "young" is the word. The
     # lookahead refuses the exact lowercase spelling; the rest matches as usual.
     if case_mode(pii_text) == NOT_LOWERCASE:
-        word = re.escape(pii_text.strip().lower())
+        word = _spelt(pii_text.strip().lower())
         return '(?!(?-i:' + word + '))' + word
-    tokens = [_any_apostrophe(re.escape(t))
-              for t in re.split(_PII_SEP + r"+", pii_text.lower()) if t]
+    tokens = [_spelt(t) for t in re.split(_PII_SEP + r"+", pii_text.lower()) if t]
     if not tokens:
         return ''
-    return (_PII_SEP + r"*").join(tokens)
+    return f"(?:{_PII_SEP}|{ZERO_WIDTH_SPACE})*".join(tokens)
 
 
 _APOSTROPHES = "['’‘]"
 
 
-def _any_apostrophe(escaped_token: str) -> str:
+def _spelt(token: str) -> str:
     """
-    Let an apostrophe in the PII match either form in the text. Detection
-    reports "O'Brien" (it normalises to straight quotes) while the extracted
-    text still says "O’Brien", and the output must keep the text's own
-    characters — so the PATTERN is made tolerant rather than the text folded.
+    One word letter for letter. An apostrophe matches either form, and a
+    zero-width space may stand anywhere: a reader does not see it.
     """
-    return re.sub("['’‘]", lambda _: _APOSTROPHES, escaped_token)
+    return f"{ZERO_WIDTH_SPACE}*".join(
+        _APOSTROPHES if c in "'’‘" else re.escape(c) for c in token)
 
 
 def deidentify_text(text: str, selected_matches: List, pmap) -> Tuple[str, int]:
@@ -78,12 +78,17 @@ def deidentify_text(text: str, selected_matches: List, pmap) -> Tuple[str, int]:
     if not text or not selected_matches:
         return text, 0
 
-    # One entry per distinct string. The first category seen wins — only
+    # Into the text as detection read it, or a name stored as "So\ufb01a" would
+    # be neither replaced nor, before readings() below, noticed.
+    text = normalise(text)
+
+    # One entry per string the matcher tells apart: two-letter names match as
+    # written (rule 7), so "Li" and "LI" are two entries. The first category seen wins — only
     # structured PII consults the category at all, and a string that detects as
     # two categories is the same value either way.
     unique: Dict[str, Tuple[str, str]] = {}
     for match in selected_matches:
-        raw = (getattr(match, 'text', '') or '').strip()
+        raw = normalise(getattr(match, 'text', '') or '').strip()
         if len(raw) < 2:
             continue
         category = getattr(match, 'category', '')
@@ -91,10 +96,11 @@ def deidentify_text(text: str, selected_matches: List, pmap) -> Tuple[str, int]:
         # a contextual guess like the word "Phone" with "[name]".
         if not pmap.should_replace(raw, category):
             continue
-        unique.setdefault(raw.lower(), (raw, category))
+        key = raw if case_mode(raw) == EXACT else raw.lower()
+        unique.setdefault(key, (raw, category))
 
     if not unique:
-        return text, 0
+        return text.replace(ZERO_WIDTH_SPACE, ''), 0
 
     # Longest first, so "Billy Bob" is consumed before a lone "Billy" can split
     # it into "[Student] Bob".
@@ -110,7 +116,7 @@ def deidentify_text(text: str, selected_matches: List, pmap) -> Tuple[str, int]:
         labels.append(pmap.label_for(raw, category))
 
     if not alternatives:
-        return text, 0
+        return text.replace(ZERO_WIDTH_SPACE, ''), 0
 
     # ONE pass over the text. A second pass could match inside a label already
     # inserted — a student actually named "Person" would turn "[Person 1]" into
@@ -128,7 +134,7 @@ def deidentify_text(text: str, selected_matches: List, pmap) -> Tuple[str, int]:
         count += 1
         return labels[int(mo.lastgroup[1:])]
 
-    return combined.sub(_replace, text), count
+    return combined.sub(_replace, text).replace(ZERO_WIDTH_SPACE, ''), count
 
 
 def strip_labels(text: str, labels=None) -> str:
@@ -148,16 +154,39 @@ def strip_labels(text: str, labels=None) -> str:
     return pattern.sub(' ', text)
 
 
+def _readings(text: str) -> List[str]:
+    """
+    The text as it stands, and as a person reads it: accents composed, joined
+    letters taken apart, characters that take no room gone. A zero-width space
+    is read both as nothing and as a space.
+
+    Not shared with replacement on purpose. If the two ever disagree about how
+    a name is stored, this is what stops the file passing.
+    """
+    seen = re.sub(r'\u00ad\s+(?=[a-z])', '', text)
+    seen = re.sub("(?<=[^\\W\\d_])[\u02bc\u02bb\u00b4\u2032`\uff07](?=[^\\W\\d_])", "'", seen)
+    seen = ''.join(c for c in seen if c == ZERO_WIDTH_SPACE or not (
+        unicodedata.category(c) == 'Cf' or '\ufe00' <= c <= '\ufe0f' or c == '\u034f'))
+    readings = [text]
+    for gap in ('', ' '):
+        reading = unicodedata.normalize('NFKC', seen.replace(ZERO_WIDTH_SPACE, gap))
+        if reading not in readings:
+            readings.append(reading)
+    return readings
+
+
 def verify_deidentified(text: str, selected_texts: List[str], labels=None) -> List[str]:
     """
     PII strings still visible in the output, using the same whole-word check as
     redaction verification (never substring — 'Ann' inside 'Annual' is not a
-    leak).
+    leak), on every reading of the text.
     """
-    haystack = strip_labels(text, labels)
+    haystacks = _readings(strip_labels(text, labels))
     return [
         pii for pii in selected_texts
-        if pii and len(pii.strip()) >= 2 and _pii_visible_in_text(pii.strip(), haystack)
+        if pii and len(pii.strip()) >= 2 and any(
+            _pii_visible_in_text(form.strip(), haystack)
+            for form in _readings(pii)[:2] for haystack in haystacks)
     ]
 
 
