@@ -143,8 +143,9 @@ class TestPictures:
         r, _, _ = _run(path, mode)
         assert len(_about(r, self.START)) == 1
 
+    @pytest.mark.parametrize("stamp", ["", "Page 1", LONG], ids=["bare", "page number", "long footer"])
     @pytest.mark.parametrize("lines", [1, 12], ids=["one line", "a full page"])
-    def test_an_upside_down_scan_is_not_fully_checked(self, tmp_path, mode, lines):
+    def test_an_upside_down_scan_is_not_fully_checked(self, tmp_path, mode, lines, stamp):
         with fitz.open() as doc:
             page = doc.new_page()
             for i in range(lines):
@@ -156,6 +157,7 @@ class TestPictures:
         with fitz.open() as doc:
             page = doc.new_page()
             page.insert_image(page.rect, stream=out.getvalue())
+            page.insert_text((60, 820), stamp)
             doc.save(str(tmp_path / "a.pdf"))
         r, _, _ = _run(tmp_path / "a.pdf", mode)
         assert r.not_fully_checked and _about(r, "Not fully checked")

@@ -421,8 +421,15 @@ class TextExtractor:
             print(f"Page parts could not be drawn: {type(e).__name__}")
             draft['regions_known'] = False
             return
+        def pixels(region):
+            return tuple(round(v * 300 / 72) for v in region)
+
+        # One picture over at least half of the page is a scan, whatever text
+        # of its own the page has too, such as a stamped page number.
+        draft['scans'] = [pixels(picture) for picture in _pictures(page)
+                          if 2 * abs(picture) >= abs(page.rect)]
         for number, region in enumerate(regions + together):
-            spot = tuple(round(v * 300 / 72) for v in region)
+            spot = pixels(region)
             picture = image.crop(spot)
             if self._is_plain(picture):
                 continue
@@ -519,16 +526,25 @@ class TextExtractor:
         if page_words is not None and not page_words and not (
                 draft['text'].strip() or draft['page_plain']):
             return False
-        # A scan the wrong way up gives a page of odd letters, and now and
-        # then a short word it is sure of. Most of what it read must be sure.
-        if page_words and not draft['text'].strip():
-            read = [(len(re.findall(r'\w', text)), sure) for text, sure, _ in page_words]
-            if 2 * sum(n for n, sure in read if sure >= SURE_WORD) < sum(n for n, _ in read):
+        if not draft['text'].strip() and not self._mostly_sure(page_words or []):
+            return False
+        for key, spot in draft['regions']:
+            words = self._words_not_own(draft, key, spot, page_words or [])
+            if not any(sure >= SURE_WORD and re.search(r'\w', text) for text, sure, _ in words):
                 return False
-        return all(
-            any(sure >= SURE_WORD and re.search(r'\w', text)
-                for text, sure, _ in self._words_not_own(draft, key, spot, page_words or []))
-            for key, spot in draft['regions'])
+            if spot in draft['scans'] and not self._mostly_sure(words):
+                return False
+        return True
+
+    @staticmethod
+    def _mostly_sure(words: List[Word]) -> bool:
+        """
+        Whether OCR was sure of at least half the letters it read. A scan the
+        wrong way up gives odd letters, and now and then a short word it is
+        sure of.
+        """
+        read = [(len(re.findall(r'\w', text)), sure) for text, sure, _ in words]
+        return 2 * sum(n for n, sure in read if sure >= SURE_WORD) >= sum(n for n, _ in read)
 
     def _draft_page(self, page: fitz.Page) -> Dict:
         """
@@ -562,7 +578,8 @@ class TextExtractor:
                  'not_readable': bool(_UNREADABLE.search(raw)) or not notes_read,
                  'notes': notes,
                  'big_picture': self._has_big_picture(page),
-                 'regions': [], 'read': [], 'regions_known': True, 'own_words': [], 'page_plain': False}
+                 'regions': [], 'scans': [], 'read': [], 'regions_known': True, 'own_words': [],
+                 'page_plain': False}
         if native:
             try:
                 draft['image_xrefs'] = [i[0] for i in page.get_images(full=True)]
