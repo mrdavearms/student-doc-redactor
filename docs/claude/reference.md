@@ -18,7 +18,18 @@ key-files map, the dependency list or the known-gaps history.
 | `src/core/role_suggester.py` | Proposes a person's role from surrounding text, with quotable evidence |
 | `src/core/text_deidentifier.py` | De-identify mode: single-pass label replacement + exact/fuzzy verification |
 | `src/core/text_pdf.py` | Paste pathway: renders blackout output as a PDF via a per-render sentinel (rule #62) |
-| `src/core/text_extractor.py` | Text + OCR extraction from PDFs |
+| `src/core/text_extractor.py` | Text + OCR extraction from PDFs; decides whether a page was read in full (rule #97) |
+| `src/core/case_rules.py` | How a text matches case (rule #7a) and the one pattern for a name (rule #96) |
+| `src/core/number_forms.py` | The same for numbers, in any spacing |
+| `src/core/document_text.py` | Hidden and look-alike characters, dealt with once for every stage |
+| `src/core/filename_pii.py` | Names in file names (rule #95) |
+| `src/core/form_fields.py` | What form fields hold |
+| `src/core/role_labels.py` | Which words may stand in a label, and which are form labels |
+| `src/services/unchecked.py` | "Not fully checked" and "look at the pictures" wording |
+| `src/services/output_names.py` | Output file names, and whether a file changed since its scan (rule #93) |
+| `src/services/earlier_outputs.py` | Older copies left in the output folder (rule #94) |
+| `backend/run_state.py`, `backend/parent_watch.py` | One run at a time; the engine stops when the app is gone (rule #92) |
+| `scripts/app_drive.mjs`, `scripts/app_drive_files.py` | Uses the packaged app on GitHub and checks what it wrote |
 | `src/core/document_converter.py` | LibreOffice Word → PDF conversion |
 | `src/core/binary_resolver.py` | Cross-platform Tesseract/LibreOffice path resolution |
 | `src/core/logger.py` | Audit log generation and save |

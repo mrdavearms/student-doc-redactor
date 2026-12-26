@@ -60,6 +60,22 @@ The service layer (`src/services/redaction_service.py`) orchestrates this and ha
 
 `strip_names_from_filename` removes names; `holds_name` then says whether one may be left, in any case and run together ("willsmithreport"). A de-identified file that fails it is called by a number in the shareable log (rule 46). Redact only warns, through `name_may_be_in_file_name`.
 
+### 96. One pattern for a name: `case_rules.name_pattern`
+
+Detection (`pii_detector.name_hits`), removal and every check (`redactor._name_spans`) and replacement (`text_deidentifier._pattern_for`) build their pattern for a text there. Never write another one: a stage that accepts a form the others do not either misses a name or sets a correct file aside.
+
+A name of three or more letters is also found with a digit touching it ("Quill7B"), cut by a hyphen at a line end, and with its letters spaced out ("Q u i l l"). Shorter names, and texts holding a digit or an @, match only as written. When the page has another form, detection offers the name itself, not the cut form.
+
+What no stage can decide is reported, not guessed: `redactor.may_be_spelt_out` ("A N N B", or "Zo" and "rro" in two boxes) makes a document "not fully checked", and sets `check_by_eye` for pasted text. It names no name, because the de-identify log must not hold one.
+
+### 97. A page counts as read only when everything on it was
+
+`TextExtractor._all_read` decides. A page, or a picture over half of a page, where OCR was sure of fewer than half the letters is "not fully checked": that is how an upside-down scan is caught. Upside-down pages are reported, never read, because the checks read upright only. Reading them needs detection, removal and both picture checks changed together.
+
+Highlights, sticky notes and text boxes are read (`note_texts`) and go into `image_text` (rule 76), so they do not flag a page. Any other kind of note does.
+
+Every scan, and every picture bigger than a logo, gets one "Look at the pictures on page N" line (`unchecked.picture_note`). It does not make a document "not fully checked": a warning on every page would soon be ignored.
+
 ### 1. `navigate_to()` must NEVER be inside a `with st.spinner():` block (Streamlit only)
 
 *Retired: the Streamlit app was removed in December 2026. Kept so the rule numbers stay put.*
@@ -134,7 +150,7 @@ The OCR redaction pipeline:
 4. `ImageDraw.rectangle()` — draw filled black rectangles on PIL image
 5. Replace page content: `page.clean_contents()` → clear content streams → `page.insert_image()`
 
-OCR warnings are now **informational** (not error/skip signals). The audit log notes which pages used OCR redaction.
+OCR warnings are **informational**: they do not flag the document in the audit log. A covered word counts as removing an item only when it holds the item's own words, or is a near miss that is no other ticked word (`_may_be`): "Smith" covered is no sign that "Smyth" was found.
 
 ### 11a. A selected text is redacted on EVERY page, not only where it was detected
 
@@ -273,7 +289,7 @@ Its hits go into `leftover_name_warnings` (shown on the completion screen), **no
 
 Both verifiers strip the inserted labels first (`strip_labels`). Without that, a person genuinely named "Person" would see `[Person 1]` reported as their name still being visible and quarantine a correctly processed file.
 
-`text_deidentifier._pattern_for` deliberately mirrors `redactor._pii_visible_in_text`'s token handling. If they drift apart, the verifier starts flagging text the replacer never had a chance to match.
+`text_deidentifier._pattern_for` and `redactor._pii_visible_in_text` both build on `case_rules.name_pattern` (rule 96), so the verifier cannot flag text the replacer never had a chance to match.
 
 ### 47. Not every NER "person" is a person
 
@@ -379,7 +395,7 @@ quarantine rather than accumulating `_2`, `_3`, `_4` copies.
 
 A screenshot of an email pasted into a report carries names, phone numbers and email addresses the text layer never sees. Until v1.9.4 the extractor only OCR'd image-ONLY pages, so nothing inside a picture on an ordinary page was offered, and Stage 2 (rule #12) never removed it. `TextExtractor._ocr_embedded_images()` now OCRs every embedded image on a native page — the same source pixels Stage 2 reads, so what detection offers is what redaction can find — cached per xref for the document (`_image_ocr_cache`, reset in `extract_text_from_pdf`; a Word-converted PDF references one logo from every page).
 
-The text goes into `page_data['image_text']`, **not appended to `page_data['text']`**, and only `DetectionService.detect_all` reads it. Two reasons. The de-identified output is rebuilt from line geometry (rule #49) and falls back to the cached `text` on any formatting failure; position-less OCR noise from a photo must never reach that file through the fallback. And `/api/text/detect`, the paste pathway, never has the field — so consumers must `.get('image_text', '')`. De-identify already warns "N image(s) were not included in the text output" via `_count_embedded_images`; that stays true and needs no new wording. Verification is unaffected either way: a string absent from the output cannot fail "still visible", and there is no zero-replacement failure.
+The text goes into `page_data['image_text']`, **not appended to `page_data['text']`**, and only `DetectionService.detect_all` reads it. Two reasons. The de-identified output is rebuilt from line geometry (rule #49) and falls back to the cached `text` on any formatting failure; position-less OCR noise from a photo must never reach that file through the fallback. And `/api/text/detect`, the paste pathway, never has the field — so consumers must `.get('image_text', '')`. De-identify already warns "N pictures were not included in the text output" via `_count_embedded_images`; that stays true and needs no new wording. Verification is unaffected either way: a string absent from the output cannot fail "still visible", and there is no zero-replacement failure.
 
 Cost, measured on Apple Silicon: 30 pages with a logo on every page and one screenshot per file went from 0.1s to 1.8s (3.1s without the cache); a page-sized photo is ~2s. Windows laptops are slower. Tests: `tests/test_image_ocr_detection.py` (mocked `text_extractor.pytesseract.image_to_data`, plus one real-Tesseract end-to-end that detects, redacts and OCR-verifies a pasted screenshot).
 

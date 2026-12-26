@@ -84,6 +84,9 @@ tests/
 ├── test_unmatched_selections.py      # A selected item that redaction found nowhere is not a success
 ├── test_unread_pages.py              # A page nobody could read must never look like a page with nothing on it
 ├── test_verify_then_name.py          # A redacted PDF earns the name "_redacted.pdf" only by passing every verifier
+├── test_name_edges.py                # rule 96: names touching digits, cut at a line end or spaced out, at every stage
+├── test_look_yourself.py             # rule 97: the "look at the pictures" line, upside-down scans, notes, spelt-out names
+├── test_paste_spelt_out.py           # the same warning for pasted text; "Parent/Guardian" is not an organisation
 └── test_common_word_names.py         # rule 7a — word list pinning, detection, no-quarantine end to end (both pathways + paste), scanned-page note, review badge flag
 ```
 

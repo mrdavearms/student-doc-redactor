@@ -47,6 +47,14 @@ This unticks every student-name item, so it MUST exit 1 with "still shows ['Li',
 
 Add a document or a name to `build_folder` / `NAME_WORDS` when a change is about a case the default set does not cover (a hyphenated name, an apostrophe, a searchable scan). Keep the data made up.
 
+## On GitHub first: the packaged app, used for you (about 15 minutes)
+
+Nothing may open a window on Dave's Mac while Dave works (26 December 2026). That rules out Electron, and LibreOffice too, which macOS brings to the front even when it runs without a window. So push the branch and read the workflow "Use the real app" (`.github/workflows/app-drive.yml`): it builds the app for Mac and Windows, uses it on made-up documents, checks the outputs and photographs each screen. It runs on every push to `excellence/integration`; for another branch run it by hand from the Actions tab once it is on `main`.
+
+`gh run download <id> -D <scratchpad folder>` fetches the screenshots: look at every one that the change touched. Add a step to `scripts/app_drive.mjs` when the change needs one. It covers Level 2 and the signature and launch in Level 3. Not covered: updating, a screen reader, real scans.
+
+Level 1 without LibreOffice is `verify_e2e.py --no-word`. Do Levels 2 and 3 below on this Mac only when Dave has said that now is a good time.
+
 ## Level 2: the real app screens (about 5 minutes)
 
 1. Start Vite, then Electron with a debug port, each in the background:

@@ -61,7 +61,7 @@ in that folder. Code comments cite rules by number, so look a number up here:
 
 | File | Rules |
 |------|-------|
-| `src/CLAUDE.md` | 93, 94, 95, 1, 2, 3, 4, 5, 6, 8, 10, 11, 11a, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 32, 33, 34, 36, 37, 39, 44, 45, 47, 48, 49, 51, 52, 53, 59, 62, 65, 67, 70, 76, 77, 78, 79, 82 |
+| `src/CLAUDE.md` | 93, 94, 95, 96, 97, 1, 2, 3, 4, 5, 6, 8, 10, 11, 11a, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 32, 33, 34, 36, 37, 39, 44, 45, 47, 48, 49, 51, 52, 53, 59, 62, 65, 67, 70, 76, 77, 78, 79, 82 |
 | `backend/CLAUDE.md` | 25, 30, 31, 35, 40, 54c, 60, 61, 71 |
 | `desktop/CLAUDE.md` | 23, 26, 27, 28, 29, 38, 41, 54, 54a, 54b, 56, 57, 64, 68, 73, 74, 84, 85, 86, 87 |
 | `desktop/electron/CLAUDE.md` | 55, 69, 75, 80, 83, 88, 89, 90, 91, 92 |
@@ -111,7 +111,7 @@ Accepted trade-offs, as rule 7 accepted "Do not…": a capitalised ordinary word
 
 - `verify_redaction(pdf_path, text)` — fast, text-layer only. Used in the main redaction flow for spot-checking.
 - `verify_redaction_ocr(pdf_path, texts)` — slow, renders at 300 DPI and OCRs. More thorough. Used for comprehensive post-redaction checks.
-- `verify_text_layer(pdf_path, texts)` — reads every page's own text again after saving. OCR sees a picture, so it misses a name printed sideways, in pale small type or behind something, which copy and paste still gives away.
+- `verify_text_layer(pdf_path, texts)` — reads every page's own text again after saving. OCR sees a picture, so it misses a name printed sideways, in pale small type or behind something, which copy and paste still gives away. It reads the notes and bookmarks too.
 - `verify_no_hidden_residue(pdf_path, texts)` — reads what a render cannot show: it OCRs every stored `/Image`'s own pixels (a name under a black vector box renders black but is still in the image bytes) except one the render already shows in full (`_images_the_render_shows`: the sole image on a page with no text layer and no drawings, placed once, page-sized and on the page, used by no other page). Those are a scanned page or a page `_replace_page_with_image` rebuilt, whose pixels `verify_redaction_ocr` has just OCR'd at 300 DPI; reading them twice cost about 14s on a 10-page scan, now about 1s. Every image on a text-layer page, or on a page with a second image or a drawing, is still read, and fails on any `/Info` key with a non-empty value, in the trailer's `/Info` or an `/Info` inside the catalog where MuPDF writes it (rule 10) (MuPDF's own `Producer` stamp excepted), any embedded file or `_EMBEDDING_ANNOT_TYPES` annotation, and any page `/Thumb`. `RedactionService._process_document` runs it straight after `verify_redaction_ocr` and adds its messages to the same failure list, so a failure quarantines through the rule #67 path. It fails closed: if Tesseract cannot run on an image, the document quarantines. It is the backstop for partial glyph residue: when a scan's drawn name is taller than its hidden-text line, the text-layer redaction blanks only the top of the glyphs, the render verifier passes, and this check reads the rest. Messages for `/Info` name the key, never the value.
 
 All of them use the module-level `_pii_visible_in_text()` whole-word check — never revert to substring matching, which falsely quarantined correctly-redacted files when a short name ('Ann') appeared inside an ordinary word ('Annual'). The helper splits PII on whitespace *and* hyphens so OCR variants like 'smith - jones' are still caught.

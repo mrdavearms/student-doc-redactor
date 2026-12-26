@@ -99,6 +99,9 @@ async function type(selector, value) {
 /** Photograph the screen at both window sizes and check it. */
 async function screen(name, quick = false) {
   await sleep(quick ? 0 : 700);           // let the fade finish
+  // A test build has no update file, so the app says it could not update.
+  // The released app does not, and the banner would be in every picture.
+  if (/Couldn.t update automatically/.test(await text()) && await hasButton('Dismiss')) await click('Dismiss');
   for (const [w, h] of quick ? [[1100, 750]] : [[1100, 750], [900, 600]]) {
     await size(w, h);
     await sleep(quick ? 0 : 200);
@@ -163,6 +166,7 @@ const flows = {
     await waitFor(/Find personal information/i);
     await screen('11-redact-prepared');
     await click('Find personal information');
+    await sleep(400);                     // the cover fades in
     await screen('12-redact-searching', true);
     await waitFor(/Next document|Continue to summary/i);
     await screen('13-redact-review');

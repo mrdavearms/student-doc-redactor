@@ -17,3 +17,7 @@ Reversible choices the coordinator made for Dave. Newest last.
 - 26 Dec 2026: a PDF changed after its scan is refused at the run, by its contents and not its date (OneDrive can change a date alone). The rest of the folder goes on.
 - 26 Dec 2026: "overwrite" keeps the output folder and what is in it. It used to delete the whole folder, the user's own files included. No screen sends it.
 - 26 Dec 2026: pictures and scanned pages always get one "look at the pictures" line. The app cannot tell that it failed to read slanted, pale or script writing, so it asks for a look and does not claim to have seen everything.
+- 26 Dec 2026: the app is tried out on GitHub's computers, not in a hidden mode on Dave's Mac. It needs no test code inside the app and never takes the screen. Cost: about 15 minutes a run.
+- 26 Dec 2026: upside-down pages are reported as not fully checked, and not read. The first version could read them, but the final checks could not, and it could throw away a good reading. To reverse: see rule 97.
+- 26 Dec 2026: the language model's guess is ignored when it is made only of form-label words ("Parent/Guardian", "Contact Details"). An organisation the teacher typed in is still offered.
+- 26 Dec 2026: a name that may be spelt out letter by letter is reported and left alone, in documents and in pasted text. Guessing would black out ordinary headings.
