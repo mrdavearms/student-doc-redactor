@@ -106,7 +106,8 @@ def normalise(text: str) -> str:
 _HYPHEN_AT_LINE_END = re.compile(f"\u00ad(?:(?:[^\\S\u2028]|[\u00ad{_UNSEEN}])*)")
 
 
-_HYPHEN_IN_NUMBER = re.compile("(?<=\\d)[\u00ad\u2010\u2011](?=\\d)")
+_HYPHEN_IN_NUMBER = re.compile("(?<=\\d)[\u2010\u2011](?=\\d)")
+_SOFT_HYPHEN_IN_NUMBER = re.compile("(?<=\\d)\u00ad(?=\\d)")
 _GAP_IN_NUMBER = re.compile(f"(?<=[\\d\\s-]){GAP}+(?=\\d)|(?<=\\d){GAP}+(?=[\\s-])")
 
 
@@ -115,17 +116,21 @@ def for_detection(text: str) -> Tuple[str, ...]:
     The text to look for names in, once for each way to read it: with GAP,
     with GAP except inside a number ("2123<gap>45670" is one, but the "2" of a
     footnote is not part of the number before it), and without. The last is
-    always the one without. A soft hyphen at a line end becomes a plain one, so every line
-    keeps its number.
+    always the one without. A soft hyphen at a line end becomes a plain one, so
+    every line keeps its number.
     """
     if text.isascii():
         return (text,)
-    # "15-04-2012" with a hyphen that never breaks, or a soft one shown as is.
+    # "15-04-2012" with a hyphen that never breaks.
     text = _HYPHEN_IN_NUMBER.sub("-", text)
-    with_gaps = normalise(_HYPHEN_AT_LINE_END.sub(
-        lambda m: "-" + "\n" * m.group().count("\n") if "\n" in m.group() else m.group(), text))
-    return tuple(dict.fromkeys(
-        [with_gaps, _GAP_IN_NUMBER.sub("", with_gaps), with_gaps.replace(GAP, "")]))
+    # A soft one may be shown as a hyphen, or stand for nothing at all.
+    with_gaps, shown = (
+        normalise(_HYPHEN_AT_LINE_END.sub(
+            lambda m: "-" + "\n" * m.group().count("\n") if "\n" in m.group() else m.group(), t))
+        for t in (text, _SOFT_HYPHEN_IN_NUMBER.sub("-", text)))
+    plain = with_gaps.replace(GAP, "")
+    others = dict.fromkeys([with_gaps, shown, _GAP_IN_NUMBER.sub("", with_gaps)])
+    return (*(reading for reading in others if reading != plain), plain)
 
 
 def is_unseen(char: str) -> bool:

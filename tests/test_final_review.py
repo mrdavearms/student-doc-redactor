@@ -469,3 +469,16 @@ def test_the_language_model_reads_only_the_lines_that_need_it_again():
     orchestrator.presidio_analyzer = SimpleNamespace(analyze=lambda text, **_: read.append(text) or [])
     orchestrator.detect_pii_in_text('A plain line.\n' * 50 + 'The room is 45 m\u00b2 in all.', 1)
     assert sum(t.count('A plain line.') for t in read) == 50
+
+
+@pytest.mark.parametrize('text, value', [
+    ('Medicare 2123\u00ad45670\u00ad1 seen', '2123456701'), ('NDIS number 430\u00ad123\u00ad456 seen', '430123456'),
+    ('CRN 123\u00ad456\u00ad789A seen', '123456789A'), ('Call 0412\u00ad345\u00ad678 now', '0412345678'),
+    ('Lives at 45 Brown\nPlace Sydney NSW 2000', '45 Brown Place Sydney NSW 2000')])
+def test_a_soft_hyphen_or_a_year_like_postcode_hides_nothing(text, value):
+    assert value in found(text)
+
+
+def test_ordinary_text_is_read_once():
+    from src.core.document_text import for_detection
+    assert len(for_detection('She said \u201cyes\u201d, Zo\u00eb\u2019s caf\u00e9 \u2013 2012\u20112013.')) == 1

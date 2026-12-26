@@ -353,9 +353,11 @@ class PIIDetector:
     )
 
     # "Year 9 English" above "Court Report" above "ACT 2024": a street word that
-    # is also an ordinary one starts the line, and the postcode is a year.
+    # is also an ordinary one starts the line, and the postcode is a year (a
+    # real one in New South Wales).
     _HEADINGS = re.compile(
-        r'\n\s*(?:Court|Place|Way|Close|Grove|Loop|Rise|Vale|Dr)\b(?!,|[^\S\n]*\n)[\s\S]*(?:19|20)\d\d$')
+        r'\n\s*(?:Court|Place|Way|Close|Grove|Loop|Rise|Vale|Dr)\b(?!,|[^\S\n]*\n)'
+        r'(?![\s\S]*(?:NSW|Nsw|New South Wales)\s)[\s\S]*(?:19|20)\d\d$')
 
     # The same over two or three lines. Case matters here, and the number and
     # the street's name stay on one line: "Year 4" above "Brown Street School"
