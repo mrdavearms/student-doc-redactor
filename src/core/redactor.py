@@ -20,6 +20,7 @@ import pytesseract
 
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
 import form_fields
+from number_forms import holds_number, number_core, number_pattern
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
 from text_extractor import (OCR_TIMEOUT_SECONDS, ocr_in_order, ocr_workers, render_page,
                             tesseract_answers)
@@ -324,6 +325,10 @@ def _name_spans(pii_text: str, haystack: Union[str, _Readings],
         + (_PII_SEP + r"*").join(tokens)
         + r"(?:['’]s)?(?![A-Za-z0-9])"
     )
+    # A number in any spacing, and always exactly as it was selected.
+    number = number_pattern(pii)
+    if number:
+        pattern = f"{number}|{pattern}"
     if isinstance(haystack, str):
         haystack = _Readings(haystack)
     for view, source in haystack.views:
@@ -371,8 +376,11 @@ def _visible_names(texts: List[str], haystack: str) -> List[str]:
 
 def match_key(text: str) -> str:
     """One key for texts every matcher treats alike: "Li" and "LI" are two
-    texts (rule 7), "Zorro" and "ZORRO" one."""
+    texts (rule 7), "Zorro" and "ZORRO" one, and so is a number however it is
+    spaced."""
     folded = _fold_text(text.strip())
+    if number_core(folded):
+        return number_core(folded)
     return folded if case_mode(folded) == EXACT else folded.lower()
 
 
@@ -558,8 +566,10 @@ class PDFRedactor:
                 if item.bbox:
                     bbox_items_by_page.setdefault(item.page_num, []).append(item)
                 text = item.text.strip()
-                if text and match_key(text) not in seen_texts:
-                    seen_texts.add(match_key(text))
+                # Each spelling of a number: it is also matched as written.
+                key = (match_key(text), number_core(text) and text)
+                if text and key not in seen_texts:
+                    seen_texts.add(key)
                     search_texts.append(text)
 
             ocr_redacted_count = 0
@@ -912,6 +922,8 @@ class PDFRedactor:
         if not text_instances:
             return
 
+        if number_core(text):
+            return   # _queue_missed_names finds it in any spacing, and whole
         if len(text) <= 6 or case_mode(text) == NOT_LOWERCASE:
             # Short text: verify each rect aligns with a complete word to avoid partial erasure
             word_rects = [(fitz.Rect(w[:4]), w[4]) for w in page.get_text("words")]
@@ -1215,7 +1227,9 @@ class PDFRedactor:
                         or ocr_clean == pii_lower + "\u2019s"
                         or ocr_clean.rstrip(".,;:!?") == pii_lower
                         # Exact match for PII with special chars (emails, URLs)
-                        or (not pii_lower.isalpha() and pii_lower in ocr_lower)
+                        # A number is found below, in any spacing and whole.
+                        or (not pii_lower.isalpha() and pii_lower in ocr_lower
+                            and not number_core(pii_text))
                         or self._fuzzy_word_match(ocr_clean, pii_lower)
                     ):
                         x0, y0, x1, y1 = pixel_bbox
@@ -1247,7 +1261,8 @@ class PDFRedactor:
 
             # "Smith-Jones" for "Smith Jones" and the reverse, and a comma
             # inside an address: the verifiers read these as the same text.
-            if len([t for t in re.split(_PII_SEP + r"+", _fold_text(pii_text)) if t]) > 1:
+            if number_core(pii_text) or len(
+                    [t for t in re.split(_PII_SEP + r"+", _fold_text(pii_text)) if t]) > 1:
                 for start, end in _name_spans(pii_text, readings):
                     words = set(owner[start:end])
                     if not words <= drawn:
@@ -1583,7 +1598,7 @@ class PDFRedactor:
             if uri:
                 uri_lower = _fold_text(uri).lower()
                 for pii_text in redacted_texts:
-                    if _fold_text(pii_text).lower() in uri_lower:
+                    if _fold_text(pii_text).lower() in uri_lower or holds_number(pii_text, uri_lower):
                         page.delete_link(link)
                         break
 
@@ -1605,7 +1620,8 @@ class PDFRedactor:
                 if field_text:
                     field_lower = _fold_text(field_text).lower()
                     for pii_text in redacted_texts:
-                        if _fold_text(pii_text).lower() in field_lower:
+                        if (_fold_text(pii_text).lower() in field_lower
+                                or holds_number(pii_text, field_lower)):
                             page.delete_annot(annot)
                             break
                     else:
@@ -1622,8 +1638,9 @@ class PDFRedactor:
             title = _fold_text(entry[1])
             for pii_text in redacted_texts:
                 pii_text = _fold_text(pii_text)
-                if pii_text.lower() in title.lower():
-                    pattern = re.compile(re.escape(pii_text), re.IGNORECASE)
+                if pii_text.lower() in title.lower() or holds_number(pii_text, title):
+                    pattern = re.compile("|".join(filter(None, (
+                        number_pattern(pii_text), re.escape(pii_text)))), re.IGNORECASE)
                     entry[1] = pattern.sub("[REDACTED]", _fold_text(entry[1]))
                     modified = True
         if modified:

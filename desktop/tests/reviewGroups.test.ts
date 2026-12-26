@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+  numberCore,
   countInText, filterGroups, findCoveringGroup, groupMatches, groupSelectionKeys, groupState,
   kindCounts, kindOf, leftOutByDefault, pagesPhrase, plainCategory,
 } from '../src/lib/reviewGroups';
@@ -70,6 +71,22 @@ describe('groupMatches', () => {
     ]);
     expect(g.confidence).toBe('high');
     expect(g.categories).toEqual(['Name (found automatically)', 'Student name']);
+  });
+});
+
+describe('a number in any spacing', () => {
+  it('is one row, is covered however it is typed, and is counted', () => {
+    const forms = ['123456789', '123 456 789', '123-456-789'];
+    const groups = groupMatches(forms.map((text) => match(text)));
+    expect(groups).toHaveLength(1);
+    expect(groups[0].alsoWritten).toEqual(forms.slice(1));
+    expect(findCoveringGroup(groups, '1234 56789')).toBe(groups[0]);
+    expect(findCoveringGroup(groups, '1234567890')).toBeNull();
+    expect(countInText('123-456-789, 123 456789 and 1234567890', '123456789', false)).toBe(2);
+  });
+
+  it('is not a date, a name or a short number', () => {
+    expect(['12/03/2015', '12-03-2015', 'Mei Li', '3101', 'Year 2015'].map(numberCore)).toEqual(Array(5).fill(null));
   });
 });
 

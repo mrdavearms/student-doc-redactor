@@ -113,6 +113,22 @@ function wordsOf(text: string): string[] {
 /** Runs of whitespace look like one space on screen, so they are shown as one. */
 const tidySpaces = (text: string) => text.trim().replace(/\s+/g, ' ');
 
+const DATE = /^(?:\d{1,2}[\s\-.]+\d{1,2}[\s\-.]+(?:\d{2}|\d{4})|\d{4}[\s\-.]+\d{1,2}[\s\-.]+\d{1,2})$/;
+
+/**
+ * The letters and digits of a reference or phone number, or null. The engine
+ * finds such a number in any spacing (`number_core` in
+ * src/core/number_forms.py; keep the two in step).
+ */
+export function numberCore(typed: string): string | null {
+  const text = typed.normalize('NFKC').replace(/[\u2010-\u2015]/g, '-').trim();
+  if (DATE.test(text)) return null;
+  const core = text.replace(/[\s\-.()\u200b]|^\+/g, '');
+  const parts = /^([A-Za-z]{0,3})(\d+)[A-Za-z]?$/.exec(core);
+  if (!parts) return null;
+  return parts[2].length >= 6 || (parts[2].length >= 4 && parts[1].length >= 2) ? core.toUpperCase() : null;
+}
+
 /**
  * Two matches with the same key are one text to the engine: "Mei  Li" is
  * "Mei Li", and "Smith-Jones" is "Smith Jones" (`_pii_visible_in_text`).
@@ -121,6 +137,8 @@ const tidySpaces = (text: string) => text.trim().replace(/\s+/g, ' ');
 export function groupKey(match: PIIMatch): string {
   const text = foldApostrophes(match.text.trim());
   if (isExactCase(text)) return `exact:${text}`;
+  const number = numberCore(text);
+  if (number) return `any:${number.toLowerCase()}`;
   // "Young" as a name leaves "young" alone; a hand-typed "young" does not
   // (rule 7a). They act differently, so they must stay separate rows.
   const words = wordsOf(text).join(' ') || text;
@@ -135,8 +153,10 @@ export function groupKey(match: PIIMatch): string {
 function finder(typed: string, commonWord: boolean): (haystack: string) => RegExpMatchArray[] {
   const words = wordsOf(typed).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   if (words.length === 0) return () => [];
+  const number = numberCore(typed);
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9])${words.join(`${GAP}*`)}(?:'s)?(?![A-Za-z0-9])`,
+    (number ? `(?<![A-Za-z0-9])(?<!\\d[\\-\\u2010-\\u2015.])${[...number].join('[\\s\\-\\u2010-\\u2015.()\\u200b]{0,3}')}(?![A-Za-z0-9])(?![\\-\\u2010-\\u2015.]\\d)|` : '')
+      + `(?<![A-Za-z0-9])${words.join(`${GAP}*`)}(?:'s)?(?![A-Za-z0-9])`,
     isExactCase(typed) ? 'g' : 'gi',
   );
   return (haystack) => [...haystack.matchAll(pattern)]
@@ -364,7 +384,8 @@ export function pagesPhrase(pages: number[]): string {
 export function findCoveringGroup(groups: ReviewGroup[], typed: string): ReviewGroup | null {
   const text = foldApostrophes(typed.trim());
   if (isExactCase(text)) return groups.find((g) => g.key === `exact:${text}`) ?? null;
-  const written = (t: string) => foldApostrophes(tidySpaces(t)).toLowerCase();
+  // Any spacing of a number is covered, but a longer one that holds it is not.
+  const written = (t: string) => numberCore(t) ?? foldApostrophes(tidySpaces(t)).toLowerCase();
   const covers = (caseRule: string) => groups.find((g) => g.key.startsWith(`${caseRule}:`)
     && [g.text, ...g.alsoWritten].some((t) => written(t) === written(text)));
   return covers('any') ?? (text === text.toLowerCase() ? null : covers('capital') ?? null);

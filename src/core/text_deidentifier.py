@@ -15,6 +15,7 @@ from typing import Dict, List, Tuple
 
 from case_rules import EXACT, NOT_LOWERCASE, case_mode
 from document_text import GAP, normalise, normalise_mapped
+from number_forms import number_pattern
 from redactor import _PII_SEP, _is_case_sensitive_pii, _pii_visible_in_text, fuzzy_word_match
 
 
@@ -50,7 +51,9 @@ def _pattern_for(pii_text: str) -> str:
     tokens = [_spelt(t) for t in re.split(f"(?:{_PII_SEP}|{GAP})+", pii_text.lower()) if t]
     if not tokens:
         return ''
-    return f"(?:{_PII_SEP}|{GAP})*".join(tokens)
+    pattern = f"(?:{_PII_SEP}|{GAP})*".join(tokens)
+    number = number_pattern(plain)
+    return f"(?:{number}|{pattern})" if number else pattern
 
 
 _APOSTROPHES = "['’‘]"
