@@ -21,3 +21,10 @@ Reversible choices the coordinator made for Dave. Newest last.
 - 26 Dec 2026: upside-down pages are reported as not fully checked, and not read. The first version could read them, but the final checks could not, and it could throw away a good reading. To reverse: see rule 97.
 - 26 Dec 2026: the language model's guess is ignored when it is made only of form-label words ("Parent/Guardian", "Contact Details"). An organisation the teacher typed in is still offered.
 - 26 Dec 2026: a name that may be spelt out letter by letter is reported and left alone, in documents and in pasted text. Guessing would black out ordinary headings.
+
+## Stretch work, 26 Dec 2026
+
+- **Diagnostics export: not built.** "Report this problem" already opens an email with file names and folders taken out, and faults go to a size-limited log on the computer. A second way to do the same thing adds a chance to leak a name.
+- **One import style across Python: not done.** Teachers would see no difference, it touches nearly every engine file, and rule 7a depends on which style is used.
+- **LibreOffice batch conversion: not done.** LibreOffice cannot run on Dave's Mac during this work, and "produced no PDF" was seen three times without a known cause. One file at a time keeps a failure to one file.
+- **Licence notices: waiting.** They depend on the licence Dave chooses, because PyMuPDF is under the AGPL.

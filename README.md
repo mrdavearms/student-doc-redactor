@@ -84,7 +84,7 @@ The tool can't know, so it doesn't pretend to. After you review what it found, a
 
 One thing worth knowing: a specific role is more useful to the AI but slightly more identifying in a small community. "[Speech pathologist]" plus the surrounding detail may point at one individual in a way "[Other person]" doesn't. Use a general role if you're unsure — the choice is yours, and either way the real name is gone.
 
-**The key file.** De-identifying also saves a file called `DO-NOT-UPLOAD-name-key.txt` **with your original documents** — never in the output folder. It lists which label stands for which real person, so you can turn an AI's answer back into real names afterwards. Keep it private and never upload it. It is kept out of the output folder on purpose, so everything in there is safe to share.
+**The key file.** De-identifying also saves a file whose name starts with `DO-NOT-UPLOAD-name-key` **with your original documents** — never in the output folder. It lists which label stands for which real person, so you can turn an AI's answer back into real names afterwards. **Put the names back** does that for you: choose the key file, paste the AI's answer, and copy the result. Each run saves its own key. Keep it private and never upload it. It is kept out of the output folder on purpose, so everything in there is safe to share.
 
 **What text files can't carry.** Pictures — a screenshot of an email, a scanned chart — can't go into a text file, so their contents are simply left out. Nothing from them leaks, but the AI won't see them either. The app tells you when this happens.
 
@@ -581,9 +581,9 @@ Releases are built by GitHub Actions when a `v*` tag is pushed, and nothing is p
 
 ### Screen 0 — First-Run Setup (first launch only)
 
-If LibreOffice is not installed when the app first opens, you land here instead of the main workflow. The screen prompts you to download and install LibreOffice, then click **Check Again** — the app re-checks automatically and advances when LibreOffice is found.
+If LibreOffice is not installed when the app first opens, you land here instead of the main workflow. The screen prompts you to download and install LibreOffice, then click **Check again** — the app re-checks automatically and advances when LibreOffice is found.
 
-Click **Skip for now — I only have PDFs** to bypass this screen entirely if you don't need Word document support.
+Click **Skip for now, I only have PDFs** to bypass this screen entirely if you don't need Word document support.
 
 This screen only appears once. On subsequent launches with LibreOffice present, the app goes straight to the pathway choice.
 
@@ -630,10 +630,11 @@ For pasted text there's nothing to convert, so this screen instead reads and sca
 
 This is the most important screen. **You review every item the tool found** — nothing is redacted without your approval.
 
-- **Tick the checkbox** next to items you want redacted — everything is ticked by default (in de-identify mode, a few automatically found kinds, such as possible organisations, start unticked)
-- **Leave items unticked** only if you are certain they should stay (e.g. a score label misread as a name)
-- **Confidence badges**: High (green), Medium (amber), Low (rose) — helps you decide on borderline items
-- **Accept All & Continue**: Accepts all ticked items and moves to the summary — recommended for most users
+- Each name or detail has **one row**, however many times it appears. Open the row to see every place it was found.
+- **A ticked item is removed everywhere** it appears in that document. Everything is ticked to start with, except a few less certain kinds in de-identify mode, such as possible organisations.
+- **Untick an item** only if you are sure it should stay.
+- **Add something the app missed** if you can see a name or detail it did not find.
+- **Next document** moves on. **Skip to summary** keeps the ticks as they are, including in documents you have not opened.
 - Documents with no PII are automatically skipped
 
 ---
@@ -652,9 +653,9 @@ A summary of how many items will be redacted, broken down by category — across
 
 For a document or folder:
 
-- **Green banner**: Redaction succeeded and was verified
-- **Orange banner**: Some pages were image-only (scanned) and were redacted via OCR — review recommended
-- **Red banner**: A verification check failed — review that document carefully
+- **One result at the top**: green only when every document was read and checked in full. Amber means there is something for you to look at. Red means do not share the files yet.
+- **Before you share**: exactly what to look at, such as page numbers with pictures or scans on them.
+- **Files not checked**: any file the app could not read, such as one with a password, and what to do about it.
 - **Before/after preview**: Side-by-side comparison of original and redacted pages
 - **Document summary cards**: Per-document breakdown of what was redacted, by category
 - **Open Folder** button to jump straight to the output

@@ -89,11 +89,18 @@ Left undone by E3b: shared `document_text.py` in the redactor; a separator befor
 
 ## Finish
 
-- Full regression: TODO
-- Mac test build, launch, signature: TODO
-- Independent review and security review: TODO
-- After screenshots and scores: TODO
+- GitHub on db04b0b: Tests green on Mac, Windows and desktop; the real app driven on Mac and Windows with no faults.
+- Final review, screens (Sonnet, fresh): DONE. Three real faults and six small ones fixed in b3245bb. Left: a cancelled run's list of written files is lost if you press "change" and then go back (the old version did this too).
+- Final review, engine and privacy (Opus, fresh, agent ae5d725253e72bb54): RUNNING on db04b0b.
+- Full regression on the final commit: TODO (GitHub, after the last push)
+- After screenshots and scores: TODO, from the last app drive
+- Not tested: the app updating itself on quit, real scans, a screen reader
 
 ## Stretch
 
-- S1 to S6: TODO
+- S1 tests for untested pages: DONE, every page has tests (checked by name search)
+- S2 diagnostics export: covered by what exists, see DECISIONS
+- S3 privacy statement: DONE, a Privacy tab in About (f489e05). Licence notices wait on Dave's licence choice
+- S4 one import style: NOT done, see DECISIONS
+- S5 LibreOffice batch conversion: NOT done, see DECISIONS
+- S6 README: wording DONE; screenshots TODO from the last app drive
