@@ -475,7 +475,7 @@ export default function FinalConfirmation() {
               {d.filename}: {checkState(d) === 'unconfirmed'
                 ? 'the app could not confirm that every page was read.'
                 : d.unread_pages?.length
-                ? `${pagesText(d.unread_pages)} could not be read.`
+                ? `${pagesText(d.unread_pages)} could not be read in full.`
                 : 'not fully checked.'}
             </p>
           ))}

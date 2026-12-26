@@ -110,12 +110,12 @@ export default function NoPiiFound() {
       />
 
       {unread.length > 0 && (
-        <Alert tone="warning" title="Pages that could not be read">
+        <Alert tone="warning" title="Pages that could not be read in full">
           <ul className="my-1 space-y-1">
             {unread.map((d) => (
               <li key={d.path}>
                 <span className="break-all font-mono">{d.filename}</span>:{' '}
-                {pagesPhrase(d.pages)} could not be read
+                {pagesPhrase(d.pages)} could not be read in full
               </li>
             ))}
           </ul>

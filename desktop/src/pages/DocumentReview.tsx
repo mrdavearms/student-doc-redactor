@@ -27,7 +27,7 @@ function UncheckedWarning({ doc }: { doc: DocumentPII }) {
     <Alert
       tone="warning"
       title={phrase
-        ? `${phrase[0].toUpperCase()}${phrase.slice(1)} could not be read`
+        ? `${phrase[0].toUpperCase()}${phrase.slice(1)} could not be read in full`
         : 'Some of this document could not be read'}
     >
       <p>

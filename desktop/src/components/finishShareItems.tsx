@@ -33,7 +33,7 @@ function earlierCopiesItem(docs: (DocumentResult | DeidentifyDocumentResult)[]):
 /** "Could not be read" only when that is the whole story. */
 const uncheckedTitle = (docs: { unread_pages?: number[]; unmatched_selections?: number }[]) =>
   (docs.every((d) => d.unread_pages?.length && !d.unmatched_selections)
-    ? 'Some pages could not be read' : 'Some documents were not fully checked');
+    ? 'Some pages could not be read in full' : 'Some documents were not fully checked');
 
 export function redactShareItems(
   r: RedactionResults,
@@ -167,7 +167,7 @@ export function redactShareItems(
             <li key={i}>
               {d.document_name}: {unreadMessages(d).join(' ')
                 || (d.unread_pages?.length
-                  ? `${pagesText(d.unread_pages)} could not be read. Check by eye before sharing.`
+                  ? `${pagesText(d.unread_pages)} could not be read in full. Check by eye before sharing.`
                   : 'not fully checked. Check by eye before sharing.')}
             </li>
           ))}
@@ -377,7 +377,7 @@ export function deidentifyShareItems(
             <li key={i}>
               {d.document_name}: {unreadMessages(d).join(' ')
                 || (d.unread_pages?.length
-                  ? `${pagesText(d.unread_pages)} could not be read. Check by eye before sharing.`
+                  ? `${pagesText(d.unread_pages)} could not be read in full. Check by eye before sharing.`
                   : 'not fully checked. Check by eye before sharing.')}
             </li>
           ))}

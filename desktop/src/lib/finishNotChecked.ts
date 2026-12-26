@@ -109,7 +109,7 @@ export function documentsNotChecked(
       return [{
         id, name,
         reason: pages.length
-          ? `${pagesText(pages).replace(/^p/, 'P')} could not be read.`
+          ? `${pagesText(pages).replace(/^p/, 'P')} could not be read in full.`
           : 'It was not fully checked.',
         action: 'Read those parts yourself before sharing.',
       }];

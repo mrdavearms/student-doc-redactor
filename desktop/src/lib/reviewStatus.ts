@@ -24,5 +24,5 @@ export function checkBadge(doc: DocumentPII): string | null {
   const pages = doc.unread_pages ?? [];
   if (pages.length === 0) return 'Some of it could not be read';
   const phrase = pagesPhrase(pages);
-  return `${phrase[0].toUpperCase()}${phrase.slice(1)} could not be read`;
+  return `${phrase[0].toUpperCase()}${phrase.slice(1)} could not be read in full`;
 }

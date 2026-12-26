@@ -249,7 +249,7 @@ describe('checkState', () => {
   });
   it('words the badge', () => {
     expect(checkBadge(base)).toBeNull();
-    expect(checkBadge({ ...base, unread_pages: [2, 3] })).toBe('Pages 2 and 3 could not be read');
+    expect(checkBadge({ ...base, unread_pages: [2, 3] })).toBe('Pages 2 and 3 could not be read in full');
   });
 });
 

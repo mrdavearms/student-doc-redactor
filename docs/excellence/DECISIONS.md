@@ -28,3 +28,11 @@ Reversible choices the coordinator made for Dave. Newest last.
 - **One import style across Python: not done.** Teachers would see no difference, it touches nearly every engine file, and rule 7a depends on which style is used.
 - **LibreOffice batch conversion: not done.** LibreOffice cannot run on Dave's Mac during this work, and "produced no PDF" was seen three times without a known cause. One file at a time keeps a failure to one file.
 - **Licence notices: waiting.** They depend on the licence Dave chooses, because PyMuPDF is under the AGPL.
+
+## Final engine review, 26 Dec 2026
+
+- **Email addresses, phone numbers and street addresses cut over a line end are offered whole.** Some were missed in every earlier version. Cost: now and then two unrelated lines look like one number, and the teacher can untick it.
+- **"Could not be read in full"** replaces "could not be read" for pages, because a stamp or pen stroke does not stop the rest of a page being read. Plain lines, boxes, underlines and strikeouts no longer raise it.
+- **"Will Continue" misread from "will continue" still sets a correct file aside.** The fix would make a safety check ignore something it read, which needs Dave's yes. Seen on one page of a 200,000-character document.
+- **Text placed outside the edge of a page is not removed.** Nobody sees it and it is rare. Not fixed.
+- **A stamp that has a name drawn in it sets the file aside.** The teacher has to delete the stamp in the original first.

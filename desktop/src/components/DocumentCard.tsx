@@ -126,7 +126,7 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
               {unread.length > 0
                 ? unread.join(' ')
                 : result.unread_pages?.length
-                ? `${pagesText(result.unread_pages)} could not be read. Check by eye before sharing.`
+                ? `${pagesText(result.unread_pages)} could not be read in full. Check by eye before sharing.`
                 : 'This document was not fully checked. Check it by eye before sharing.'}
             </p>
           )}

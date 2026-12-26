@@ -14,6 +14,7 @@ from typing import List, Optional
 from pii_detector import (PIIDetector, PIIMatch, generate_name_variations,
                           MIN_NAME_LENGTH, name_hits)
 from case_rules import EXACT, case_allows, case_mode
+from document_text import for_detection
 from role_labels import _is_form_label
 
 
@@ -235,6 +236,7 @@ class PIIOrchestrator:
         # 1. Regex detector (always runs) — user-entered names, structured PII
         regex_matches = self.regex_detector.detect_pii_in_text(text, page_num)
         all_matches.extend(regex_matches)
+        text = for_detection(text)[1]
 
         # 2. Presidio/spaCy NER (primary name discovery engine)
         if self.presidio_analyzer:

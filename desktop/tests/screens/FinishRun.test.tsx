@@ -58,7 +58,7 @@ describe('FinalConfirmation', () => {
     d.documents[0] = { ...d.documents[0], unread_pages: [3], not_fully_checked: true };
     useStore.setState({ detectionResults: d });
     render(<FinalConfirmation />);
-    expect(screen.getByText('a.pdf: page 3 could not be read.')).toBeInTheDocument();
+    expect(screen.getByText('a.pdf: page 3 could not be read in full.')).toBeInTheDocument();
   });
 
   it('keeps the shell flag on until the run ends, then goes to completion', async () => {

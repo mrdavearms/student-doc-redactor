@@ -97,15 +97,24 @@ def name_pattern(words: Tuple[str, ...], between: str, tail: str = '', unseen: s
     A name of three letters or more is also found with a digit touching it
     ("Quill7B"), cut by a hyphen at a line end ("Quill-" / "feather"; re-flowed
     text has a space there instead), and with its letters spaced out
-    ("Q u i l l"). Shorter ones, and anything with a digit or an @, only as
-    written and standing apart from letters and digits.
+    ("Q u i l l"). Shorter ones, and anything with a digit, only as written and
+    standing apart from letters and digits. An email address is also found cut
+    over two lines.
 
     `between` joins the words, `tail` may follow the last, `unseen` is a
     character that may stand anywhere, and `letter` spells one character.
     """
     whole = ''.join(words)
     skip = f"{unseen}*" if unseen else ''
-    if (sum(c.isalpha() for c in whole) < 3 or '@' in whole
+    if '@' in whole:
+        # An email address may be cut anywhere, with a hyphen or without, and
+        # have a space beside the @. "++" never retries a long run of spaces.
+        space = f"[\\s{unseen}]"
+        cut = f"(?:[-\u2010\u2011]?{space}++)?"
+        spell = lambda c: f"{space}*+@{space}*+" if c == '@' else letter(c)
+        body = between.join(cut.join(map(spell, w)) for w in words)
+        return f"(?<![A-Za-z0-9]){body}{tail}(?![A-Za-z0-9])"
+    if (sum(c.isalpha() for c in whole) < 3
             or any(c.isdigit() for c in whole)):
         body = between.join(skip.join(map(letter, w)) for w in words)
         return f"(?<![A-Za-z0-9]){body}{tail}(?![A-Za-z0-9])"

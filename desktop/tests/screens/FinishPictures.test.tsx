@@ -42,7 +42,7 @@ it('does not report scans in a document that has none', () => {
 it('says pages could not be read only when pages could not be read', () => {
   const title = (d: object) => deidItems(deidResults([deidDoc({ not_fully_checked: true, ...d })])).find((i) => i.id === 'unread')?.title;
   expect(title({ ocr_warnings: [SPELT] })).toBe('Some documents were not fully checked');
-  expect(title({ unread_pages: [2] })).toBe('Some pages could not be read');
+  expect(title({ unread_pages: [2] })).toBe('Some pages could not be read in full');
 });
 
 it('calls a picture a picture, on the verdict and on the card', async () => {

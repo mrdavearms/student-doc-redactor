@@ -41,7 +41,7 @@ describe('documentsNotChecked', () => {
       redactDoc({ document_name: 'e.pdf', success: false, error_message: 'Redaction failed: boom' }),
     ]);
     expect(list.map((f) => f.name)).toEqual(['u.pdf', 'q.pdf', 'e.pdf']);
-    expect(list[0].reason).toBe('Page 4 could not be read.');
+    expect(list[0].reason).toBe('Page 4 could not be read in full.');
     expect(list[1].reason).toContain('set aside');
   });
 });

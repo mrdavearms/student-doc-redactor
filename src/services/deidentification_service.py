@@ -886,7 +886,7 @@ class DeidentificationService:
         messages = []
         if text_unread:
             messages.append(
-                f"{page_list(text_unread)} could not be read, so text there may be "
+                f"{page_list(text_unread)} could not be read in full, so text there may be "
                 f"missing and names there may not have been found.")
         if picture_pages:
             messages.append(

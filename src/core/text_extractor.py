@@ -229,8 +229,11 @@ def touching_pictures(page: fitz.Page) -> List[fitz.Rect]:
             if sum(picture in area for picture in pictures) > 1]
 
 
-# A highlight, a sticky note and a text box hold only the words stored with them.
-_READ_NOTES = (fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_TEXT, fitz.PDF_ANNOT_FREE_TEXT)
+# These hold only the words stored with them: a highlight, a sticky note, a
+# text box, and a plain line or shape. A stamp or a pen stroke can draw words.
+_READ_NOTES = (fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_TEXT, fitz.PDF_ANNOT_FREE_TEXT,
+               fitz.PDF_ANNOT_UNDERLINE, fitz.PDF_ANNOT_STRIKE_OUT, fitz.PDF_ANNOT_SQUIGGLY,
+               fitz.PDF_ANNOT_LINE, fitz.PDF_ANNOT_SQUARE, fitz.PDF_ANNOT_CIRCLE)
 
 
 def note_texts(annot: fitz.Annot) -> List[str]:

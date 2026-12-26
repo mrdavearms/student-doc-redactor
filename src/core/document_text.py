@@ -103,6 +103,22 @@ def normalise(text: str) -> str:
     return normalise_mapped(text)[0]
 
 
+_HYPHEN_AT_LINE_END = re.compile(f"\u00ad(?:(?:[^\\S\u2028]|[\u00ad{_UNSEEN}])*)")
+
+
+def for_detection(text: str) -> Tuple[str, str]:
+    """
+    The text to look for names in, twice: with GAP, and without anything
+    unseen. A soft hyphen at a line end becomes a plain one, so every line
+    keeps its number.
+    """
+    if text.isascii() or not any(map(is_unseen, text)):
+        return text, text
+    with_gaps = normalise(_HYPHEN_AT_LINE_END.sub(
+        lambda m: "-" + "\n" * m.group().count("\n") if "\n" in m.group() else m.group(), text))
+    return with_gaps, with_gaps.replace(GAP, "")
+
+
 def is_unseen(char: str) -> bool:
     """Whether this character takes no room: a soft hyphen or one of the above."""
     return char == '\u00ad' or bool(_INVISIBLE.match(char))

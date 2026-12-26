@@ -110,7 +110,7 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   // More results than the run says it had: the two cannot both be right.
   if (missing < 0) gaps.push('the counts from this run do not agree, so check the files yourself');
   for (const d of docs) {
-    if (d.unreadPages?.length) gaps.push(`${d.name}: ${pagesText(d.unreadPages)} could not be read`);
+    if (d.unreadPages?.length) gaps.push(`${d.name}: ${pagesText(d.unreadPages)} could not be read in full`);
     if (d.unmatched > 0) gaps.push(`${plural(d.unmatched, 'ticked item')} could not be found in ${d.name}`);
     if (d.unreadPages?.length || d.unmatched > 0) continue;
     if (d.notFullyChecked === true) gaps.push(`${d.name} was not fully checked`);

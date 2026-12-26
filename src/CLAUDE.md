@@ -64,7 +64,7 @@ The service layer (`src/services/redaction_service.py`) orchestrates this and ha
 
 Detection (`pii_detector.name_hits`), removal and every check (`redactor._name_spans`) and replacement (`text_deidentifier._pattern_for`) build their pattern for a text there. Never write another one: a stage that accepts a form the others do not either misses a name or sets a correct file aside.
 
-A name of three or more letters is also found with a digit touching it ("Quill7B"), cut by a hyphen at a line end, and with its letters spaced out ("Q u i l l"). Shorter names, and texts holding a digit or an @, match only as written. When the page has another form, detection offers the name itself, not the cut form.
+A name of three or more letters is also found with a digit touching it ("Quill7B"), cut by a hyphen at a line end, and with its letters spaced out ("Q u i l l"). Shorter names, and texts holding a digit, match only as written. An email address (anything with an @) is also found cut anywhere, with or without a hyphen, and with spaces beside the @. Detection reads text through `document_text.for_detection`, so a name with something unseen inside it (a soft hyphen, a zero-width space) is offered, as removal and the checks already saw it. When the page has another form, detection offers the name itself, not the cut form.
 
 What no stage can decide is reported, not guessed: `redactor.may_be_spelt_out` ("A N N B", or "Zo" and "rro" in two boxes) makes a document "not fully checked", and sets `check_by_eye` for pasted text. It names no name, because the de-identify log must not hold one.
 
@@ -72,7 +72,7 @@ What no stage can decide is reported, not guessed: `redactor.may_be_spelt_out` (
 
 `TextExtractor._all_read` decides. A page, or a picture over half of a page, where OCR was sure of fewer than half the letters is "not fully checked": that is how an upside-down scan is caught. Upside-down pages are reported, never read, because the checks read upright only. Reading them needs detection, removal and both picture checks changed together.
 
-Highlights, sticky notes and text boxes are read (`note_texts`) and go into `image_text` (rule 76), so they do not flag a page. Any other kind of note does.
+Highlights, sticky notes, text boxes, and plain lines, boxes, underlines and strikeouts are read (`note_texts`) and go into `image_text` (rule 76), so they do not flag a page. Any other kind, such as a stamp or a pen stroke, does: it can draw words.
 
 Every scan, and every picture bigger than a logo, gets one "Look at the pictures on page N" line (`unchecked.picture_note`). It does not make a document "not fully checked": a warning on every page would soon be ignored.
 

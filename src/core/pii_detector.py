@@ -113,6 +113,10 @@ _CONTEXTUAL_NAME_EXCLUDE = {
 MIN_NAME_LENGTH = 2
 
 
+# document_text.GAP, which cannot be imported here: it imports this module.
+GAP = "\u200b"
+
+
 def match_flags(text: str) -> int:
     """
     `re` flags for matching one PII string. The rule itself lives in
@@ -133,9 +137,12 @@ def name_hits(name: str, text: str) -> Iterator[Tuple[int, int, str]]:
         return
     # "zorroquill", but never "al" for the initials of A. L.
     plain = all(len(w) >= 3 and w.isalpha() for w in words)
-    pattern = name_pattern(words, r"[^\S\n]*" if plain else " ")
-    for hit in re.finditer(pattern, text, match_flags(name)):
-        found = hit.group()
+    if GAP in text:
+        between, unseen = f"(?:[^\\S\\n]|{GAP})" + ("*" if plain else "+"), GAP
+    else:
+        between, unseen = r"[^\S\n]*" if plain else " ", ""
+    for hit in re.finditer(name_pattern(words, between, unseen=unseen), text, match_flags(name)):
+        found = hit.group().replace(GAP, "")
         if found.lower() != name.lower():
             found = name.lower() if found.islower() else name
         yield hit.start(), hit.end(), found
@@ -290,8 +297,8 @@ class PIIDetector:
     # The dotted variants carry (?<!\d\.) / (?!\d) guards so they cannot match
     # inside a longer digit run (e.g. a version string "2.04.1234.5678").
     PHONE_PATTERNS = [
-        r'\+61[\s\-]*4\d{2}[\s\-]*\d{3}[\s\-]*\d{3}',   # +61 412 345 678 (intl mobile)
-        r'\+61[\s\-]*[2-478][\s\-]*\d{4}[\s\-]*\d{4}',  # +61 2 1234 5678
+        r'\+61[\s\-]*(?:\(0\)[\s\-]*)?4\d{2}[\s\-]*\d{3}[\s\-]*\d{3}',   # +61 412 345 678 (intl mobile)
+        r'\+61[\s\-]*(?:\(0\)[\s\-]*)?[2-478][\s\-]*\d{4}[\s\-]*\d{4}',  # +61 2 1234 5678
         r'0[2-478][\s\-]*\d{4}[\s\-]*\d{4}',            # 02 1234 5678
         r'(?<!\d\.)0[2-478]\.\d{4}\.\d{4}(?!\d)',       # 02.1234.5678
         r'\(0[2-478]\)[\s\-]*\d{4}[\s\-]*\d{4}',        # (02) 1234 5678
@@ -302,6 +309,19 @@ class PIIDetector:
 
     # Email pattern
     EMAIL_PATTERN = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
+
+    # The two sides of an @ whose address is cut over a line end: "zq.home@" /
+    # "example.com", "exam-" / "ple.com". A space before the @ counts only
+    # after something no ordinary word has ("zq.home @", not "you @").
+    _EMAIL_BEFORE = re.compile(
+        r'(?:[A-Za-z0-9._%+]+-\n[^\S\n]*)?'
+        r'(?:(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}(?:\n[^\S\n]*)?'
+        r'|(?<![A-Za-z0-9._%+-])[A-Za-z0-9%+-]*[._\d][A-Za-z0-9._%+-]*[^\S\n]*)\Z')
+    _LABEL = r'[A-Za-z0-9]+(?:-(?:\n[^\S\n]*)?[A-Za-z0-9]+)*'
+    _DOT = (r'(?:\.(?:\n[^\S\n]*(?=(?:com|org|net|edu|gov|asn|id|au)\b))?'
+            r'|\n[^\S\n]*\.(?=[a-z]))')
+    _EMAIL_AFTER = re.compile(
+        rf'[^\S\n]*(?:\n[^\S\n]*)?{_LABEL}(?:{_DOT}{_LABEL})*{_DOT}[A-Za-z]{{2,}}\b')
 
     # Street-type suffixes for the FULL address pattern (anchored by state+postcode,
     # so ambiguity is not a risk there).
@@ -327,6 +347,16 @@ class PIIDetector:
         + r'South Australia|Western Australia|Tasmania|Northern Territory|'
         + r'Australian Capital Territory)\s+\d{4}'
     )
+
+    # The same over two or three lines. Case matters here, and the number and
+    # the street's name stay on one line: "Year 4" above "Brown Street School"
+    # is not number 4.
+    _CUT_ADDRESS = re.compile(
+        r'(?<![\w/])' + UNIT_PREFIX + r"\d+[A-Za-z]?[^\S\n]+(?:[A-Z][\w']*\s+){1,3}"
+        r'(?:' + STREET_TYPES + r")\b,?\s+(?:[A-Z][\w']*,?\s+){1,3}"
+        r'(?:VIC|Vic|NSW|Nsw|QLD|Qld|SA|WA|TAS|Tas|NT|ACT|Victoria|New South Wales|Queensland|'
+        r'South Australia|Western Australia|Tasmania|Northern Territory|'
+        r'Australian Capital Territory)\s+\d{4}\b')
 
     # ── Street-only address (no state/postcode) — medium confidence ──
     # Deliberately case-SENSITIVE, and split into two street-type classes:
@@ -513,7 +543,8 @@ class PIIDetector:
         matches = []
 
         # Normalise input text (handles smart quotes, ligatures, NFKC decomposition)
-        text = _normalise_text(text)
+        from document_text import for_detection   # which imports this module
+        with_gaps, text = map(_normalise_text, for_detection(text))
 
         lines = text.split('\n')
         for line_idx, line in enumerate(lines):
@@ -562,7 +593,8 @@ class PIIDetector:
 
         # Whole text, not line by line: a name can be cut at a line end, and
         # the label and number can be split.
-        matches.extend(self._detect_cut_names(text, page_num))
+        matches.extend(self._detect_cut_names(with_gaps, page_num))
+        matches.extend(self._detect_cut_details(text, page_num))
         matches.extend(self._detect_student_number(text, lines, page_num))
 
         return matches
@@ -594,7 +626,7 @@ class PIIDetector:
         return matches
 
     def _detect_cut_names(self, text: str, page_num: int) -> List[PIIMatch]:
-        """The entered names again, where one runs over a line end."""
+        """The entered names again, where one runs over a line end or has something unseen in or beside it."""
         entered = [(self.name_variations, 'Student name', 0.95),
                    (self._nickname_variations, 'Student name (nickname)', 0.75)]
         entered += [(self._entered_name_variations(n), 'Parent/Guardian (user-provided)', 0.95)
@@ -608,7 +640,35 @@ class PIIDetector:
                      page_num=page_num, line_num=text.count('\n', 0, start) + 1,
                      context=self._get_context(text, start, end).replace('\n', ' '))
             for names, category, confidence in entered for name in names
-            for start, end, found in name_hits(name, text) if '\n' in text[start:end]]
+            for start, end, found in name_hits(name, text)
+            if '\n' in text[start:end] or GAP in text[max(0, start - 1):end + 1]]
+
+    def _detect_cut_details(self, text: str, page_num: int) -> List[PIIMatch]:
+        """Email addresses, phone numbers and addresses that run over a line end."""
+        found = []   # category, start, end, the text to offer
+        for at in re.finditer('@', text):
+            first = max(0, at.start() - 90)
+            before = self._EMAIL_BEFORE.search(text, first, at.start())
+            after = self._EMAIL_AFTER.match(text, at.end(), at.end() + 120)
+            if before and after:
+                hit = text[before.start():after.end()]
+                if re.search(r'\s', hit):
+                    found.append(('Email address', before.start(), after.end(), re.sub(r'\s', '', hit)))
+        for pattern in self.PHONE_PATTERNS:
+            for hit in re.finditer(rf'(?<![\d.])(?:{pattern})(?!\d)', text):
+                head, _, rest = hit.group().partition('\n')
+                # "Term 02" above "2023 2024" is not a number.
+                if rest and '\n' not in rest and (
+                        head[0] in '+(' or sum(c.isdigit() for c in head) >= 4):
+                    found.append(('Phone number', *hit.span(), re.sub(r'\s+', ' ', hit.group())))
+        for hit in self._CUT_ADDRESS.finditer(text):
+            if 1 <= hit.group().count('\n') <= 2:
+                found.append(('Address', *hit.span(), re.sub(r'\s+', ' ', hit.group())))
+        return [
+            PIIMatch(text=offered, category=category, confidence=0.95, page_num=page_num,
+                     line_num=text.count('\n', 0, start) + 1,
+                     context=self._get_context(text, start, end).replace('\n', ' '))
+            for category, start, end, offered in found]
 
     def _detect_phones(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
         """Detect Australian phone numbers"""

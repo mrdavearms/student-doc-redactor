@@ -424,7 +424,7 @@ class RedactionService:
             result.not_fully_checked = True
             numbers = ", ".join(str(n) for n in result.unread_pages)
             plural = "s" if len(result.unread_pages) > 1 else ""
-            message = (f"page{plural} {numbers} could not be read, so names there "
+            message = (f"page{plural} {numbers} could not be read in full, so names there "
                        f"may not have been found. Check by eye before sharing.")
             logger.add_flagged_file(doc.name, f"NOT FULLY CHECKED: {message}")
             result.ocr_warnings.append(f"Not fully checked: {message}")

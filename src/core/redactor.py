@@ -9,7 +9,10 @@ import io
 import os
 import re
 import unicodedata
+from bisect import bisect_right
 from contextlib import closing
+from itertools import accumulate
+from urllib.parse import unquote
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
@@ -376,16 +379,21 @@ def may_be_spelt_out(texts: List[str], text: str) -> bool:
     """
     names = {t: "".join(re.split(_PII_SEP + "+", _fold_text(t.strip()))) for t in texts}
     names = {t: whole for t, whole in names.items() if len(whole) >= 3 and whole[0].isalpha()}
-    found = None
+    runs = ends = found = None
     for name, whole in names.items():
         loose = rf"(?<![A-Za-z0-9]){spaced_letters(whole)}(?![A-Za-z0-9])"
         for hit in re.finditer(loose, text, re.IGNORECASE):
             if found is None:
-                found = [span for t in names for span in _name_spans(t, text)]
-            word = next((run.group() for run in re.finditer(
-                r"(?<!\S)\S(?!\S)(?:\s\S(?!\S))*", text) if run.end() > hit.start()), "")
+                # Lists to look a place up in: a page can hold thousands.
+                found = sorted(span for t in names for span in _name_spans(t, text))
+                furthest = list(accumulate((b for _, b in found), max))
+                runs = list(re.finditer(r"(?<!\S)\S(?!\S)(?:\s\S(?!\S))*", text))
+                ends = [run.end() for run in runs]
+            at = bisect_right(ends, hit.start())
+            word = runs[at].group() if at < len(runs) else ""
+            before = bisect_right(found, (hit.start(), len(text)))
             if (case_allows(name, hit.group())
-                    and not any(a <= hit.start() and hit.end() <= b for a, b in found)
+                    and not (before and furthest[before - 1] >= hit.end())
                     and "".join(word.split()).lower() not in COMMON_WORDS):
                 return True
 
@@ -467,6 +475,13 @@ def _kept_beside_the_page(pii_text: str, text: str) -> bool:
     """
     return (_fold_text(pii_text).lower() in _fold_text(text).lower()
             or len(pii_text.strip()) >= 2 and _pii_visible_in_text(pii_text, text, any_case=True))
+
+
+def _link_targets(link: dict) -> List[str]:
+    """Where a link goes, as written and as read ("Zo%C3%AB" is "Zoë")."""
+    written = [link[k] for k in ("uri", "file", "nameddest", "name", "to")
+               if isinstance(link.get(k), str) and link[k]]
+    return list(dict.fromkeys([*written, *map(unquote, written)]))
 
 
 def _ocr_words(img: Image.Image) -> list:
@@ -1733,13 +1748,11 @@ class PDFRedactor:
                 form_fields.clear_appearance(doc, xref)
 
     def _delete_pii_links(self, page: fitz.Page, redacted_texts: list):
-        """Remove link annotations whose URIs contain PII."""
-        links = page.get_links()
-        for link in links:
-            uri = link.get("uri", "")
-            if uri:
-                if any(_kept_beside_the_page(t, uri) for t in redacted_texts):
-                    page.delete_link(link)
+        """Remove links that go to an address, file or place holding PII."""
+        for link in page.get_links():
+            if any(_kept_beside_the_page(t, target)
+                   for target in _link_targets(link) for t in redacted_texts):
+                page.delete_link(link)
 
     def _delete_pii_annotations(self, page: fitz.Page, redacted_texts: list):
         """Remove non-widget annotations whose text fields contain PII."""
@@ -1820,7 +1833,7 @@ class PDFRedactor:
     def verify_text_layer(self, pdf_path: Path,
                           redacted_texts: List[str]) -> Tuple[bool, List[str]]:
         """
-        Read the finished file's own text again, notes and bookmarks included,
+        Read the finished file's own text again, notes, links and bookmarks included,
         and look for every selected text. Same contract as verify_redaction_ocr.
 
         OCR reads the page as a picture, so it misses a name printed sideways,
@@ -1841,6 +1854,9 @@ class PDFRedactor:
                     for t in note_texts(a))
                 for text in _visible_names(redacted_texts, notes):
                     failures.append(f"Page {page.number + 1}: '{text}' still in a note")
+                targets = "\n\n".join(t for link in page.get_links() for t in _link_targets(link))
+                for text in _visible_names(redacted_texts, targets):
+                    failures.append(f"Page {page.number + 1}: '{text}' still in a link")
             titles = "\n\n".join(entry[1] for entry in doc.get_toc())
             for text in _visible_names(redacted_texts, titles):
                 failures.append(f"'{text}' still in a bookmark")
@@ -1898,18 +1914,25 @@ class PDFRedactor:
         self._strip_hidden_carriers(doc)
 
     def _strip_hidden_carriers(self, doc: fitz.Document) -> None:
-        """Null page thumbnails, page/image XMP and PieceInfo, and the catalog's PieceInfo.
+        """Null page thumbnails, page/image XMP and PieceInfo, the catalog's PieceInfo,
+        scripts, page labels, and the names of layers and notes.
 
         None of these are drawn on the page, so a render never shows a name
         held in them, but each can carry the original text or a copy of the page.
         """
         for page in doc:
-            for key in ("Thumb", "Metadata", "PieceInfo"):
+            for key in ("Thumb", "Metadata", "PieceInfo", "AA"):
                 try:
                     if doc.xref_get_key(page.xref, key)[0] != "null":
                         doc.xref_set_key(page.xref, key, "null")
                 except Exception:
                     pass
+            for xref, kind, *_ in page.annot_xrefs():
+                # RC is a second copy of a note's words, NM a name for it that
+                # nobody sees. What a link's Contents says is not shown either.
+                for key in ("RC", "NM", *(("Contents",) if kind == fitz.PDF_ANNOT_LINK else ())):
+                    if doc.xref_get_key(xref, key)[0] != "null":
+                        doc.xref_set_key(xref, key, "null")
         for xref in range(1, doc.xref_length()):
             try:
                 if (
@@ -1919,10 +1942,16 @@ class PDFRedactor:
                     doc.xref_set_key(xref, "Metadata", "null")
             except Exception:
                 pass
-        try:
-            doc.xref_set_key(doc.pdf_catalog(), "PieceInfo", "null")
-        except Exception:
-            pass
+        for key in ("PieceInfo", "OpenAction", "AA", "PageLabels"):
+            try:
+                doc.xref_set_key(doc.pdf_catalog(), key, "null")
+            except Exception:
+                pass
+        for xref in doc.get_ocgs():
+            doc.xref_set_key(xref, "Name", "(Layer)")
+        # The list of layers can hold headings of its own.
+        if doc.xref_get_key(doc.pdf_catalog(), "OCProperties/D/Order")[0] != "null":
+            doc.xref_set_key(doc.pdf_catalog(), "OCProperties/D/Order", "null")
 
     def verify_redaction_ocr(self, pdf_path: Path, redacted_texts: List[str],
                              on_page: OnPage = None) -> Tuple[bool, List[str]]:

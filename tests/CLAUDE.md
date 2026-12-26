@@ -50,6 +50,7 @@ tests/
 ├── test_redaction_residue.py        # name pixels blanked in stored scan images (rotated, shared images, header zone, wider image band), plus verify_no_hidden_residue — image bytes, properties, attachments, thumbnails, Tesseract missing
 ├── test_endpoint_narrowing.py       # token holder's reach — preflight bypass, folder open, relative paths, preview and detect only for prepared documents
 ├── test_security_fixtures.py        # the synthetic-PDF helpers in tests/security_fixtures.py
+├── test_final_review.py             # faults the last review found: unseen characters, emails/phones/addresses cut over a line, link targets, unseen file parts, marks on a page
 ├── test_case_rules.py                # every detection site uses the shared case rule; case_mode / case_allows
 ├── test_backend_refusals.py          # Requests that must be refused with a clear answer, not half done or a crash
 ├── test_backend_run.py               # One run at a time, its progress, and what a run tells the audit logs about the files it never got to

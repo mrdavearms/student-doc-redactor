@@ -160,7 +160,7 @@ describe('DocumentReview: documents', () => {
     const rows = within(nav).getAllByRole('button').map((b) => b.textContent);
     expect(rows).toEqual([
       'report.pdf4 items', 'empty.pdfNothing found',
-      'scan.pdfNothing foundPages 2 and 3 could not be read',
+      'scan.pdfNothing foundPages 2 and 3 could not be read in full',
     ]);
     expect(within(nav).getByRole('button', { name: /report\.pdf/ })).toHaveAttribute('aria-current', 'true');
   });
@@ -184,7 +184,7 @@ describe('DocumentReview: documents', () => {
     open(three());
     await userEvent.click(screen.getByRole('button', { name: /scan\.pdf/ }));
     expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
-    expect(screen.getAllByText('Pages 2 and 3 could not be read')).toHaveLength(2);
+    expect(screen.getAllByText('Pages 2 and 3 could not be read in full')).toHaveLength(2);
     expect(screen.getByText('Nothing was found in the parts the app could read')).toBeInTheDocument();
     expect(screen.queryByText(/clean/i)).not.toBeInTheDocument();
   });
