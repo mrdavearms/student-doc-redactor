@@ -225,3 +225,31 @@ def test_redact_says_when_a_name_may_be_in_the_file_name(tmp_path):
         r = _run("redact", tmp_path, path, _detect(path))
         assert r.success and r.name_may_be_in_file_name is held
         assert r.output_path.name == f"{name}_redacted.pdf"   # said, not renamed
+
+
+@needs_tesseract
+def test_a_classmate_ticked_in_another_document_only(tmp_path):
+    """The file name is checked against everything ticked in the run."""
+    from src.services.redaction_service import RedactionRequest, RedactionService
+    a = _pdf(tmp_path / "Plan.pdf", ["Report for Jane Citizen", "Sits with Mr Quillfeather in every class."])
+    b = _pdf(tmp_path / "Quillfeather notes.pdf", ["Report for Jane Citizen", "A page that names nobody else at all."])
+    pii = {doc: {"matches": (found := _detect(doc)).matches, "text_data": found.text_data} for doc in (a, b)}
+    assert not any("Quillfeather" in m.text for m in pii[b]["matches"])
+    results = RedactionService().execute(RedactionRequest(
+        folder_path=tmp_path, student_name="Jane Citizen", documents=[a, b], detected_pii=pii,
+        user_selections={f"{d}_{i}": True for d in (a, b) for i in range(len(pii[d]["matches"]))},
+        custom_output_path=tmp_path / "out"))
+    assert [r.name_may_be_in_file_name for r in results.document_results] == [False, True]
+
+
+@pytest.mark.parametrize("values", [
+    ["123456", "123 456 789"], ["456 789 012", "123 456 789"], ["12/03/2015", "2015 123456"]])
+@pytest.mark.parametrize("turned", [False, True])
+def test_values_that_overlap_in_a_file_name(values, turned):
+    """Taking the short one out first must not leave half of the long one."""
+    from src.core.filename_pii import strip_names_from_filename
+    stem = {"123456": "Plan 123 456 789 x", "456 789 012": "Plan 123 456 789 012 x",
+            "12/03/2015": "Plan 12-03-2015-123456 x"}[values[0]]
+    values = values[::-1] if turned else values
+    left = strip_names_from_filename(stem, "Jane Citizen", values=values)
+    assert left == "Plan x"

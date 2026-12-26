@@ -60,8 +60,13 @@ def strip_names_from_filename(
     names = _names_to_strip(
         student_name, [*parent_names, *family_names, *other_names], (), organisation_names)
     names += [text for e in exact for text in _spellings(e)]
-    for pattern in filter(None, map(value_pattern, values)):
-        stem = re.sub(pattern, ' ', _plain_digits(stem), flags=re.IGNORECASE)
+    # All found in the name as it is, then taken out together: one that goes
+    # first could break up another that shares digits with it.
+    stem = _plain_digits(stem)
+    hits = [hit.span() for pattern in filter(None, map(value_pattern, values))
+            for hit in re.finditer(pattern, stem, re.IGNORECASE)]
+    taken = {i for start, end in hits for i in range(start, end)}
+    stem = "".join(' ' if i in taken else c for i, c in enumerate(stem))
     return strip_pii_from_filename(stem, names)
 
 
@@ -73,8 +78,8 @@ _SHORT_WORDS = frozenset(
 
 
 def _plain_digits(stem: str) -> str:
-    """Full-width and other digits as ordinary ones."""
-    return "".join(unicodedata.normalize('NFKC', c) if c.isdigit() else c for c in stem)
+    """Full-width and other digits as ordinary ones, one for one."""
+    return "".join(str(unicodedata.digit(c)) if c.isdigit() else c for c in stem)
 
 
 def holds_name(stem: str, people: Iterable[str] = (), entries: Iterable[str] = (),

@@ -223,11 +223,16 @@ class RedactionService:
         logger = RedactionLogger(request.folder_path, request.student_name)
 
         # 2b. How to take the names and ticked numbers out of an output filename
-        values = [match.text for doc in request.documents
+        # Everything ticked in the run: a file can be named after somebody who
+        # is only in another one.
+        ticked = [match for doc in request.documents
                   for i, match in enumerate(request.detected_pii.get(doc, {}).get('matches', []))
                   if request.user_selections.get(f"{doc}_{i}", False)]
-        entered = [request.student_name, *request.parent_names, *request.family_names,
-                   *request.organisation_names]
+        values = [m.text for m in ticked]
+        people = [request.student_name, *request.parent_names, *request.family_names,
+                  *request.organisation_names,
+                  *(m.text for m in ticked if is_person_category(m.category))]
+        by_hand = [m.text for m in ticked if getattr(m, 'source', '') == 'manual']
 
         def safe_stem(doc: Path) -> str:
             return _fit_stem(strip_names_from_filename(
@@ -297,8 +302,9 @@ class RedactionService:
             except Exception as e:  # one document must not sink the run
                 doc_result = self._unexpected_failure(doc, e, written, logger)
             results.document_results.append(doc_result)
-            self._note_name_in_file_name(
-                doc_result, request.detected_pii.get(doc, {}).get('matches', []), entered, values)
+            if doc_result.output_path:
+                doc_result.name_may_be_in_file_name = holds_name(
+                    doc_result.output_path.stem.removesuffix("_redacted"), people, by_hand, values)
             try:
                 self._note_earlier_outputs(
                     earlier.of(safe_stem(doc), "_redacted.pdf", filename_override),
@@ -385,18 +391,6 @@ class RedactionService:
             redacted_folder.mkdir(exist_ok=True)
 
         return redacted_folder
-
-    @staticmethod
-    def _note_name_in_file_name(result: 'DocumentResult', matches: List, entered: List[str],
-                                values: List[str]) -> None:
-        if not result.output_path:
-            return
-        ticked = {v.strip() for v in values}
-        chosen = [m for m in matches if m.text.strip() in ticked]
-        result.name_may_be_in_file_name = holds_name(
-            result.output_path.stem.removesuffix("_redacted"),
-            [*entered, *(m.text for m in chosen if is_person_category(m.category))],
-            [m.text for m in chosen if getattr(m, 'source', '') == 'manual'], values)
 
     def _process_document(
         self,
