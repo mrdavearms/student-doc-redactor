@@ -4,6 +4,7 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 ## Newest state (26 Dec, afternoon): read this first
 
+- **VERSION 2.0.0 IS RELEASED (26 Dec 2026).** Still untried: the Windows installer by hand, and updating from 1.9.7.
 - **ALL APPROVED WORK IS DONE.** Read REPORT.md, then WAITING-ON-DAVE.md. Notes below and in the waves are history, so DOING, PAUSED and RUNNING there are out of date.
 
 - **No local app launches are needed any more.** `.github/workflows/app-drive.yml` builds the packaged app on GitHub for Mac and Windows, uses it on made-up documents (`scripts/app_drive.mjs`), checks the outputs and keeps screenshots (`gh run download <id>`). This replaces the planned background mode.

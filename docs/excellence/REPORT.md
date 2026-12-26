@@ -1,6 +1,6 @@
 # Final report, 25 to 26 December 2026
 
-The approved work is finished. Dave then chose the AGPL licence and approved merging it into `test` and `main`. Nothing has been released. Teachers still have version 1.9.7.
+The approved work is finished. Dave then chose the AGPL licence and approved merging it into `test` and `main`. Version 2.0.0 was released on 26 Dec 2026, on Dave's word. 
 
 ## 1. What changed
 
@@ -38,7 +38,7 @@ GitHub's results on the final code, commit 4a1eb20:
 
 `scripts/verify_e2e.py --no-word` passed on this Mac, and failed with `--leak` as it should.
 
-Not tested: the Windows installer, the app updating itself, the changed release steps (they run only on a version tag), real scans, real student documents, a screen reader. No reviewer has looked at the last small number, date and address fixes. They have their own tests.
+Not tested: the Windows installer, the app updating itself, real scans, real student documents, a screen reader. No reviewer has looked at the last small number, date and address fixes. They have their own tests.
 
 ## 3. Decisions and known weaknesses
 
@@ -59,8 +59,7 @@ The exact steps, in order, are in `WAITING-ON-DAVE.md`.
 ## 5. Try it, release it, undo it
 
 - **Try it:** in the `desktop` folder, run `npm run dev:electron`. This opens a window.
-- **Release it:** follow item 1 of `WAITING-ON-DAVE.md`.
-- **Undo it before release:** the old version is the branch `backup/pre-excellence`. Undo the merge with new commits, not by rewriting history.
+- **Released:** v2.0.0, GitHub run 51913695851. Both public downloads match their update files. The Mac app inside has the right signature, version, licence files and engine code. It was not opened on Dave's Mac.
 - **Undo it after release:** publish a new, higher version built from the old code. Installed copies do not go back by themselves.
 
 ## 6. Best next steps

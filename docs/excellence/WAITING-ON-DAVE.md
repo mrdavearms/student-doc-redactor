@@ -1,25 +1,18 @@
 # Waiting on Dave
 
-Decided on 26 Dec 2026: leave the "Will" check strict; use the AGPL licence; merge into `test` and `main`; skip the Windows hand test.
+Decided on 26 Dec 2026: leave the "Will" check strict; use the AGPL licence; merge into `test` and `main`; skip the Windows hand test; release 2.0.0.
 
-## 1. Release
+## 1. Try version 2.0.0 on a Windows PC, soon
 
-1. Choose the version number. 2.0.0 is suggested, because every screen looks different.
-2. Tell Claude: "set the version to 2.0.0 and release it".
+Version 2.0.0 was released on 26 Dec 2026. Nobody has run its Windows installer by hand, or updated from 1.9.7.
 
-This publishes to every teacher at once.
+1. On a Windows PC, open https://github.com/mrdavearms/student-doc-redactor/releases/latest, download the `.exe` and run it. Windows will warn you that the maker is unknown. Click "More info", then "Run anyway".
+2. Make a test folder with one typed PDF, one scan and one Word file. Use invented names only.
+3. Run "Redact documents" on the folder. Open each result. Try to select and copy the text under the black boxes: nothing should come out.
+4. Run "De-identify for AI" on the same folder. Open each text file and look for the invented names.
+5. Close the app while it is working. It should ask first.
 
-The hand test of the Windows installer was skipped, so the first people to run the new installer will be teachers. To do it after all, before releasing:
-
-1. Open https://github.com/mrdavearms/student-doc-redactor/actions/workflows/windows-test-build.yml
-2. Click "Run workflow". Leave the branch as `main`. Click the green button.
-3. Wait about 15 minutes for a green tick.
-4. Click the finished run. Download the installer under "Artifacts".
-5. On a Windows PC, unzip the download and run the installer. Windows will warn you that the maker is unknown. Click "More info", then "Run anyway".
-6. Make a test folder with one typed PDF, one scan and one Word file. Use invented names only.
-7. Run "Redact documents" on the folder. Open each result. Try to select and copy the text under the black boxes: nothing should come out.
-8. Run "De-identify for AI" on the same folder. Open each text file and look for the invented names.
-9. Close the app while it is working. It should ask first.
+To test the update too, start with a computer that still has 1.9.7 and let the app update itself.
 
 ## 2. Protect the GitHub project
 
