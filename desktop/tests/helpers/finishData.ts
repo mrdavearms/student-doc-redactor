@@ -63,7 +63,7 @@ export const deidResults = (
   output_folder: '/s/deidentified',
   key_file_path: '/s/DO-NOT-UPLOAD-name-key 2026-12-25 101010.txt',
   key_file_name: 'DO-NOT-UPLOAD-name-key 2026-12-25 101010.txt',
-  output_folder_holds_originals: false, document_results: docs, log_content: 'log', log_path: null,
+  output_folder_holds_originals: false, document_results: docs, log_content: 'log', log_path: '/s/deidentification_log.txt',
   total_documents: docs.length,
   successfully_deidentified: docs.filter((d) => d.success && !d.not_fully_checked).length,
   verification_failures: docs.flatMap((d) =>

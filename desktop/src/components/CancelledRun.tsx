@@ -60,9 +60,11 @@ export default function CancelledRun({ outcome, outputFolder, deidentify, select
     ? runVerdict(run, { notLookedAt: leftOut, cancelled: true })
     : null;
   const count = neverOpened.length;
-  const items = !run || !verdict ? [] : 'redacted_folder' in run
+  const all = !run ? [] : 'redacted_folder' in run
     ? redactShareItems(run, { selectedCommonWord, neverOpened: count })
-    : deidentifyShareItems(run, { neverOpened: count, needsReview: verdict.tone !== 'success' });
+    : deidentifyShareItems(run, { neverOpened: count, needsReview: verdict?.tone !== 'success' });
+  // Stopped before the first document: only what an earlier run left matters.
+  const items = verdict ? all : all.filter((i) => i.id === 'leftovers');
   const keyPath = run && 'key_file_path' in run ? run.key_file_path : null;
   const logPath = run?.log_path ?? null;
   const flag = (d: DocumentResult | DeidentifyDocumentResult) => {

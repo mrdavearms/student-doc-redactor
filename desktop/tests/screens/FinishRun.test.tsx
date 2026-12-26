@@ -133,7 +133,7 @@ describe('FinalConfirmation', () => {
     const { container } = render(<FinalConfirmation />);
     await cancelRun(async () => finish(redactResults([
       redactDoc({ document_name: 'a.pdf', items_redacted: 0 }),
-      redactDoc({ document_name: 'b.pdf', ocr_warnings: ['1 scanned page was read from its picture.'] }),
+      redactDoc({ document_name: 'b.pdf', ocr_warnings: ['1 item was found on scanned pages. Look at those pages before sharing.'] }),
       redactDoc({
         document_name: 'c.pdf', success: false, output_path: null, error_message: 'Redaction failed: boom',
         stale_output_exists: true, stale_output_warning: 'An OLDER c_redacted.pdf is still there.',
@@ -281,6 +281,19 @@ describe('PasteCompletion', () => {
     expect(screen.getByText('A name may be spelt out letter by letter')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save as .txt' }));
     expect(saveFileAs).toHaveBeenCalledWith('cleaned-text.UNVERIFIED.txt', 'txt');
+  });
+
+  it('says the text was saved, and not after a save that failed', async () => {
+    const user = userEvent.setup();
+    const saveFileAs = vi.fn().mockResolvedValue('/s/clean copy.txt');
+    window.electronAPI = { setRunInProgress, saveFileAs } as unknown as Window['electronAPI'];
+    vi.spyOn(api, 'saveText').mockResolvedValueOnce({ unsupported_characters: [] } as never).mockRejectedValueOnce(new Error('no'));
+    hold();
+    show();
+    await user.click(screen.getByRole('button', { name: 'Save as .txt' }));
+    expect(await screen.findByText('Saved as clean copy.txt')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save as .txt' }));
+    await waitFor(() => expect(screen.queryByText(/Saved as/)).not.toBeInTheDocument());
   });
 
   it('is red with leftovers', async () => {

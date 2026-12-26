@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { ocrWarningLine } from '../src/lib/ocrWarningLine';
+import { ocrWarningLine, scannedLines } from '../src/lib/ocrWarningLine';
+import { redactDoc, redactResults } from './helpers/finishData';
 
 const LOOK = 'Look at the pictures on page 2: words in them that are slanted, upside down, pale or handwritten may have been missed.';
 
@@ -11,8 +12,11 @@ describe('ocrWarningLine', () => {
   it('never says "0 items" for a scanned-page warning with no item on it', () => {
     expect(ocrWarningLine('report.pdf', 0)).toBe('report.pdf: has scanned pages to check.');
   });
-  it('says which pages have pictures to look at', () => {
-    expect(ocrWarningLine('report.pdf', 0, [`Something else. ${LOOK}`])).toBe(`report.pdf: ${LOOK}`);
-    expect(ocrWarningLine('report.pdf', 2, [LOOK])).toBe(`report.pdf: 2 items were found on scanned pages. ${LOOK}`);
-  });
+});
+
+it('says which pages have pictures to look at, and the everyday-word note only once', () => {
+  const note = 'A name that is also an everyday word is only removed where the scan shows it with a capital letter. Check the scanned pages for one the scan read in lowercase.';
+  const r = redactResults([redactDoc({ ocr_warnings: [`2 items were found on scanned pages. ${note} ${LOOK}`] })],
+    { ocr_warnings: [{ filename: 'report.pdf', count: 2 }] });
+  expect(scannedLines(r)).toEqual([`report.pdf: 2 items were found on scanned pages. ${LOOK}`]);
 });

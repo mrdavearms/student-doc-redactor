@@ -157,8 +157,8 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   const untouched = docs.filter((d) => d.itemCount === 0);
   if (untouched.length) look.push(`nothing was removed from ${listed(untouched.map((d) => d.name))}`);
   const scanned = docs.filter((d) => d.scanned);
-  if (scanned.length) look.push(`read the scanned pages in ${listed(scanned.map((d) => d.name))}`);
-  else if (facts.scannedPagesReported) look.push('read the scanned pages');
+  if (scanned.length) look.push(`look at the pictures and scanned pages in ${listed(scanned.map((d) => d.name))}`);
+  else if (facts.scannedPagesReported) look.push('look at the pictures and scanned pages');
   if (facts.outputHoldsOriginals) look.push('the output folder also holds your originals');
   if (!docs.length) look.push('no documents were processed');
   if (look.length) {

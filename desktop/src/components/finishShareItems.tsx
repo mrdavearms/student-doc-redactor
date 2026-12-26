@@ -7,7 +7,7 @@ import { friendlyDocumentError, verificationCouldNotRun } from '../lib/errorMess
 import { keyPanelWording } from '../lib/keyPanelWording';
 import { basename } from '../lib/paths';
 import { showFolderHoldsOriginals } from '../lib/redactFolderWarning';
-import { ocrWarningLine } from '../lib/ocrWarningLine';
+import { scannedLines } from '../lib/ocrWarningLine';
 import { pagesText } from '../lib/finishVerdict';
 import {
   earlierOutput, earlierWarning, hasStaleOutput, isUnchecked, scanMessages, staleWarning, unreadMessages,
@@ -29,6 +29,11 @@ function earlierCopiesItem(docs: (DocumentResult | DeidentifyDocumentResult)[]):
     ),
   }];
 }
+
+/** "Could not be read" only when that is the whole story. */
+const uncheckedTitle = (docs: { unread_pages?: number[]; unmatched_selections?: number }[]) =>
+  (docs.every((d) => d.unread_pages?.length && !d.unmatched_selections)
+    ? 'Some pages could not be read' : 'Some documents were not fully checked');
 
 export function redactShareItems(
   r: RedactionResults,
@@ -74,10 +79,18 @@ export function redactShareItems(
               confirmed clean. Open them and check by eye.
             </p>
           )}
-          <p>
-            A file that did not pass is set aside with UNVERIFIED in its name, so it
-            is not mistaken for a finished one.
-          </p>
+          {r.document_results.some((d) => d.quarantine_path) && (
+            <p>
+              A file that did not pass is set aside with UNVERIFIED in its name, so it
+              is not mistaken for a finished one.
+            </p>
+          )}
+          {r.document_results.filter((d) => d.verification_failures.length > 0 && !d.quarantine_path).map((d, i) => (
+            <p key={i}>
+              No copy was kept of {d.document_name}: it did not pass, and it could not be set aside.
+              If you see a new file for it in the folder, do not share it.
+            </p>
+          ))}
           <ul className="mt-1">
             {r.verification_failures.map((f, i) => (
               <li key={i}>{f.filename}: {friendlyDocumentError(f.message)}</li>
@@ -147,8 +160,7 @@ export function redactShareItems(
     items.push({
       id: 'unread',
       level: 'warning',
-      title: unchecked.some((d) => (d.unmatched_selections ?? 0) > 0)
-        ? 'Some documents were not fully checked' : 'Some pages could not be read',
+      title: uncheckedTitle(unchecked),
       children: (
         <ul>
           {unchecked.map((d, i) => (
@@ -173,7 +185,8 @@ export function redactShareItems(
     });
   }
 
-  if (r.ocr_warnings.length > 0) {
+  const scanned = scannedLines(r);
+  if (scanned.length > 0) {
     items.push({
       id: 'scanned',
       level: 'warning',
@@ -182,8 +195,7 @@ export function redactShareItems(
         <>
           <p>The app read the words in them as best it could.</p>
           <ul>
-            {r.ocr_warnings.map((w, i) => <li key={i}>{ocrWarningLine(w.filename, w.count,
-              r.document_results.find((d) => d.document_name === w.filename)?.ocr_warnings)}</li>)}
+            {scanned.map((line, i) => <li key={i}>{line}</li>)}
           </ul>
           {selectedCommonWord && (
             <p className="mt-1">
@@ -358,7 +370,7 @@ export function deidentifyShareItems(
     items.push({
       id: 'unread',
       level: 'warning',
-      title: 'Some pages could not be read',
+      title: uncheckedTitle(unchecked),
       children: (
         <ul>
           {unchecked.map((d, i) => (
@@ -447,6 +459,20 @@ export function deidentifyShareItems(
               d.image_warnings.map((w, j) => <li key={`${i}-${j}`}>{d.document_name}: {w}</li>))}
           </ul>
         </>
+      ),
+    });
+  }
+
+  if (!r.log_path) {
+    items.push({
+      id: 'log',
+      level: 'info',
+      title: 'The log was not saved',
+      children: (
+        <p>
+          The app could not write the log beside your originals. It is at the bottom of
+          this screen only, so copy it now if you need to keep it.
+        </p>
       ),
     });
   }

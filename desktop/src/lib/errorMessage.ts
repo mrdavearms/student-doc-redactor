@@ -13,7 +13,7 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/not part of this session/i,
     "The app can only open folders it has used since it started. Open the folder yourself from Finder or File Explorer."],
   [/preview not available/i, "That page can't be previewed here. Open the file from its folder instead."],
-  [/has not been prepared/i, "Those documents need to be prepared again. Please wait a moment, then press Continue."],
+  [/has not been prepared/i, "Those documents need to be prepared again. Please wait a moment, then try again."],
   [/folder not found/i, "That folder couldn't be found. Check the path and try again."],
   [/file not found/i, "That file couldn't be opened. It may have been moved, renamed, or deleted."],
   [/no cached detection data/i, "The detection step needs to run again. Please go back one step and try again."],

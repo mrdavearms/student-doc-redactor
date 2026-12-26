@@ -131,7 +131,7 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
             </p>
           )}
           {!failed && scans.length > 0 && (
-            <p className="text-warning">It has scanned pages. Read them before sharing.</p>
+            <p className="text-warning">{scans.join(' ')}</p>
           )}
           {result.output_name_note && <p className="text-muted">{result.output_name_note}</p>}
         </div>

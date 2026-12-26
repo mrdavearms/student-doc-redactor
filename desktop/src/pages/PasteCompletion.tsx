@@ -4,6 +4,7 @@ import { useStore } from '../store';
 import { api } from '../api';
 import { useStillHere } from '../hooks/useStillHere';
 import { friendlyError } from '../lib/errorMessage';
+import { basename } from '../lib/paths';
 import { peekSensitive, hasSensitive } from '../lib/pasteResult';
 import { pasteVerdict } from '../lib/finishVerdict';
 import { BeforeYouShare, VerdictLine, type ShareItem } from '../components/FinishParts';
@@ -32,6 +33,7 @@ export default function PasteCompletion() {
   // so it can't live in pasteOutput -- it's about the saved FILE, not the
   // text shown on screen.
   const [unsupportedChars, setUnsupportedChars] = useState<string[]>([]);
+  const [savedAs, setSavedAs] = useState('');
   // Snapshot taken once at mount, deliberately NOT re-read from the store on
   // every render. "Clean another" clears pasteOutput and navigates away, but
   // Layout's AnimatePresence keeps this component mounted for its ~1s exit
@@ -110,8 +112,10 @@ export default function PasteCompletion() {
     const suggested = `${isDeidentify ? 'cleaned-text' : 'redacted-text'}${unverified ? '.UNVERIFIED' : ''}.${kind}`;
     const path = await window.electronAPI?.saveFileAs?.(suggested, kind);
     if (!path) return;                       // user cancelled — stay put
+    setSavedAs('');
     try {
       const result = await api.saveText(text, path, kind);
+      setSavedAs(path);
       setUnsupportedChars(result.unsupported_characters ?? []);
     } catch (e) {
       if (stillHere()) setError(friendlyError(e));
@@ -211,6 +215,7 @@ export default function PasteCompletion() {
           <Button variant="secondary" onClick={handleSave}>
             <Save size={16} aria-hidden="true" /> {isDeidentify ? 'Save as .txt' : 'Save as PDF'}
           </Button>
+          {savedAs && <p className="text-sm break-words text-ink">Saved as {basename(savedAs)}</p>}
         </div>
       </section>
 
@@ -265,7 +270,7 @@ export default function PasteCompletion() {
         )}
       </div>
 
-      <LiveRegion message={copied ? 'Text copied.' : keyCopied ? 'Name key copied.' : ''} />
+      <LiveRegion message={copied ? 'Text copied.' : keyCopied ? 'Name key copied.' : savedAs ? 'Text saved.' : ''} />
     </div>
   );
 }
