@@ -234,13 +234,12 @@ class TestPictures:
     def test_one_of_two(self, tmp_path, text):
         """Only the second cannot be read; the first says nothing about it."""
         import pytesseract
-        real, scribble = pytesseract.image_to_data, []
+        real = pytesseract.image_to_data
 
         def ocr(img, **kw):
             answer = real(img, **kw)
             words = "".join(answer["text"])
             if "Zorro" in words and "Fenwick" not in words:
-                scribble.append(1)
                 return EMPTY_OCR
             for i, word in enumerate(answer["text"]):   # the page as a whole
                 if "Zorro" in word:
@@ -249,7 +248,7 @@ class TestPictures:
         path = _page(tmp_path / "a.pdf", text, ("Fenwick", 450), ("Zorro", 440))
         with patch("text_extractor.pytesseract.image_to_data", side_effect=ocr):
             result = TextExtractor().extract_text_from_pdf(path)
-        assert scribble and result["ocr_empty_pages"] == [1]
+        assert result["ocr_empty_pages"] == [1]
 
     def test_an_empty_one_or_a_logo(self, tmp_path, text):
         assert self._empty(_page(tmp_path / "a.pdf", text, ("", 450))) == []
@@ -394,9 +393,15 @@ class TestTheOneRule:
         assert self._flagged(path)
 
     @pytest.mark.parametrize("text", [LONG, "Jane Citizen"])
-    def test_a_highlight_is_nothing_to_read(self, tmp_path, text):
+    def test_a_highlight_counts_like_any_note(self, tmp_path, text):
         path = _with(tmp_path / "a.pdf", lambda p: p.add_highlight_annot(fitz.Rect(60, 50, 120, 64)), text)
-        assert not self._flagged(path)
+        assert self._flagged(path)
+
+    def test_a_drawing_inside_a_highlight(self, tmp_path):
+        def add(page):
+            page.add_highlight_annot(fitz.Rect(60, 300, 500, 500))
+            page.draw_bezier((80, 320), (200, 480), (300, 310), (480, 490))
+        assert self._flagged(_with(tmp_path / "a.pdf", add))
 
     def test_characters_nobody_can_read(self, tmp_path):
         """A font without a letter behind each shape. One such sign is a bullet."""
@@ -410,14 +415,14 @@ class TestTheOneRule:
             with patch.object(fitz.Page, "get_text", get_text):
                 assert self._flagged(path) is flagged, ascii(odd)
 
-    def test_a_name_drawn_in_many_strokes(self, tmp_path):
+    @pytest.mark.parametrize("text", [LONG, "Jane Citizen"])
+    @pytest.mark.parametrize("dx,dy", [(3, 5), (0, 5), (5, 0)], ids=["slanted", "upright", "level"])
+    def test_handwriting_drawn_in_many_short_strokes(self, tmp_path, text, dx, dy):
         def strokes(page):
-            shape = page.new_shape()
-            for i in range(150):
-                shape.draw_line((100 + i, 300), (100 + i, 300 + (i * 7) % 20 + 1))
-            shape.finish(width=0.5)
-            shape.commit()
-        assert self._flagged(_with(tmp_path / "a.pdf", strokes, "Jane Citizen"))
+            for i in range(400):   # each its own drawing
+                x, y = 80 + i % 50 * 8, 300 + i // 50 * 10
+                page.draw_line((x, y), (x + dx, y + dy), width=0.5)
+        assert self._flagged(_with(tmp_path / "a.pdf", strokes, text))
 
     def test_reading_the_pages_own_words_again_says_nothing_about_the_picture(self, tmp_path):
         """OCR misreads the title; the picture beside it gave nothing."""
@@ -435,14 +440,42 @@ class TestTheOneRule:
         with patch("text_extractor.pytesseract.image_to_data", side_effect=ocr):
             assert TextExtractor().extract_text_from_pdf(path)["ocr_empty_pages"] == [1]
 
-    def test_a_caption_printed_over_a_plain_picture(self, tmp_path):
-        """Its words are the page's own, not something left unread."""
+    def test_a_caption_printed_over_a_picture_does_not_answer_for_it(self, tmp_path):
+        """Nothing is painted out, so even a plain picture is not plain then."""
         from PIL import Image
 
         def add(page):
             page.insert_image(BOX, stream=_png(Image.new("L", (900, 300), 240)))
             page.insert_text((100, 180), "Room 5 timetable")
-        assert not self._flagged(_with(tmp_path / "a.pdf", add))
+        path = _with(tmp_path / "a.pdf", add)
+        assert self._flagged(path) and self._flagged(path, None)
+
+    def test_a_watermark_or_a_paragraph_across_a_picture(self, tmp_path):
+        """The box round it covers the picture; the picture is still unread."""
+        from PIL import Image
+        img = _words(Image.new("L", (900, 300), 255), "Zorro Fenwick")
+
+        def watermark(page):
+            page.insert_image(BOX, stream=_png(img))
+            page.insert_text((60, 300), "C O N F I D E N T I A L", fontsize=40,
+                             morph=(fitz.Point(60, 300), fitz.Matrix(30)), color=(.8, .8, .8))
+
+        def paragraph(page):
+            page.insert_image(BOX, stream=_png(img))
+            page.insert_text((60, 95), "One line over it\n" + "\n" * 9 + "and one line under it")
+        for add in (watermark, paragraph):
+            assert self._flagged(_with(tmp_path / "a.pdf", add))
+
+    def test_a_very_low_page_with_a_masked_picture(self, tmp_path):
+        """Too low for the old comparison, which then compared nothing."""
+        from PIL import Image
+        mask = _words(Image.new("L", (900, 45), 0), "Zorro Fenwick", at=(60, 0), size=36, fill=255)
+        doc = fitz.open()
+        page = doc.new_page(width=300, height=15)
+        page.insert_text((2, 5), LONG, fontsize=4)
+        page.insert_image(page.rect, stream=_png(Image.new("RGB", (900, 45), "black")), mask=_png(mask))
+        doc.save(str(tmp_path / "a.pdf"))
+        assert self._flagged(tmp_path / "a.pdf")
 
     def test_a_searchable_scan_is_read_as_a_picture(self, tmp_path):
         """Its own words are invisible, so they are not painted out."""
@@ -453,7 +486,7 @@ class TestTheOneRule:
         assert self._flagged(path) and not self._flagged(path, None)
 
     def test_an_ordinary_report_with_a_crest_and_a_table_is_not_flagged(self, tmp_path):
-        """Bullets, borders, a rounded box, a link, a 5 cm crest."""
+        """Bullets, borders, a link, a 5 cm crest."""
         def add(page):
             page.insert_image(fitz.Rect(440, 20, 580, 160), stream=_png(
                 _words(__import__("PIL.Image").Image.new("L", (300, 300), 255), "~#~", size=90)))
@@ -461,18 +494,22 @@ class TestTheOneRule:
                 for column in range(6):
                     page.draw_rect(fitz.Rect(60 + 80 * column, 200 + 15 * row, 140 + 80 * column, 215 + 15 * row))
                     page.insert_text((64 + 80 * column, 211 + 15 * row), "Term", fontsize=8)
-            page.draw_rect(fitz.Rect(60, 560, 540, 700), radius=0.1)
             page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(60, 60, 90, 70), "uri": "https://example.com"})
         assert not self._flagged(_with(tmp_path / "a.pdf", add))
 
-    def test_a_plain_stored_picture_is_read_once(self, tmp_path):
+    def test_a_box_with_rounded_corners_counts_as_a_drawing(self, tmp_path):
+        path = _with(tmp_path / "a.pdf", lambda p: p.draw_rect(fitz.Rect(60, 560, 540, 700), radius=0.1))
+        assert self._flagged(path)
+
+    def test_a_picture_is_read_as_stored_and_as_shown(self, tmp_path):
         from PIL import Image
         img = _words(Image.new("L", (900, 300), 255), "Zorro Fenwick")
         path = _with(tmp_path / "a.pdf", lambda p: p.insert_image(BOX, stream=_png(img)))
         import pytesseract
         with patch("text_extractor.pytesseract.image_to_data", side_effect=pytesseract.image_to_data) as ocr:
             result = TextExtractor().extract_text_from_pdf(path)
-        assert ocr.call_count == 1 and result["ocr_empty_pages"] == []
+        assert ocr.call_count == 2 and result["ocr_empty_pages"] == []
+        assert result["pages"][1]["image_text"] == "Zorro Fenwick"   # offered once
 
     def test_text_hidden_under_a_picture_does_not_answer_for_it(self, tmp_path):
         from PIL import Image
@@ -482,17 +519,3 @@ class TestTheOneRule:
             page.insert_text((70, 170), "Quite other words lie under here")
             page.insert_image(BOX, stream=_png(img))
         assert self._flagged(_with(tmp_path / "a.pdf", add))
-
-    @pytest.mark.parametrize("fill", [0, 225, 244])
-    def test_shown_as_stored_means_with_the_same_words(self, tmp_path, fill):
-        from PIL import Image
-        plain = Image.new("L", (900, 300), 255)
-        words = _words(plain.copy(), "Zorro Fenwick", fill=fill)
-        path = _with(tmp_path / "a.pdf", lambda p: p.insert_image(BOX, stream=_png(words)))
-        other = _with(tmp_path / "b.pdf", lambda p: p.insert_image(BOX, stream=_png(plain)))
-        from text_extractor import render_page
-        with fitz.open(path) as doc, fitz.open(other) as doc2:
-            s = 300 / 72
-            shown = render_page(doc[0], 300).crop(tuple(round(v * s) for v in BOX))
-            assert TextExtractor._shows_as_stored(doc, doc[0].get_images()[0][0], shown)
-            assert not TextExtractor._shows_as_stored(doc2, doc2[0].get_images()[0][0], shown)

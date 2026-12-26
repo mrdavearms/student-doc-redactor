@@ -118,7 +118,8 @@ class TestExtraction:
         with patch("text_extractor.pytesseract.image_to_data", side_effect=OSError("x")) as ocr:
             result = _extractor().extract_text_from_pdf(pdf)
         assert result["unread_pages"] == [1, 2]
-        assert ocr.call_count == 1
+        # Once as it is stored and once as it is shown, not once for each page.
+        assert ocr.call_count == 2
 
     def test_extraction_ocr_has_a_timeout(self, tmp_path):
         with patch("text_extractor.pytesseract.image_to_data", return_value=EMPTY_OCR) as ocr:
