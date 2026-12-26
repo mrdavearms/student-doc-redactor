@@ -45,6 +45,21 @@ redact_pdf(input_pdf, output_pdf, redaction_items)
 
 The service layer (`src/services/redaction_service.py`) orchestrates this and handles filename redaction, OCR warnings, custom output paths, and audit log entries.
 
+### 93. A file is run only as it was scanned
+
+`DetectionService` stores a SHA-256 of each PDF in `text_data['source_digest']`, taken before reading. Both services compare it at the run (`src/services/output_names.py`) and refuse a file whose contents changed, because nobody reviewed what was added. The rest of the folder goes on. Contents, not dates: OneDrive changes a date alone. Pinned by `tests/test_review_fixes.py`.
+
+### 94. Nothing in the output folder is ever deleted or taken for this run's result
+
+- `folder_action="overwrite"` keeps the folder and what is in it.
+- Older files under a name this run could have used are reported (`earlier_outputs.py`), never removed.
+- A redacted copy is `.CHECKING.UNVERIFIED.pdf` until every check has passed, so a crash cannot leave an unchecked file with a trusted name.
+- Long stems are cut by `fit_stem` in both services, always the same way. The de-identify log's own name is never given to a copy.
+
+### 95. Names in file names: strip, then ask again
+
+`strip_names_from_filename` removes names; `holds_name` then says whether one may be left, in any case and run together ("willsmithreport"). A de-identified file that fails it is called by a number in the shareable log (rule 46). Redact only warns, through `name_may_be_in_file_name`.
+
 ### 1. `navigate_to()` must NEVER be inside a `with st.spinner():` block (Streamlit only)
 
 *Retired: the Streamlit app was removed in December 2026. Kept so the rule numbers stay put.*
@@ -234,6 +249,8 @@ That set contains real given names (Bob, Sue, Max, Pat, Ray, Ted, Penny…) beca
 
 ### 39. `custom_output_filename` is honoured for one document only
 
+*A file that appears after the Save As dialog closed is not replaced: only one the user was asked about is.*
+
 The Save As dialog (file mode) names a single file. `RedactionService.execute()` ignores `custom_output_filename` unless `len(request.documents) == 1` — several documents would all collide on the one name. `_sanitise_output_filename()` strips any directory component (so a crafted name can't write outside the chosen folder) and forces a `.pdf` suffix.
 
 An explicit filename also **skips the collision counter** — the native Save dialog has already asked the user about replacing an existing file. Without an override, the existing PII-stripping (`strip_pii_from_filename`) and `_2`/`_3` collision suffixes apply exactly as before.
@@ -318,6 +335,8 @@ don't switch it to `rglob`. Entries are sorted so document order does not
 depend on directory order.
 
 ### 67. Quarantine uses `os.replace`, and a file that fails verification never keeps its name
+
+*Since December 2026 the copy also starts under a checking name and gets the trusted one last: rule 94.*
 
 `Path.rename` raises `FileExistsError` on Windows when the target exists, and it
 DOES exist the second time a document fails verification — the first run renamed

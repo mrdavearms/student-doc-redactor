@@ -51,6 +51,39 @@ tests/
 ├── test_endpoint_narrowing.py       # token holder's reach — preflight bypass, folder open, relative paths, preview and detect only for prepared documents
 ├── test_security_fixtures.py        # the synthetic-PDF helpers in tests/security_fixtures.py
 ├── test_case_rules.py                # every detection site uses the shared case rule; case_mode / case_allows
+├── test_backend_refusals.py          # Requests that must be refused with a clear answer, not half done or a crash
+├── test_backend_run.py               # One run at a time, its progress, and what a run tells the audit logs about the files it never got to
+├── test_conversion_truth.py          # The conversion step says what really happened to every entry in the folder: why a PDF could not be opened, and which files were not looked at
+├── test_deidentify_file_names.py     # What a de-identify run writes: no name in a file name or in the shareable log, nobody else's file overwritten, and no output without its key
+├── test_deidentify_readable_names.py # A selected name that a person could still read in a de-identified copy, because the PDF stores its letters differently from the way detection reports them
+├── test_dependency_check.py          # The dependency check must answer even when Tesseract does not
+├── test_earlier_outputs.py           # Older outputs in the folder a run writes to
+├── test_filename_pii.py              # Names in OUTPUT FILE NAMES (rules 7, 18 and 46)
+├── test_fine_images.py               # Stored images finer than the 300 DPI render (rule 9)
+├── test_form_field_residue.py        # Names kept in PDF form fields (rule 17)
+├── test_hidden_characters_everywhere.py# Every hidden character, at every place in a name, through the real run
+├── test_no_network.py                # The engine must never touch the network
+├── test_number_forms.py              # One number, however it is spaced
+├── test_number_layouts.py            # Labelled student numbers in the layouts school forms use
+├── test_ocr_timeouts.py              # No Tesseract call may hang a run, and a timeout is never a pass
+├── test_parallel_ocr.py              # Pages are OCR'd several at a time
+├── test_parent_watch.py              # The engine must not outlive the app that started it (backend/parent_watch.py)
+├── test_preparations.py              # Two preparations at once, and starting over during one
+├── test_redact_run_survives.py       # One document must never sink a redaction run, and a run must never replace or lose a file without saying so
+├── test_redact_spellings.py          # "Li" and "LI" are two names, "Smith-Jones" and "Smith Jones" are one
+├── test_redact_text_forms.py         # A selected name must go however the PDF stores it, and the finished file's own text is read again before it may be called redacted
+├── test_redaction_log.py             # redaction_log.txt names every file that was not checked, and keeps the record of earlier runs
+├── test_review_fixes.py              # Faults an independent review found around the files a run reads and writes
+├── test_role_label_names.py          # Rule 42 for the one label a person types: a custom role must not carry a name, in any of the ways people write one (faults 9 and A of the December review)
+├── test_rotated_scans.py             # Scanned pages with a /Rotate entry, as photocopiers write them
+├── test_short_text_pages.py          # A page with only a few words of its own was handed to OCR and its own text thrown away
+├── test_split_pictures.py            # A scan stored in strips can have a name cut across two of them
+├── test_student_number.py            # Victorian Student Number: nine digits, found only when labelled
+├── test_tesseract_hangs.py           # A Tesseract that starts and never answers must not stall a scan or a redaction for ever, and nothing it should have read may count as read
+├── test_titled_names.py              # "Mr Vo" is somebody
+├── test_unmatched_selections.py      # A selected item that redaction found nowhere is not a success
+├── test_unread_pages.py              # A page nobody could read must never look like a page with nothing on it
+├── test_verify_then_name.py          # A redacted PDF earns the name "_redacted.pdf" only by passing every verifier
 └── test_common_word_names.py         # rule 7a — word list pinning, detection, no-quarantine end to end (both pathways + paste), scanned-page note, review badge flag
 ```
 
