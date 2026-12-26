@@ -43,7 +43,8 @@ def test_under_a_heading(text, line):
 def test_every_row_of_a_class_list():
     text = ("Name | VSN | Phone\nJane Citizen | 123 456 789 | 0412 345 678\n"
             "Mei Li | 987654321 | 0498 765 432\n\nInvoice 111222333 was paid.")
-    assert _found(text) == [("123 456 789", 2), ("987654321", 3)]
+    # By decision, anything of that shape lower on the page is offered too.
+    assert _found(text) == [("123 456 789", 2), ("987654321", 3), ("111222333", 5)]
 
 
 @pytest.mark.parametrize("text", [
@@ -98,25 +99,57 @@ def test_a_row_with_two_candidates():
     assert _numbers(single) == ["111222333", "999888777", "333444555"]
 
 
-def test_a_number_before_it_does_not_hide_it():
+def test_a_class_number_before_it_is_part_of_one_item():
+    """Two readings that share digits are one item, so none is left behind."""
     text = "Year VSN Name\n5 123 456 789 Jane\n100 234 567 891 Mei"
-    assert {"123 456 789", "234 567 891"} <= set(_numbers(text))
+    assert _numbers(text) == ["123 456 789", "100 234 567 891"]
 
 
-@pytest.mark.parametrize("name", ["Jan van der Berg", "Jane Citizen"])
-@pytest.mark.parametrize("note", ["left school early", "was away for most of the term."])
-def test_a_note_after_the_number_is_not_prose(name, note):
-    text = f"Name VSN Notes\n\n{name} 123456789 {note}\n\nMei Li 222333444"
-    assert _numbers(text) == ["123456789", "222333444"]
-
-
-@pytest.mark.parametrize("end", [
-    "\n\nThe invoice for the camp was 999888777.",
-    "\n\nPlease quote invoice 999888777 when you pay the school for the camp\nand excursion.",
-    "\nName | Invoice | Class\nMei Li | 999888777 | 5",
+@pytest.mark.parametrize("text", [
+    "Name | VSN | Year\n\n\nJane | {} | 5",
+    "| Name | VSN |\n| ---- | ---- |\n| Jane Citizen | {} |",
+    "Student | | School\nName | VSN | Year | Teacher\n | (nine digits) | |\nJane | {} | 5",
+    "Name VSN  Year level\nJane {}  5",                       # one space, then two
+    "Name  VSN Year level Teacher\nJane  {} 5",
+    "Name\n\nVSN\n\nYear level\n\nJane Citizen\n\n{}\n\n5",
+    "Class 5A | VSN | 2026\nJane | {} | 5",
+    "Name | VSN\n\nThe list was checked by the office in term three.\n\nJane | {}",
+    "Name | VSN\nJane | none\nName | Invoice | Class\nMei Li | {} | 5",
+    "Name | VSN\nJane | none\n\nThe invoice for the camp was {}, paid in full.",   # by decision
 ])
-def test_the_end_of_the_table(end):
-    assert _numbers("Name | VSN | Year\nJane Citizen | 123456789 | 5" + end) == ["123456789"]
+def test_anything_lower_on_the_page(text):
+    assert _numbers(text.format("123456789")) == ["123456789"]
+
+
+@pytest.mark.parametrize("text", [
+    "Please write your student number on the form.\n\nInvoice 123456789 was paid.",
+    "Each student number has nine digits, like a VSN.\nInvoice 123456789 was paid.",
+    "Ask the office for a VSN if there is none.\n123456789",
+    "The camp cost was paid under invoice 123456789.",
+])
+def test_prose_alone(text):
+    assert _found(text) == []
+
+
+@pytest.mark.parametrize("kind", ["redact", "deidentify"])
+@pytest.mark.parametrize("row", ["5 123 456 789 Jane", "100 234 567 891 Jane", "100-234-567-891 Jane",
+                                 "Jane 234 567 891 100", "Jane 123 456 789 987 654 321"])
+def test_no_digit_is_left_in_either_pathway(tmp_path, kind, row):
+    import re
+    import fitz
+    from test_short_text_pages import _detect, _read, _run
+    doc = fitz.open()
+    page = doc.new_page()
+    for i, line in enumerate(["Report for the reading program this term", "Year VSN Name", row]):
+        page.insert_text((60, 60 + 30 * i), line)
+    path = tmp_path / "a.pdf"
+    doc.save(str(path))
+    doc.close()
+    r = _run(kind, tmp_path, path, _detect(path))
+    assert r.success, r.verification_failures
+    text = _read(r.output_path)
+    # The class number alone may stay: it is no part of the student number.
+    assert not re.search(r"\d{3}", text) and "reading program" in text
 
 
 def test_phones_dates_and_scores_in_a_table_are_not_student_numbers():

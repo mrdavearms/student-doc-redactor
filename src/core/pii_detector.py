@@ -728,102 +728,74 @@ class PIIDetector:
         return matches
 
     def _detect_student_number(self, text: str, lines: list, page_num: int) -> List[PIIMatch]:
-        """Detect labelled Victorian Student Numbers (VSN_PATTERN)."""
-        matches = []
+        """Detect Victorian Student Numbers: after their label (VSN_PATTERN),
+        and anywhere on the page below a heading for them."""
+        found = set()   # (line index, start, end)
         for m in re.finditer(self.VSN_PATTERN, text):
-            number = m.group('vsn')
-            # "123 456 789 0" is a longer number, not a VSN and a stray digit.
-            # A date or time in the next column does not count.
-            # Nor does "10 years", which a scan leaves one space away.
-            if not number.isdigit() and re.match(
-                    r'[^\S\n]\d+(?![\d/.\-:]|[^\S\n]+[A-Za-z])', text[m.end():]):
-                continue
             start = m.start('vsn')
             line_idx = text.count('\n', 0, start)
             column = start - (text.rfind('\n', 0, start) + 1)
-            matches.append(PIIMatch(
-                text=number, category='Student number', confidence=0.95,
-                page_num=page_num, line_num=line_idx + 1,
-                context=self._get_context(lines[line_idx], column, column + len(number))
-            ))
-        seen = {(m.line_num, m.text) for m in matches}
-        for line_idx, number in self._student_numbers_under_heading(lines):
-            if (line_idx + 1, number) not in seen:
-                matches.append(PIIMatch(
-                    text=number, category='Student number', confidence=0.95,
-                    page_num=page_num, line_num=line_idx + 1,
-                    context=lines[line_idx].strip()[:120]))
-        return matches
+            line = lines[line_idx]
+            end = next((e for s, e in self._nine_digit_runs(line) if s <= column < e),
+                       column + len(m.group('vsn')))
+            # "123 456 789 0" is a longer number, not a VSN and a stray digit.
+            # A date or time in the next column does not count.
+            # Nor does "10 years", which a scan leaves one space away.
+            if not line[column:end].isdigit() and re.match(
+                    r'[^\S\n]\d+(?![\d/.\-:]|[^\S\n]+[A-Za-z])', line[end:]):
+                continue
+            found.add((line_idx, column, end))
+        heading = next((i for i, line in enumerate(lines) if self._is_student_number_heading(lines, i)), None)
+        if heading is not None:
+            # No guess at where the table ends: an extra one can be unticked
+            # on the review screen, but one missed cannot be seen there.
+            found |= {(i, *run) for i in range(heading, len(lines)) for run in self._nine_digit_runs(lines[i])}
+        return [PIIMatch(
+            text=lines[i][start:end], category='Student number', confidence=0.95,
+            page_num=page_num, line_num=i + 1, context=self._get_context(lines[i], start, end),
+        ) for i, start, end in sorted(found)]
 
-    def _student_numbers_under_heading(self, lines: list) -> List[Tuple[int, str]]:
+    @staticmethod
+    def _nine_digit_runs(line: str) -> List[Tuple[int, int]]:
         """
-        (line index, number) for every number shaped like a student number in
-        a table that has a heading for them.
-
-        No odd row ends the search, only the clear end of the table: another
-        row of headings, or an empty line and then ordinary prose. Too many
-        can be unticked on the review screen; one missed cannot be seen there.
+        Where a line holds something shaped like a student number. Readings
+        that share digits are one: "100 234 567 891" can be read two ways, and
+        taking either would leave part of the other.
         """
-        def is_(pattern, text):
-            return re.fullmatch(rf'(?:{pattern})\s*:?', text.strip(), re.IGNORECASE)
+        runs: List[List[int]] = []
+        for m in re.finditer(
+                rf'(?<![A-Za-z0-9])(?<!\d[,./])(?<!\+61[^\S\n])(?=({NINE_DIGITS})(?![A-Za-z0-9])(?![,./]\d))', line):
+            if runs and m.start(1) < runs[-1][1]:
+                runs[-1][1] = max(runs[-1][1], m.end(1))
+            else:
+                runs.append([m.start(1), m.end(1)])
+        # A hyphen and more digits make it part of a longer number.
+        return [(start, end) for start, end in runs
+                if not re.search(r'\d[\-\u2010-\u2015]$', line[:start])
+                and not re.match(r'[\-\u2010-\u2015]\d', line[end:])]
 
-        def cells(line):
-            return [c for c in self._COLUMN.split(line.strip()) if c.strip(' |')]
-
-        known = rf'{self._HEADING}|{self._VSN_LABEL}'
-
-        def is_headings(line):
-            """A row of nothing but known headings, at least two."""
-            row = cells(line)
-            return (len(row) > 1 and all(is_(known, c) for c in row)
-                    or bool(is_(rf'(?:(?:{known}):?(?:\s+|$)){{2,}}', line)))
+    def _is_student_number_heading(self, lines: list, at: int) -> bool:
+        """Whether a line heads a column of student numbers. Prose that only
+        mentions them does not."""
+        known = rf'(?:{self._HEADING}|{self._VSN_LABEL})'
 
         def could_be_headings(text):
             """No digits, and every word with a capital or a known heading."""
             words = re.findall(r'[^\W\d_]+', re.sub(
-                rf'(?<!\w)(?:{known})(?!\w)', 'X', text, flags=re.IGNORECASE))
+                rf'(?<!\w){known}(?!\w)', 'X', text, flags=re.IGNORECASE))
             return not re.search(r'\d', text) and bool(words) and all(w[0].isupper() for w in words)
 
-        def is_prose(line):
-            # "Jane Citizen 123456789 left early." is a row with a note.
-            before = re.split(NINE_DIGITS, line)[0].split() if re.search(NINE_DIGITS, line) else None
-            if before is not None and len(before) != 1 and all(
-                    w[0].isupper() or w in _SURNAME_PARTICLES for w in before):
-                return False
-            words = re.findall(r"[^\W\d_]+", line)
-            plain = [w for w in words if w.islower() and w not in _SURNAME_PARTICLES]
-            return len(plain) > 1 and line.rstrip()[-1] in '.?!' or len(plain) > 2 and len(words) > 5
-
-        found = set()
-        for at, line in enumerate(lines):
-            if re.search(r'\d', line) or not re.search(self._VSN_LABEL, line, re.IGNORECASE):
-                continue
-            row, first = cells(line), at + 1
-            if len(row) > 1:
-                headed = any(is_(self._VSN_LABEL, c) for c in row)
-            elif is_(self._VSN_LABEL, line):
-                # One cell to a line: a heading if there is another beside it.
-                while first < len(lines) and is_(known, lines[first]):
-                    first += 1
-                headed = first > at + 1 or any(
-                    could_be_headings(other) for other in lines[max(at - 1, 0):at] + lines[first:first + 1])
-            else:
-                headed = could_be_headings(line)   # a scan: single spaces
-            if not headed:
-                continue
-            for index in range(first, len(lines)):
-                here = lines[index]
-                if not here.strip():
-                    continue
-                if (is_headings(here)
-                        or index + 1 < len(lines) and is_(known, here) and is_(known, lines[index + 1])
-                        or index > first and not lines[index - 1].strip() and is_prose(here)):
-                    break
-                # Overlapping, since "5 123 456 789" may start with a class.
-                found |= {(index, m.group(1)) for m in re.finditer(
-                    rf'(?<![A-Za-z0-9])(?<!\d[,./\-\u2010-\u2015])(?<!\+61[^\S\n])'
-                    rf'(?=({NINE_DIGITS})(?![A-Za-z0-9])(?![,./\-\u2010-\u2015]\d))', here)}
-        return sorted(found, key=lambda hit: (hit[0], lines[hit[0]].index(hit[1])))
+        line = lines[at]
+        if not re.search(rf'(?<!\w){self._VSN_LABEL}(?!\w)', line, re.IGNORECASE):
+            return False
+        alone = [bool(re.fullmatch(rf'{self._VSN_LABEL}\s*:?', c.strip(' |'), re.IGNORECASE))
+                 for c in self._COLUMN.split(line.strip())]
+        if any(alone) and len(alone) == 1:
+            # One cell to a line: a heading if there is another beside it.
+            before = next((other for other in reversed(lines[:at]) if other.strip()), '')
+            after = next((other for other in lines[at + 1:] if other.strip()), '')
+            return could_be_headings(before) or could_be_headings(after)
+        return any(alone) or could_be_headings(line)
 
     def _detect_dob(self, line: str, page_num: int, line_num: int, lines=None, line_idx=None) -> List[PIIMatch]:
         """Detect date of birth (only when preceded by label)"""
