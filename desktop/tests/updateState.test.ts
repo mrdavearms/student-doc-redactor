@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { EventEmitter } from 'events';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 // @ts-expect-error — plain CJS module, loaded directly by the Electron main process.
-import { decideOffer, isBlocked, readState, settleAttempt, writeState } from '../electron/updateState.cjs';
+import { decideOffer, isBlocked, readState, reportDownloadErrors, settleAttempt, writeState } from '../electron/updateState.cjs';
 
 const attempt = { version: '1.10.0', appPath: '/Applications/Redaction Tool.app' };
 
@@ -99,5 +100,40 @@ describe('the state file', () => {
       fs.writeFileSync(file, text);
       expect(readState(file)).toEqual({});
     }
+  });
+});
+
+describe('reportDownloadErrors', () => {
+  const run = (downloads: boolean, events: string[]) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const updater = new EventEmitter();
+    const send = vi.fn();
+    reportDownloadErrors(updater, downloads, send);
+    for (const e of events) updater.emit(e, e === 'error' ? new Error('net::ERR_INTERNET_DISCONNECTED') : {});
+    vi.restoreAllMocks();
+    return send.mock.calls.length;
+  };
+
+  it('says nothing when a check fails with no update to install', () => {
+    expect(run(true, ['error'])).toBe(0);
+    expect(run(false, ['error', 'error'])).toBe(0);
+  });
+
+  it('says so once when the download itself fails', () => {
+    expect(run(true, ['update-available', 'error', 'error'])).toBe(1);
+  });
+
+  it('leaves a downloaded update alone when a later check fails', () => {
+    expect(run(true, ['update-available', 'update-downloaded', 'error'])).toBe(0);
+  });
+
+  it('leaves the Mac to report its own download', () => {
+    expect(run(false, ['update-available', 'error'])).toBe(0);
+  });
+
+  it('is what main.cjs uses, and nothing else there listens for errors', () => {
+    const main = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
+    expect(main).toContain('reportDownloadErrors(autoUpdater, canAutoUpdate, sendToWindow)');
+    expect(main).not.toContain("autoUpdater.on('error'");
   });
 });

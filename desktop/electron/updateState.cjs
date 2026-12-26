@@ -78,4 +78,22 @@ function decideOffer({ offered, staged, installing, downloading, state }) {
   return isBlocked(state, offered) ? 'manual' : 'download';
 }
 
-module.exports = { STATE_NAME, readState, writeState, isBlocked, settleAttempt, decideOffer };
+/**
+ * Tell the window when a download fails, and only then. A check that fails,
+ * as it does with no internet, is not an update that failed. When the user
+ * asked for the check, useUpdater says so itself.
+ */
+function reportDownloadErrors(updater, downloads, send) {
+  let downloading = false;
+  updater.on('update-available', () => { downloading = downloads; });
+  updater.on('update-downloaded', () => { downloading = false; });
+  updater.on('error', (err) => {
+    console.error('Auto-updater error:', err.message);
+    if (downloading) send('update-error', err.message);
+    downloading = false;
+  });
+}
+
+module.exports = {
+  STATE_NAME, readState, writeState, isBlocked, settleAttempt, decideOffer, reportDownloadErrors,
+};

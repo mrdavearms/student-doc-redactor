@@ -54,6 +54,7 @@ const {
 const { createSwapLauncher } = require('./macSwap.cjs');
 const {
   STATE_NAME, readState, writeState, isBlocked, settleAttempt, decideOffer,
+  reportDownloadErrors,
 } = require('./updateState.cjs');
 
 // Per-session shared secret between the renderer and the Python backend.
@@ -761,13 +762,8 @@ function setupAutoUpdater() {
     sendToWindow('update-downloaded', info && info.version);
   });
 
-  autoUpdater.on('error', (err) => {
-    console.error('Auto-updater error:', err.message);
-    // Surface the failure to the UI so it never hangs on "Downloading…".
-    if (mainWindow) {
-      mainWindow.webContents.send('update-error', err.message);
-    }
-  });
+  // So the window never hangs on "Downloading…". The Mac does its own download.
+  reportDownloadErrors(autoUpdater, canAutoUpdate, sendToWindow);
 
   autoUpdater.on('update-not-available', () => {
     console.log('No update available');

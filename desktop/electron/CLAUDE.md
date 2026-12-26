@@ -124,6 +124,8 @@ The Mac flow, and why each step is the way it is:
 
 **Restart is blocked mid-run.** Both `UpdateBanner` and `UpdateCard` disable "Restart & install" while the store's `isProcessing` is true, and the main process asks too (rule 88): quitting then would abort the redaction, and the Python backend could still hold port 8765 as the new copy starts (rule #55). The swap script also sleeps 2s before relaunching for the same reason — verified in the end-to-end run, where the relaunched app came up with a healthy backend and no port dialog.
 
+**A failed background check says nothing.** Only a failed download is reported (`updateState.cjs`, `reportDownloadErrors`). Until December 2026 opening the app offline said "Update couldn't be installed" when there was no update. A check the user asked for has its own message in `useUpdater.ts`.
+
 **Where the update UI appears:** a full `UpdateCard` on `mode_selection` (the landing screen) and the `UpdateBanner` everywhere else — never both, since two notices read as two updates. The thin banner alone was easy to scroll past; the machine this was built on had been sitting on v1.5.0 while v1.6.2 was current. Only ACTIONABLE states get the card; "you're up to date" stays in the quiet banner, or the prominent slot trains people to ignore it.
 
 ### 92. The engine watches the app and ends itself when the app has gone
