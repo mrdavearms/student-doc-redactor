@@ -60,8 +60,8 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 ## RESTART NOTE (rewritten 26 Dec 2026)
 E3b (redact fixes) is merged as a668115, with later number fixes and the finish screens for its new fields. To check quietly on Dave's Mac: `scripts/verify_e2e.py --no-word` (exit 0) and with `--leak` (exit 1), targeted pytest, `cd desktop && npm test && npm run lint && npm run build`. Full pytest and the Word tests run on GitHub after a push.
-1. Independent review of E3a, J and E3b: running (agent a653f40f3af474aec). Fix what it finds.
-2. Force-kill fix (the engine survives the app being killed), then a development-only background mode. Its first launch needs Dave's OK.
+1. Independent review of E3a, J and E3b: DONE (55 made-up documents, no regressions). Its file faults are fixed in 3f3df2f. Its reading and removal faults (names split by a line-end hyphen, digits joined to names, letter-spaced names, split form fields, pictures that cannot be read, needless flags) are with agent a81ccd9cfabc7f3fa on branch worktree-agent-a81ccd9cfabc7f3fa. Not fixed, low: a typed role label may contain a name inside a longer word ("Teotherapist").
+2. Force-kill fix: DONE in the engine (rule 92), not yet seen in the real app or on Windows. Left: a development-only background mode. Its first launch needs Dave's OK.
 3. Engine-side notes pass: root CLAUDE.md table for rules 84-91, src/, backend/, tests/, scripts/ CLAUDE.md, README, docs/claude/reference.md; reword rules 7, 9, 11, 12, 39, 42, 43, 45, 46, 50, 52, 66, 67, 70, 71, 86; add the page-reading rule.
 4. Finish section of PLAN.md. Every step that opens the app needs Dave's OK on timing.
 Left undone by E3b: shared `document_text.py` in the redactor; a separator before NFKC; a redact twin of `test_hidden_characters_everywhere.py`; names split by an ordinary hyphen at a line end. Moved to stretch: `source_size`/`source_mtime_ns` to keep review work for unchanged files.

@@ -14,3 +14,6 @@ Reversible choices the coordinator made for Dave. Newest last.
 | 25 Dec 2026 | Waves 2 and 3 overlap (G and H started while F is still running); up to five worktrees at once | The streams own different files, and free disk held at 13 to 14 GB | n/a |
 
 - **Files prepared again after a review: the old review is never reused.** (security check on the screen fixes) The app cannot yet tell whether a same-named file changed, so "Cancel" on the question now stays on the screen and "Continue" reads the files again. Cost: review choices are lost when the same folder is prepared twice. To reverse: have the engine return each file's size and modified time (or a content hash) from the prepare step, and reuse the review only when they all match. That engine change is on the follow-up list.
+- 26 Dec 2026: a PDF changed after its scan is refused at the run, by its contents and not its date (OneDrive can change a date alone). The rest of the folder goes on.
+- 26 Dec 2026: "overwrite" keeps the output folder and what is in it. It used to delete the whole folder, the user's own files included. No screen sends it.
+- 26 Dec 2026: pictures and scanned pages always get one "look at the pictures" line. The app cannot tell that it failed to read slanted, pale or script writing, so it asks for a look and does not claim to have seen everything.
