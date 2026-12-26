@@ -33,6 +33,20 @@ def page_list(pages: Iterable[int]) -> str:
     return f"page{'s' if len(pages) > 1 else ''} {', '.join(str(p) for p in pages)}"
 
 
+def picture_note(text_data: Dict) -> str:
+    """
+    One line about scanned pages and pictures bigger than a logo, or "". What
+    OCR missed there cannot be known, so this is said whenever there is one.
+    It does not make a document "not fully checked".
+    """
+    pages = sorted(set(text_data.get('ocr_pages') or [])
+                   | set(text_data.get('picture_pages') or []))
+    if not pages:
+        return ""
+    return (f"Look at the pictures on {page_list(pages)}: words in them that are slanted, "
+            f"upside down, pale or handwritten may have been missed.")
+
+
 def spelt_out_pages(text_data: Dict, selected_texts: Iterable[str]) -> List[int]:
     """Pages where a selected name may stand in a form no stage removes."""
     texts = list(dict.fromkeys(selected_texts))

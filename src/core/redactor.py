@@ -23,8 +23,8 @@ from common_words import COMMON_WORDS
 import form_fields
 from number_forms import number_core, number_pattern
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
-from text_extractor import (OCR_TIMEOUT_SECONDS, ocr_in_order, ocr_workers, render_page,
-                            tesseract_answers, touching_pictures)
+from text_extractor import (OCR_TIMEOUT_SECONDS, note_texts, ocr_in_order, ocr_workers,
+                            read_either_way_up, render_page, tesseract_answers, touching_pictures)
 
 
 def is_same_file(a: Path, b: Path) -> bool:
@@ -469,16 +469,10 @@ def _kept_beside_the_page(pii_text: str, text: str) -> bool:
             or len(pii_text.strip()) >= 2 and _pii_visible_in_text(pii_text, text, any_case=True))
 
 
-def _note_texts(annot: fitz.Annot) -> List[str]:
-    """What a note says, who wrote it and its subject."""
-    info = annot.info
-    return [t for t in (info.get("content"), info.get("title"), info.get("subject")) if t]
-
-
 def _ocr_words(img: Image.Image) -> list:
     """Every word Tesseract reads, as (text, (x0, y0, x1, y1)) in pixels."""
-    ocr_data = pytesseract.image_to_data(
-        img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
+    ocr_data = read_either_way_up(img, lambda picture: pytesseract.image_to_data(
+        picture, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS))
     ocr_words = []
     for i in range(len(ocr_data['text'])):
         word = ocr_data['text'][i].strip()
@@ -879,6 +873,10 @@ class PDFRedactor:
             left = missing(page_num)
             if not left:
                 continue
+            notes = [t for a in page.annots() for t in note_texts(a)]
+            for text in left:
+                if any(_kept_beside_the_page(text, note) for note in notes):
+                    self._note_match(text, page_num)
             fields = {owner for a in page.annot_xrefs() if a[1] == fitz.PDF_ANNOT_WIDGET
                       for owner in (a[0], *form[a[0]].parents)}
             for text in left:
@@ -1737,7 +1735,7 @@ class PDFRedactor:
                 page.delete_annot(annot)
                 continue
             if any(_kept_beside_the_page(pii_text, field_text)
-                   for field_text in _note_texts(annot) for pii_text in redacted_texts):
+                   for field_text in note_texts(annot) for pii_text in redacted_texts):
                 page.delete_annot(annot)
 
     def _redact_bookmarks(self, doc: fitz.Document, redacted_texts: list):
@@ -1824,7 +1822,7 @@ class PDFRedactor:
                         f"Page {page.number + 1}: '{text}' still in the page's text")
                 notes = "\n\n".join(
                     t for a in page.annots() if a.type[0] != fitz.PDF_ANNOT_WIDGET
-                    for t in _note_texts(a))
+                    for t in note_texts(a))
                 for text in _visible_names(redacted_texts, notes):
                     failures.append(f"Page {page.number + 1}: '{text}' still in a note")
             titles = "\n\n".join(entry[1] for entry in doc.get_toc())

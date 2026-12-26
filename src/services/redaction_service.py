@@ -27,8 +27,8 @@ from src.core.redactor import (
 from src.core.logger import RedactionLogger, LogEntry
 from src.services.earlier_outputs import EarlierOutputs, stale_warning
 from src.services.unchecked import (
-    UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON, spelt_out_message, spelt_out_pages,
-    unread_pages,
+    UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON, picture_note, spelt_out_message,
+    spelt_out_pages, unread_pages,
 )
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 
@@ -463,17 +463,22 @@ class RedactionService:
             1 for m in selected_matches if m.page_num in ocr_pages
         )
         result.ocr_item_count = ocr_item_count
-        if ocr_item_count > 0 or common_word:
+        look = picture_note(doc_data.get('text_data', {}))
+        if ocr_item_count > 0 or common_word or look:
             if ocr_item_count > 0:
                 warning_msg = (
                     f"Contains {ocr_item_count} item(s) on image-only (scanned) pages "
                     f"redacted via OCR — manual review recommended"
                 )
-            else:
+            elif ocr_pages:
                 warning_msg = "Contains image-only (scanned) pages — manual review recommended"
+            else:
+                warning_msg = ""
             if common_word:
                 warning_msg += ". " + SCANNED_PAGE_NOTE
-            result.ocr_warnings.append(warning_msg)
+            if look:
+                warning_msg += (" " if warning_msg.endswith(".") else ". ") + look
+            result.ocr_warnings.append(warning_msg.removeprefix(". "))
 
         if output_filename_override:
             # The user named this file in a Save As dialog, which already asked

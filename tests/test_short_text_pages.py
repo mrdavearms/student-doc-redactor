@@ -395,9 +395,9 @@ class TestTheOneRule:
         assert self._flagged(path)
 
     @pytest.mark.parametrize("text", [LONG, "Jane Citizen"])
-    def test_a_highlight_counts_like_any_note(self, tmp_path, text):
+    def test_a_highlight_holds_nothing_unread(self, tmp_path, text):
         path = _with(tmp_path / "a.pdf", lambda p: p.add_highlight_annot(fitz.Rect(60, 50, 120, 64)), text)
-        assert self._flagged(path)
+        assert not self._flagged(path)
 
     def test_a_drawing_inside_a_highlight(self, tmp_path):
         def add(page):

@@ -96,3 +96,94 @@ class TestANameOnlyAPersonWouldPutTogether:
         lines = (f"{student} is enjoying reading in class very much this term.", line)
         r, _, _ = _run(_pdf(tmp_path / "a.pdf", lambda p: None, lines), mode, student=student)
         assert r.success and not r.not_fully_checked
+
+
+def _picture(words, turn=0):
+    img = Image.open(io.BytesIO(text_png(words, width=900, height=300, at=(60, 100))))
+    out = io.BytesIO()
+    img.rotate(turn, expand=True).save(out, format="PNG")
+    return out.getvalue()
+
+
+@needs_tesseract
+@pytest.mark.parametrize("mode", MODES)
+class TestPictures:
+
+    START = "Look at the pictures on page"
+
+    def test_a_large_picture_with_nothing_found_in_it(self, tmp_path, mode):
+        path = _pdf(tmp_path / "a.pdf", lambda p: p.insert_image(
+            fitz.Rect(60, 100, 510, 250), stream=_picture("Weekly timetable")))
+        r, _, _ = _run(path, mode)
+        [warning] = _about(r, self.START)
+        assert "page 1:" in warning
+        assert r.success and not r.not_fully_checked and "Not fully" not in warning
+
+    def test_a_scanned_page_with_nothing_found_on_it(self, tmp_path, mode):
+        make_image_only_pdf(tmp_path / "s.pdf", text_png("Weekly timetable for the class"))
+        with fitz.open(str(_pdf(tmp_path / "t.pdf", lambda p: None))) as doc:
+            with fitz.open(str(tmp_path / "s.pdf")) as scan:
+                doc.insert_pdf(scan)
+                doc.insert_pdf(scan)
+            doc.save(str(tmp_path / "a.pdf"))
+        r, _, _ = _run(tmp_path / "a.pdf", mode)
+        [warning] = _about(r, self.START)
+        assert "pages 2, 3:" in warning
+
+    def test_a_logo_says_nothing(self, tmp_path, mode):
+        path = _pdf(tmp_path / "a.pdf", lambda p: p.insert_image(
+            fitz.Rect(400, 20, 460, 40), stream=_picture("School")))
+        r, _, _ = _run(path, mode)
+        assert not _about(r, self.START)
+
+    def test_an_upside_down_picture_is_read(self, tmp_path, mode):
+        path = _pdf(tmp_path / "a.pdf", lambda p: p.insert_image(
+            fitz.Rect(60, 100, 510, 250), stream=_picture("Dear Mrs Wilhelmina Fenwick", 180)))
+        r, pii, _ = _run(path, mode)
+        assert any("Fenwick" in m.text for m in pii.matches)
+        assert r.success and not r.not_fully_checked
+        if mode == "redact":
+            with fitz.open(str(r.output_path)) as doc:
+                pix = doc[0].get_pixmap(dpi=200)
+            shown = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).rotate(180)
+            import pytesseract
+            assert "Fenwick" not in pytesseract.image_to_string(shown)
+
+
+NOTES = {
+    "highlight": lambda p: p.add_highlight_annot(fitz.Rect(60, 50, 120, 64)),
+    "large highlight": lambda p: p.add_highlight_annot(fitz.Rect(60, 40, 500, 200)),
+    "sticky note": lambda p: p.add_text_annot((300, 300), "Ask Priya Raman first"),
+    "text box": lambda p: p.add_freetext_annot(fitz.Rect(60, 200, 400, 240), "Ask Priya Raman first"),
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+class TestNotesThatWereRead:
+
+    @pytest.mark.parametrize("kind", NOTES)
+    def test_not_called_unchecked(self, tmp_path, mode, kind):
+        r, pii, _ = _run(_pdf(tmp_path / "a.pdf", NOTES[kind]), mode)
+        assert r.success and not r.not_fully_checked
+        assert "highlight" in kind or any("Raman" in m.text for m in pii.matches)
+
+    def test_the_writer_of_a_note_is_read_too(self, tmp_path, mode):
+        def add(page):
+            note = page.add_highlight_annot(fitz.Rect(60, 50, 120, 64))
+            note.set_info(title="Quill, Zorro", content="Zorro did well")
+            note.update()
+        line = "The class is enjoying reading very much this term."
+        r, pii, _ = _run(_pdf(tmp_path / "a.pdf", add, (line,)), mode)
+        assert {"Zorro", "Quill"} <= {m.text for m in pii.matches}
+        assert r.success and not r.not_fully_checked
+        if mode == "redact":
+            with fitz.open(str(r.output_path)) as doc:
+                assert not list(doc[0].annots())
+
+    @pytest.mark.parametrize("add", [
+        lambda p: p.add_ink_annot([[(100, 300), (120, 340), (140, 300)]]),
+        lambda p: p.add_stamp_annot(fitz.Rect(60, 200, 200, 240)),
+    ], ids=["ink", "stamp"])
+    def test_anything_else_added_still_is(self, tmp_path, mode, add):
+        r, _, _ = _run(_pdf(tmp_path / "a.pdf", add), mode)
+        assert r.not_fully_checked

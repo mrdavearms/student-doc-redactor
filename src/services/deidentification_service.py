@@ -61,6 +61,7 @@ from src.services.unchecked import (
     UNPROCESSED_UNKNOWN_NAME,
     UNPROCESSED_UNKNOWN_REASON,
     page_list,
+    picture_note,
     spelt_out_message,
     spelt_out_pages,
     unread_pages,
@@ -957,12 +958,16 @@ class DeidentificationService:
             )
             if has_common_word_name(m.text for m in selected_matches):
                 warning += " " + SCANNED_PAGE_NOTE
+            warning += " " + picture_note(text_data)
             result.ocr_warnings.append(warning)
             if drop_header_footer and ocr_pages:
                 result.ocr_warnings.append(
                     f"Header/footer removal could not be applied to "
                     f"{len(ocr_pages)} scanned page(s) — review them for letterheads."
                 )
+
+        elif picture_note(text_data):
+            result.ocr_warnings.append(picture_note(text_data))
 
         image_count = self._count_embedded_images(doc, native_pages)
         if image_count:

@@ -14,6 +14,7 @@ from contextlib import closing
 import fitz  # PyMuPDF
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+import numpy as np
 import pytesseract
 from PIL import Image
 import hashlib
@@ -228,6 +229,37 @@ def touching_pictures(page: fitz.Page) -> List[fitz.Rect]:
             if sum(picture in area for picture in pictures) > 1]
 
 
+# A highlight, a sticky note and a text box hold only the words stored with them.
+_READ_NOTES = (fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_TEXT, fitz.PDF_ANNOT_FREE_TEXT)
+
+
+def note_texts(annot: fitz.Annot) -> List[str]:
+    """What a note says, who wrote it and its subject."""
+    info = annot.info
+    return [t for t in (info.get("content"), info.get("title"), info.get("subject")) if t]
+
+
+def read_either_way_up(image: Image.Image, read: Callable[[Image.Image], Dict]) -> Dict:
+    """
+    What read() (Tesseract's words and their places) gives for a picture, or
+    for the picture upside down when only that way it is sure of a word. The
+    places are always those in the picture as given.
+    """
+    def sure(data):
+        return any(float(conf) >= SURE_WORD and re.search(r'[^\W\d_]{3}', str(word))
+                   for word, conf in zip(data['text'], data.get('conf', ())))
+
+    data = read(image)
+    if 'conf' not in data or sure(data):
+        return data
+    turned = read(image.transpose(Image.Transpose.ROTATE_180))
+    if not sure(turned):
+        return data
+    return {**turned,
+            'left': [image.width - x - w for x, w in zip(turned['left'], turned['width'])],
+            'top': [image.height - y - h for y, h in zip(turned['top'], turned['height'])]}
+
+
 class TextExtractor:
     """Extracts text from PDF documents with OCR support"""
 
@@ -270,7 +302,9 @@ class TextExtractor:
                         'method': 'native', 'ocr' or 'unread',
                         'confidence': float (for OCR),
                         'blocks': List[Dict]  # Text blocks with coordinates
-                        'image_text': str  # OCR of images embedded in a native page
+                        # For detection only: OCR of images embedded in a
+                        # native page, and what its notes say
+                        'image_text': str
                     }
                 },
                 'total_pages': int,
@@ -284,7 +318,9 @@ class TextExtractor:
                 # Pages with something to see where OCR answered but found no
                 # words: handwriting, a photo, a very poor scan. Not checked
                 # either (services/unchecked.py counts them as unread).
-                'ocr_empty_pages': List[int]
+                'ocr_empty_pages': List[int],
+                # Pages with a picture bigger than a logo, read or not
+                'picture_pages': List[int]
             }
         """
         result = {
@@ -293,7 +329,8 @@ class TextExtractor:
             'ocr_pages': [],
             'unread_pages': [],
             'unread_image_pages': [],
-            'ocr_empty_pages': []
+            'ocr_empty_pages': [],
+            'picture_pages': []
         }
         self._image_ocr_cache = {}
         self._region_words, self._region_text = {}, {}
@@ -326,6 +363,8 @@ class TextExtractor:
 
                     if page_data['method'] == 'ocr':
                         result['ocr_pages'].append(page_num)
+                    if draft['big_picture']:
+                        result['picture_pages'].append(page_num)
                     ocr = read_pages.get(page_num)
                     if page_data['method'] != 'unread' and not self._all_read(
                             draft, ocr and ocr[2]):
@@ -427,7 +466,14 @@ class TextExtractor:
         """Where the page, as displayed, shows pictures, each by itself, and
         drawings, in groups."""
         ruled, strokes = [], []
+        # A highlight is drawn too: its one colour, with nothing in it.
+        marks = [(a.rect + (-1, -1, 1, 1), a.colors['stroke'])
+                 for a in page.annots(types=[fitz.PDF_ANNOT_HIGHLIGHT])]
         for drawing in page.get_drawings():
+            if drawing['type'] == 'f' and any(
+                    drawing['rect'] in box and np.allclose(drawing['fill'], colour)
+                    for box, colour in marks if len(colour) == len(drawing['fill'])):
+                continue
             if all(_is_ruled(item) for item in drawing['items']):
                 ruled += [fitz.Rect(item[1]) if item[0] == 're'
                           else fitz.Rect(item[1], item[2]).normalize() for item in drawing['items']]
@@ -520,11 +566,17 @@ class TextExtractor:
         # A title page or a small table is short, but it is all there.
         if text.strip() and not native:
             native = self._is_all_text(page, text)
+        try:
+            notes, notes_read = _normalise_text(self._note_text(page)), not self._has_other_notes(page)
+        except Exception:
+            notes, notes_read = "", False
         draft = {'text': text, 'blocks': blocks, 'native': native,
                  'needs_ocr': not native and self.tesseract_available,
                  'image_xrefs': [], 'images_listed': True, 'unread': False,
                  # What _all_read asks about
-                 'not_readable': bool(_UNREADABLE.search(raw)) or self._has_notes(page),
+                 'not_readable': bool(_UNREADABLE.search(raw)) or not notes_read,
+                 'notes': notes,
+                 'big_picture': self._has_big_picture(page),
                  'regions': [], 'read': [], 'regions_known': True, 'own_words': [], 'page_plain': False}
         if native:
             try:
@@ -548,6 +600,7 @@ class TextExtractor:
             for key in draft['read']:
                 known = self._with_own_text(known, self._region_text.get(key, ''))
             image_text = known[len(draft['text'].rstrip()):].strip()
+            image_text = f"{image_text}\n{draft['notes']}".strip()
             return {
                 'text': draft['text'],
                 'method': 'native',
@@ -569,6 +622,7 @@ class TextExtractor:
                 'text': ocr_text,
                 'method': 'ocr',
                 'confidence': confidence,
+                'image_text': draft['notes'],
                 'blocks': self._format_ocr_blocks(ocr_text, page_num)
             }
 
@@ -577,6 +631,7 @@ class TextExtractor:
             'text': draft['text'],
             'method': 'unread' if unread else 'native',
             'confidence': 0.0 if unread else 0.5,  # Low confidence
+            'image_text': draft['notes'],
             'blocks': self._format_blocks(draft['blocks'], page_num)
         }
 
@@ -620,11 +675,26 @@ class TextExtractor:
             return False
 
     @staticmethod
-    def _has_notes(page: fitz.Page) -> bool:
-        """Whether anything is added on top of the page but form fields and links."""
+    def _has_other_notes(page: fitz.Page) -> bool:
+        """Whether anything is added on top of the page but form fields, links
+        and the notes whose words _note_text gives."""
+        return any(kind not in (fitz.PDF_ANNOT_WIDGET, fitz.PDF_ANNOT_LINK,
+                                fitz.PDF_ANNOT_POPUP, *_READ_NOTES)
+                   for _, kind, *_ in page.annot_xrefs())
+
+    @staticmethod
+    def _note_text(page: fitz.Page) -> str:
+        """What the page's notes say, one line each. page.get_text() gives a
+        text box, but not a sticky note or who wrote it."""
+        return "\n".join(text for note in page.annots(types=_READ_NOTES)
+                         for text in note_texts(note))
+
+    @staticmethod
+    def _has_big_picture(page: fitz.Page) -> bool:
+        """Whether a picture, or pictures side by side, are more than a logo."""
         try:
-            return any(kind not in (fitz.PDF_ANNOT_WIDGET, fitz.PDF_ANNOT_LINK, fitz.PDF_ANNOT_POPUP)
-                       for _, kind, *_ in page.annot_xrefs())
+            return any(abs(area) >= MIN_REGION * abs(page.rect)
+                       for area in _groups(_pictures(page)))
         except Exception:
             return True
 
@@ -678,9 +748,8 @@ class TextExtractor:
         Raises when Tesseract fails or times out: returning "" made an unread
         page look like an empty one. Runs on a worker thread (ocr_in_order).
         """
-        ocr_data = pytesseract.image_to_data(
-            img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
-        )
+        ocr_data = read_either_way_up(img, lambda picture: pytesseract.image_to_data(
+            picture, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS))
 
         # Extract text with line structure preserved
         confidences = []
