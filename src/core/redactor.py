@@ -518,6 +518,7 @@ class PDFRedactor:
         # match_key; the selected texts found nowhere at all; and the
         # (page, match_key) pairs of items not found on their own page.
         self._matched: Dict[str, set] = {}
+        self._found: List[str] = []   # found on this page, box not yet applied
         self.unmatched_texts: List[str] = []
         self.unmatched_places: set = set()
 
@@ -538,6 +539,7 @@ class PDFRedactor:
         doc = None
         ahead = None
         self._matched = {}
+        self._found = []
         self.unmatched_texts = []
         self.unmatched_places = set()
         try:
@@ -610,7 +612,7 @@ class PDFRedactor:
                     for item in bbox_items_by_page.get(page_num, []):
                         # We have precise coordinates - use them
                         self._redact_bbox(page, item.bbox)
-                        self._note_match(item.text, page_num)
+                        self._found.append(item.text)
                     for text in search_texts:
                         # Search for text and redact all instances
                         self._redact_text_search(page, text)
@@ -621,14 +623,15 @@ class PDFRedactor:
                     # image pixels under each box: on a searchable scan the
                     # black box alone only covers the name, and the name stays
                     # recoverable from the image bytes. Never IMAGE_REMOVE.
-                    self._apply_queued(page)
+                    self._settle(page, self._apply_queued(page))
                     # Taking a word out can bring the two around it together
                     # as a selected name, which the check would then find.
                     for _ in range(3):
                         if not self._queue_missed_names(
                                 page, search_texts, leave=self._annotation_rects(page)):
                             break
-                        self._apply_queued(page)
+                        self._settle(page, self._apply_queued(page))
+                    self._settle(page, False)
             if ahead is not None:
                 ahead.close()
                 ahead = None
@@ -644,16 +647,18 @@ class PDFRedactor:
                 ahead = self._embedded_images_ahead(doc, ocr_handled_pages)
                 started = {"ahead": ahead} if ahead is not None else {}
                 for page in doc:
-                    if page.number in ocr_handled_pages:
-                        continue
-                    image_redacted_count += self._redact_embedded_images(
-                        page, redaction_items, ocr_cache=ocr_cache, **started
-                    )
-                    boxes = across[page.number]
+                    if page.number not in ocr_handled_pages:
+                        image_redacted_count += self._redact_embedded_images(
+                            page, redaction_items, ocr_cache=ocr_cache, **started
+                        )
+                    # On a page replaced by its picture too: that has the same
+                    # size and rotation, so the boxes still fit.
+                    boxes, self._found = across[page.number]
                     for box in boxes:
                         page.add_redact_annot(box, fill=(0, 0, 0))
-                    if boxes:
-                        self._apply_queued(page)
+                    applied = bool(boxes) and self._apply_queued(page)
+                    self._settle(page, applied)
+                    if applied:
                         image_redacted_count += len(boxes)
                 if ahead is not None:
                     ahead.close()
@@ -676,13 +681,14 @@ class PDFRedactor:
                     raise RuntimeError(
                         "the form in this PDF is stored in a way that cannot be checked")
                 form = form_fields.read_form(reader)
-                self._note_unmatched(redaction_items, reader, form, redact_header_footer)
-            for page in doc:
-                self._delete_pii_widgets(page, all_texts_list, form)
-                self._delete_pii_links(page, all_texts_list)
-                self._delete_pii_annotations(page, all_texts_list)
+                for page in doc:
+                    self._delete_pii_widgets(page, all_texts_list, form)
+                    self._delete_pii_links(page, all_texts_list)
+                    self._delete_pii_annotations(page, all_texts_list)
 
-            self._clear_pii_fields(doc, all_texts_list, form)
+                self._clear_pii_fields(doc, all_texts_list, form)
+                # Only now: a field counts once it has been removed.
+                self._note_unmatched(redaction_items, reader, form, redact_header_footer)
 
             # ── Stage 6: Bookmarks ──
             self._redact_bookmarks(doc, all_texts_list)
@@ -773,6 +779,12 @@ class PDFRedactor:
     def _note_match(self, text: str, page_num: int) -> None:
         self._matched.setdefault(match_key(text), set()).add(page_num)
 
+    def _settle(self, page: fitz.Page, applied: bool) -> None:
+        """Count what was found on a page as removed, if its boxes were applied."""
+        found, self._found = self._found, []
+        for text in found if applied else ():
+            self._note_match(text, page.number + 1)
+
     def _note_unmatched(self, items: List[RedactionItem], source: fitz.Document,
                         form: Dict[int, form_fields.Field], zones_blanked: bool) -> None:
         """
@@ -829,8 +841,8 @@ class PDFRedactor:
             zone = img.crop((0, int(img.height * top), img.width, int(img.height * bottom)))
             self._match_and_redact_ocr_words(
                 ImageDraw.Draw(zone), _ocr_words(zone),
-                [RedactionItem(page.number + 1, t) for t in still_missing()],
-                page_num=page.number + 1)
+                [RedactionItem(page.number + 1, t) for t in still_missing()])
+            self._settle(page, True)   # the zones are blank already
 
     @staticmethod
     def has_pictures(pdf_path: Path) -> bool:
@@ -841,11 +853,13 @@ class PDFRedactor:
         except Exception:
             return True
 
-    def _apply_queued(self, page: fitz.Page) -> None:
-        """Carry out the redactions queued on a text-layer page."""
+    def _apply_queued(self, page: fitz.Page) -> bool:
+        """Carry out the redactions queued on a page. False if none were."""
         redacted_rects = [a.rect for a in page.annots(types=[fitz.PDF_ANNOT_REDACT])]
         self._apply_redactions(page, images=fitz.PDF_REDACT_IMAGE_PIXELS)
+        applied = not list(page.annots(types=[fitz.PDF_ANNOT_REDACT]))
         self._blank_image_band(page, redacted_rects)
+        return bool(redacted_rects) and applied
 
     def _blank_image_band(self, page: fitz.Page, redacted_rects: List[fitz.Rect]):
         """
@@ -941,9 +955,9 @@ class PDFRedactor:
             for rect in text_instances:
                 if self._is_whole_word_match(rect, text, word_rects):
                     page.add_redact_annot(_pad_redaction_rect(rect), fill=(0, 0, 0))
-                    self._note_match(text, page.number + 1)
+                    self._found.append(text)
         else:
-            self._note_match(text, page.number + 1)
+            self._found.append(text)
             for rect in text_instances:
                 page.add_redact_annot(_pad_redaction_rect(rect), fill=(0, 0, 0))
 
@@ -966,8 +980,6 @@ class PDFRedactor:
             Number of redactions queued.
         """
         found = _visible_names(texts, page.get_text(flags=_TEXT_FLAGS))
-        for text in found:
-            self._note_match(text, page.number + 1)
         if not found:
             return 0
 
@@ -984,7 +996,6 @@ class PDFRedactor:
         readings = _Readings("".join(characters))
 
         done = [a.rect for a in page.annots(types=[fitz.PDF_ANNOT_REDACT])]
-        done.extend(leave)
         queued = 0
         for text in found:
             for start, end in _name_spans(text, readings):
@@ -994,6 +1005,9 @@ class PDFRedactor:
                         continue
                     line, direction, rect = boxes[i]
                     middle = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+                    if any(middle in r for r in leave):
+                        continue
+                    self._found.append(text)
                     if any(middle in r for r in done):
                         continue
                     # A slanted line is boxed letter by letter: one box round
@@ -1180,7 +1194,6 @@ class PDFRedactor:
         ocr_words: list,
         items: List['RedactionItem'],
         padding: int = 4,
-        page_num: Optional[int] = None,
     ) -> int:
         """
         Draw black rectangles over OCR words that match any PII item.
@@ -1193,10 +1206,10 @@ class PDFRedactor:
             ocr_words: List of (word_text, (x0, y0, x1, y1)) tuples in pixel space.
             items: RedactionItems to locate and cover.
             padding: Extra pixels of coverage around each matched bbox.
-            page_num: The page the picture is on, to note what was found there.
 
         Returns:
-            Number of PII word-groups successfully redacted.
+            Number of PII word-groups covered. The texts are added to _found:
+            the caller settles them once the picture is on the page.
         """
         redacted_count = 0
 
@@ -1282,8 +1295,8 @@ class PDFRedactor:
                         redacted_count += 1
                         drawn |= words
 
-            if drawn and page_num is not None:
-                self._note_match(pii_text, page_num)
+            if drawn:
+                self._found.append(pii_text)
 
         return redacted_count
 
@@ -1337,8 +1350,7 @@ class PDFRedactor:
                 continue
 
             draw = ImageDraw.Draw(pil_img)
-            redacted_count = self._match_and_redact_ocr_words(
-                draw, ocr_words, items, page_num=page.number + 1)
+            redacted_count = self._match_and_redact_ocr_words(draw, ocr_words, items)
             if redacted_count == 0:
                 continue
 
@@ -1348,21 +1360,23 @@ class PDFRedactor:
             try:
                 page.replace_image(xref, stream=out_buf.read())
             except Exception:
+                self._settle(page, False)
                 continue
+            self._settle(page, True)
             total_redacted += redacted_count
 
         return total_redacted
 
     def _boxes_across_pictures(self, page: fitz.Page,
-                               items: List['RedactionItem']) -> List[fitz.Rect]:
+                               items: List['RedactionItem']) -> Tuple[List[fitz.Rect], List[str]]:
         """
-        Where a selected text can be read in pictures that touch: a name cut
+        The boxes, and the texts they are for, where a selected text can be read in pictures that touch: a name cut
         across two strips of a scan is in neither of them. The boxes are for
         the page, and take the pixels under them out of every strip.
         """
         areas = touching_pictures(page)
         if not areas or not self._check_tesseract():
-            return []
+            return [], []
         self._resolve_tesseract()
 
         class Boxes(list):
@@ -1377,8 +1391,10 @@ class PDFRedactor:
             picture = whole.crop((*corner, *(round(v / scale) for v in area.br)))
             words = [(word, (x0 + corner[0], y0 + corner[1], x1 + corner[0], y1 + corner[1]))
                      for word, (x0, y0, x1, y1) in _ocr_words(picture)]
-            self._match_and_redact_ocr_words(boxes, words, items, page_num=page.number + 1)
-        return [fitz.Rect(box) * fitz.Matrix(scale, scale) * page.derotation_matrix for box in boxes]
+            self._match_and_redact_ocr_words(boxes, words, items)
+        texts, self._found = self._found, []
+        return [fitz.Rect(box) * fitz.Matrix(scale, scale) * page.derotation_matrix
+                for box in boxes], texts
 
     # ── Signature detection ────────────────────────────────────────────
 
@@ -1527,8 +1543,7 @@ class PDFRedactor:
 
         # Draw black rectangles over matching PII words via the shared helper
         draw = ImageDraw.Draw(img)
-        redacted_count = self._match_and_redact_ocr_words(
-            draw, ocr_words, items, page_num=page.number + 1)
+        redacted_count = self._match_and_redact_ocr_words(draw, ocr_words, items)
 
         if redacted_count == 0:
             return 0
@@ -1541,6 +1556,7 @@ class PDFRedactor:
 
         # Clear the page and insert the modified image at the same dimensions.
         self._replace_page_with_image(page, img_bytes.read())
+        self._settle(page, True)
 
         return redacted_count
 

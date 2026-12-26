@@ -145,3 +145,94 @@ def test_part_of_the_name_in_one_strip_does_not_save_the_rest(tmp_path, texts):
         text = pytesseract.image_to_string(render_page(done[0], 300))
     assert "Seen by" in text
     assert not [part for part in ("Zor", "orro", "Quil", "uill", "feat", "ther") if part in text], text
+
+
+# ── A page read whole by OCR, and what counts as removed ────────────────
+
+def _scan(path, rotation=0):
+    """No text layer: "Zorro" can be read as it is, the surname sits in two
+    strips."""
+    whole = _words(Image.new("L", (900, 300), 255), "Seen by Zorro Quillfeather", at=(60, 100), size=60)
+    whole = whole.rotate(rotation, expand=True)   # so that turned it reads upright
+    w, h = whole.size
+    doc = fitz.open()
+    page = doc.new_page()
+    half = w // 2
+    page.insert_image(fitz.Rect(60, 100, 60 + half / 2, 100 + h / 2), stream=_png(whole.crop((0, 0, half, h))))
+    page.insert_image(fitz.Rect(60 + half / 2, 100, 60 + w / 2, 100 + h / 2),
+                      stream=_png(whole.crop((half, 0, w, h))))
+    page.set_rotation(rotation)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def _blind_to(word, monkeypatch):
+    """The reading of a whole page misses `word`; that of the joined area does not."""
+    import redactor
+    real = redactor._ocr_words
+
+    def ocr(img, *rest, **kw):
+        words = real(img, *rest, **kw)
+        return [w for w in words if word not in w[0]] if min(img.size) > 2000 else words
+    monkeypatch.setattr(redactor, "_ocr_words", ocr)
+
+
+def _redact(path, out, texts):
+    from redactor import PDFRedactor, RedactionItem
+    r = PDFRedactor()
+    ok, message = r.redact_pdf(path, out, [RedactionItem(1, t) for t in texts])
+    assert ok, message
+    return r
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_boxes_are_laid_on_a_page_replaced_by_its_picture(tmp_path, monkeypatch, rotation):
+    import pytesseract
+    from redactor import render_page
+    _blind_to("Quill", monkeypatch)
+    out = tmp_path / "out.pdf"
+    r = _redact(_scan(tmp_path / "a.pdf", rotation), out, ["Zorro", "Quillfeather"])
+    assert r.unmatched_texts == []
+    with fitz.open(str(out)) as done:
+        text = pytesseract.image_to_string(render_page(done[0], 300))
+    assert "Seen by" in text and "Zorro" not in text
+    assert not [part for part in ("Quil", "uill", "feat", "ther") if part in text], text
+
+
+@pytest.mark.parametrize("scan", [True, False])
+def test_nothing_drawn_means_not_removed(tmp_path, monkeypatch, scan):
+    from redactor import PDFRedactor
+    _blind_to("Quill", monkeypatch)
+    monkeypatch.setattr(PDFRedactor, "_apply_redactions", staticmethod(lambda page, **kw: None))
+    # "Zorro" is found by reading the whole scanned page, and covered on it.
+    path = _scan(tmp_path / "a.pdf") if scan else _strips(tmp_path / "a.pdf")
+    texts = ["Zorro", "Quillfeather"] if scan else ["Quillfeather"]
+    assert _redact(path, tmp_path / "out.pdf", texts).unmatched_texts == ["Quillfeather"]
+
+
+def test_nor_for_the_text_of_a_page(tmp_path, monkeypatch):
+    from redactor import PDFRedactor
+    doc = fitz.open()
+    doc.new_page().insert_text((60, 60), "Seen by Zorro Quillfeather, VSN 123 456 789")
+    doc.save(str(tmp_path / "a.pdf"))
+    texts = ["Zorro", "Quillfeather", "123456789"]
+    assert _redact(tmp_path / "a.pdf", tmp_path / "out.pdf", texts).unmatched_texts == []
+    monkeypatch.setattr(PDFRedactor, "_apply_redactions", staticmethod(lambda page, **kw: None))
+    assert _redact(tmp_path / "a.pdf", tmp_path / "out.pdf", texts).unmatched_texts == texts
+
+
+def test_nor_for_a_picture_that_could_not_be_put_back(tmp_path, monkeypatch):
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((60, 60), LONG)
+    page.insert_image(fitz.Rect(60, 100, 510, 250), stream=_png(
+        _words(Image.new("L", (900, 300), 255), "Quillfeather", at=(60, 100), size=60)))
+    doc.save(str(tmp_path / "a.pdf"))
+    assert _redact(tmp_path / "a.pdf", tmp_path / "out.pdf", ["Quillfeather"]).unmatched_texts == []
+
+    def broken(*a, **kw):
+        raise RuntimeError("no")
+    monkeypatch.setattr(fitz.Page, "replace_image", broken)
+    assert _redact(tmp_path / "a.pdf", tmp_path / "out2.pdf",
+                   ["Quillfeather"]).unmatched_texts == ["Quillfeather"]
