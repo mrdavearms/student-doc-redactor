@@ -5,10 +5,10 @@ Detects personally identifiable information using regex patterns and contextual 
 
 import re
 import unicodedata
-from typing import List, Dict, Tuple
+from typing import Dict, Iterator, List, Tuple
 from dataclasses import dataclass
 from nickname_map import NICKNAME_MAP, REVERSE_NICKNAME_MAP
-from case_rules import EXACT, case_mode
+from case_rules import EXACT, case_mode, name_pattern
 from common_words import COMMON_WORDS
 from number_forms import NINE_DIGITS
 
@@ -122,13 +122,23 @@ def match_flags(text: str) -> int:
     return 0 if case_mode(text) == EXACT else re.IGNORECASE
 
 
-# Boundaries for matching a name variation. Plain \b fails when the variation
-# starts or ends with punctuation ("Jane S.", "J.S."): \b after a full stop
-# needs a word character to follow, so those forms only ever matched when glued
-# to the next word. The orchestrator has used these lookarounds for NER
-# variations since the start; the user-entered path now matches.
-_NAME_LEFT = r'(?<![A-Za-z0-9])'
-_NAME_RIGHT = r'(?![A-Za-z0-9])'
+def name_hits(name: str, text: str) -> Iterator[Tuple[int, int, str]]:
+    """
+    Every place the name is in `text`: start, end, and the text to offer for
+    it. That is what the page says, or the name itself where the page has it
+    in another form (case_rules.name_pattern: "Quill-" / "feather").
+    """
+    words = tuple(name.split())
+    if not words:
+        return
+    # "zorroquill", but never "al" for the initials of A. L.
+    plain = all(len(w) >= 3 and w.isalpha() for w in words)
+    pattern = name_pattern(words, r"[^\S\n]*" if plain else " ")
+    for hit in re.finditer(pattern, text, match_flags(name)):
+        found = hit.group()
+        if found.lower() != name.lower():
+            found = name.lower() if found.islower() else name
+        yield hit.start(), hit.end(), found
 
 # Leading titles are not part of a name. A parent typed as "Mr John Bob" must
 # still find "John Bob" and "John" in the text.
@@ -136,7 +146,7 @@ _NAME_HONORIFICS = {'mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'professor',
                     'sir', 'rev', 'fr', 'sr', 'br'}
 # A title and the capitalised word after it: "Mr Vo", "MRS O'BRIEN".
 _TITLED_NAME = re.compile(
-    _NAME_LEFT
+    r"(?<![A-Za-z0-9])"
     + r"(?P<title>Mr|MR|Mrs|MRS|Ms|MS|Miss|MISS|Mx|MX|Dr|DR|Prof(?:essor)?|PROF(?:ESSOR)?)"
     + r"\.?[^\S\n]+(?P<name>[^\W\d_]+(?:(?:'(?!s\b)|-)[^\W\d_]+)*)"
     # "Mr Minh Vo": the word after it may be the surname.
@@ -550,7 +560,9 @@ class PIIDetector:
             matches.extend(self._detect_abn(line, page_num, line_num, lines, line_idx))
             matches.extend(self._detect_passport(line, page_num, line_num, lines, line_idx))
 
-        # Whole text, not line by line: the label and number can be split.
+        # Whole text, not line by line: a name can be cut at a line end, and
+        # the label and number can be split.
+        matches.extend(self._detect_cut_names(text, page_num))
         matches.extend(self._detect_student_number(text, lines, page_num))
 
         return matches
@@ -559,11 +571,10 @@ class PIIDetector:
         """Detect student name variations"""
         matches = []
         for variation in self.name_variations:
-            pattern = re.compile(_NAME_LEFT + re.escape(variation) + _NAME_RIGHT, match_flags(variation))
-            for match in pattern.finditer(line):
-                context = self._get_context(line, match.start(), match.end())
+            for start, end, found in name_hits(variation, line):
+                context = self._get_context(line, start, end)
                 matches.append(PIIMatch(
-                    text=match.group(),
+                    text=found,
                     category='Student name',
                     confidence=0.95,
                     page_num=page_num,
@@ -574,14 +585,30 @@ class PIIDetector:
         # Nickname variations at lower confidence. Same case rule as every
         # other name (match_flags): "Ed" for Edward is not "ED" or "ed".
         for nick in getattr(self, '_nickname_variations', []):
-            pattern = re.compile(_NAME_LEFT + re.escape(nick) + _NAME_RIGHT, match_flags(nick))
-            for m in pattern.finditer(line):
+            for start, end, found in name_hits(nick, line):
                 matches.append(PIIMatch(
-                    text=m.group(), category="Student name (nickname)", confidence=0.75,
+                    text=found, category="Student name (nickname)", confidence=0.75,
                     page_num=page_num, line_num=line_num,
-                    context=self._get_context(line, m.start(), m.end())
+                    context=self._get_context(line, start, end)
                 ))
         return matches
+
+    def _detect_cut_names(self, text: str, page_num: int) -> List[PIIMatch]:
+        """The entered names again, where one runs over a line end."""
+        entered = [(self.name_variations, 'Student name', 0.95),
+                   (self._nickname_variations, 'Student name (nickname)', 0.75)]
+        entered += [(self._entered_name_variations(n), 'Parent/Guardian (user-provided)', 0.95)
+                    for n in self.parent_names]
+        entered += [(self._entered_name_variations(n), 'Family member (user-provided)', 0.95)
+                    for n in self.family_names]
+        entered += [(self._organisation_variations(n), 'Organisation name', 0.95)
+                    for n in self.organisation_names]
+        return [
+            PIIMatch(text=found, category=category, confidence=confidence,
+                     page_num=page_num, line_num=text.count('\n', 0, start) + 1,
+                     context=self._get_context(text, start, end).replace('\n', ' '))
+            for names, category, confidence in entered for name in names
+            for start, end, found in name_hits(name, text) if '\n' in text[start:end]]
 
     def _detect_phones(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
         """Detect Australian phone numbers"""
@@ -970,11 +997,10 @@ class PIIDetector:
         for parent_name in self.parent_names:
             variations = self._entered_name_variations(parent_name)
             for variation in variations:
-                pattern = re.compile(_NAME_LEFT + re.escape(variation) + _NAME_RIGHT, match_flags(variation))
-                for match in pattern.finditer(line):
-                    context = self._get_context(line, match.start(), match.end())
+                for start, end, found in name_hits(variation, line):
+                    context = self._get_context(line, start, end)
                     matches.append(PIIMatch(
-                        text=match.group(),
+                        text=found,
                         category='Parent/Guardian (user-provided)',
                         confidence=0.95,
                         page_num=page_num,
@@ -985,11 +1011,10 @@ class PIIDetector:
         for family_name in self.family_names:
             variations = self._entered_name_variations(family_name)
             for variation in variations:
-                pattern = re.compile(_NAME_LEFT + re.escape(variation) + _NAME_RIGHT, match_flags(variation))
-                for match in pattern.finditer(line):
-                    context = self._get_context(line, match.start(), match.end())
+                for start, end, found in name_hits(variation, line):
+                    context = self._get_context(line, start, end)
                     matches.append(PIIMatch(
-                        text=match.group(),
+                        text=found,
                         category='Family member (user-provided)',
                         confidence=0.95,
                         page_num=page_num,
@@ -1056,53 +1081,36 @@ class PIIDetector:
         ]
         return list(dict.fromkeys(out))
 
-    def _detect_organisation_names(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
-        """Detect user-provided organisation names and their significant words."""
-        matches = []
-
+    @staticmethod
+    def _organisation_variations(org_name: str) -> List[str]:
+        """The full name, and each word of it that is not a common or generic one."""
         # Generic words that should NOT become standalone variations
-        _ORG_GENERIC_WORDS = {
+        generic = {
             'school', 'primary', 'secondary', 'college', 'clinic',
             'centre', 'center', 'hospital', 'practice', 'academy',
             'institute', 'university', 'department', 'service',
             'services', 'psychology', 'medical', 'health', 'group',
             'the', 'and', 'for', 'inc', 'ltd', 'pty',
         }
+        words = (w.strip("''\u2019") for w in org_name.split())
+        return [org_name] + [w for w in words if len(w) >= 3
+                             and w.lower() not in _CONTEXTUAL_NAME_EXCLUDE
+                             and w.lower() not in generic]
+
+    def _detect_organisation_names(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
+        """Detect user-provided organisation names and their significant words."""
+        matches = []
 
         for org_name in self.organisation_names:
-            # Full org name match
-            pattern = re.compile(r'\b' + re.escape(org_name) + r'\b', match_flags(org_name))
-            for match in pattern.finditer(line):
-                context = self._get_context(line, match.start(), match.end())
-                matches.append(PIIMatch(
-                    text=match.group(),
-                    category='Organisation name',
-                    confidence=0.95,
-                    page_num=page_num,
-                    line_num=line_num,
-                    context=context,
-                    source='regex',
-                ))
-
-            # Individual word variations (3+ chars, skip common/generic words)
-            for word in org_name.split():
-                clean_word = word.strip("''\u2019")
-                if len(clean_word) < 3:
-                    continue
-                if clean_word.lower() in _CONTEXTUAL_NAME_EXCLUDE:
-                    continue
-                if clean_word.lower() in _ORG_GENERIC_WORDS:
-                    continue
-                word_pattern = re.compile(r'\b' + re.escape(clean_word) + r'\b', match_flags(clean_word))
-                for match in word_pattern.finditer(line):
-                    context = self._get_context(line, match.start(), match.end())
+            for name in self._organisation_variations(org_name):
+                for start, end, found in name_hits(name, line):
                     matches.append(PIIMatch(
-                        text=match.group(),
+                        text=found,
                         category='Organisation name',
                         confidence=0.95,
                         page_num=page_num,
                         line_num=line_num,
-                        context=context,
+                        context=self._get_context(line, start, end),
                         source='regex',
                     ))
 

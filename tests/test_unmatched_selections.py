@@ -51,6 +51,45 @@ def _scan(path, text="Report for Zorro today."):
 
 
 @needs_tesseract
+def test_half_a_double_name_on_a_scan(tmp_path):
+    _, r = _run(_scan(tmp_path / "a.pdf", "Report for Anna Smith-Jones today."),
+                ["Anna Smith-Jones", "Smith-Jones", "Smith", "Jones"], ocr_pages=[1])
+    assert r.success and r.unmatched_selections == 0 and not r.not_fully_checked
+
+
+def _found_in(words, items):
+    from PIL import Image, ImageDraw
+    from redactor import PDFRedactor, RedactionItem
+    redactor = PDFRedactor()
+    boxes = [(w, (100 * i, 0, 100 * i + 80, 20)) for i, w in enumerate(words)]
+    redactor._match_and_redact_ocr_words(
+        ImageDraw.Draw(Image.new("RGB", (600, 40))), boxes, [RedactionItem(1, t) for t in items])
+    return set(redactor._found)
+
+
+@pytest.mark.parametrize("words, items, found", [
+    # Read exactly, inside the word another item covers.
+    (["Anna", "Smith-Jones"], ["Anna Smith-Jones", "Smith", "Jones"], {"Anna Smith-Jones", "Smith", "Jones"}),
+    # Another selected name, one letter away, is not this one.
+    (["Smith"], ["Smith", "Smyth"], {"Smith"}),
+    (["Smith-Jones"], ["Smith-Jones", "Smyth"], {"Smith-Jones"}),
+    (["Anna", "Smith"], ["Anna Smith", "Anna Smyth"], {"Anna Smith"}),
+    (["Anna", "Smith"], ["Anna Smith", "Smyth"], {"Anna Smith"}),
+    (["Johnston's"], ["Johnston", "Johnstone"], {"Johnston"}),
+    (["Johnston\u2019s,"], ["Johnstone", "Johnston"], {"Johnston"}),
+    (["joann@x.com"], ["joann@x.com", "ann@x.com"], {"joann@x.com"}),
+    # A misread name on its own still counts.
+    (["Smyth", "left"], ["Smith"], {"Smith"}),
+    # Never put together from different places.
+    (["Quill", "met", "Zorro"], ["Zorro", "Quill", "Zorro Quill"], {"Zorro", "Quill"}),
+    (["Quill-Zorro"], ["Quill-Zorro", "Zorro Quill"], {"Quill-Zorro"}),
+    (["young-Quill"], ["Quill", "Young"], {"Quill"}),
+])
+def test_what_counts_as_found_in_a_picture(words, items, found):
+    assert _found_in(words, items) == found
+
+
+@needs_tesseract
 class TestFoundNowhere:
 
     def test_on_a_text_page(self, tmp_path):

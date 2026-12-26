@@ -61,6 +61,9 @@ from src.services.unchecked import (
     UNPROCESSED_UNKNOWN_NAME,
     UNPROCESSED_UNKNOWN_REASON,
     page_list,
+    picture_note,
+    spelt_out_message,
+    spelt_out_pages,
     unread_pages,
 )
 
@@ -890,8 +893,12 @@ class DeidentificationService:
                 f"a picture on {page_list(sorted(picture_pages))} could not be read. "
                 f"Pictures are left out of the text copy, but names in them were "
                 f"not found, so they may remain elsewhere in the document.")
+        messages = [f"{message} Check by eye before sharing." for message in messages]
+        spelt_out = spelt_out_pages(text_data, (m.text for m in selected_matches))
+        if spelt_out:
+            result.not_fully_checked = True
+            messages.append(spelt_out_message(spelt_out))
         for message in messages:
-            message += " Check by eye before sharing."
             logger.add_flagged_file(safe_name, f"NOT FULLY CHECKED: {message}")
             result.ocr_warnings.append(f"Not fully checked: {message}")
 
@@ -956,12 +963,16 @@ class DeidentificationService:
             )
             if has_common_word_name(m.text for m in selected_matches):
                 warning += " " + SCANNED_PAGE_NOTE
+            warning += " " + picture_note(text_data)
             result.ocr_warnings.append(warning)
             if drop_header_footer and ocr_pages:
                 result.ocr_warnings.append(
                     f"Header/footer removal could not be applied to "
                     f"{len(ocr_pages)} scanned page(s) — review them for letterheads."
                 )
+
+        elif picture_note(text_data):
+            result.ocr_warnings.append(picture_note(text_data))
 
         image_count = self._count_embedded_images(doc, native_pages)
         if image_count:

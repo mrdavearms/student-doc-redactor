@@ -13,17 +13,18 @@ from contextlib import closing
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
-from typing import Callable, Iterator, List, Dict, Optional, Sequence, Tuple, Union
+from typing import Callable, Iterator, List, Dict, Optional, Sequence, Set, Tuple, Union
 from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
 
-from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
+from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode, name_pattern, spaced_letters
+from common_words import COMMON_WORDS
 import form_fields
-from number_forms import holds_number, number_core, number_pattern
+from number_forms import number_core, number_pattern
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
-from text_extractor import (OCR_TIMEOUT_SECONDS, ocr_in_order, ocr_workers, render_page,
-                            tesseract_answers, touching_pictures)
+from text_extractor import (OCR_TIMEOUT_SECONDS, note_texts, ocr_in_order, ocr_workers,
+                            render_page, tesseract_answers, touching_pictures)
 
 
 def is_same_file(a: Path, b: Path) -> bool:
@@ -317,14 +318,10 @@ def _name_spans(pii_text: str, haystack: Union[str, _Readings],
     """Where _pii_visible_in_text finds the name: (start, end) in the text as given."""
     pii = _fold_text(pii_text.strip())
     exact = _is_case_sensitive_pii(pii) and not any_case
-    tokens = [re.escape(t) for t in re.split(_PII_SEP + r"+", pii) if t]
+    tokens = tuple(t for t in re.split(_PII_SEP + r"+", pii) if t)
     if not tokens:
         return
-    pattern = (
-        r"(?<![A-Za-z0-9])"
-        + (_PII_SEP + r"*").join(tokens)
-        + r"(?:['’]s)?(?![A-Za-z0-9])"
-    )
+    pattern = name_pattern(tokens, _PII_SEP + "*", tail="(?:['’]s)?")
     # A number in any spacing, and always exactly as it was selected.
     number = number_pattern(pii)
     if number:
@@ -365,6 +362,47 @@ def _pii_visible_in_text(pii_text: str, haystack: Union[str, _Readings],
             label contains no name in ANY case (sanitise_custom_role).
     """
     return any(True for _ in _name_spans(pii_text, haystack, any_case))
+
+
+def may_be_spelt_out(texts: List[str], text: str) -> bool:
+    """
+    Whether a selected name may stand in the text in a way _name_spans leaves
+    alone, because it cannot tell. A person has to look:
+
+    - spaced letters with another beside them: "A N N B". Not an ordinary
+      word such as "A N N U A L", and not part of a selected name found whole.
+    - a name cut over two lines or form boxes without a hyphen, the first
+      holding nothing else: "Zo", "rro".
+    """
+    names = {t: "".join(re.split(_PII_SEP + "+", _fold_text(t.strip()))) for t in texts}
+    names = {t: whole for t, whole in names.items() if len(whole) >= 3 and whole[0].isalpha()}
+    found = None
+    for name, whole in names.items():
+        loose = rf"(?<![A-Za-z0-9]){spaced_letters(whole)}(?![A-Za-z0-9])"
+        for hit in re.finditer(loose, text, re.IGNORECASE):
+            if found is None:
+                found = [span for t in names for span in _name_spans(t, text)]
+            word = next((run.group() for run in re.finditer(
+                r"(?<!\S)\S(?!\S)(?:\s\S(?!\S))*", text) if run.end() > hit.start()), "")
+            if (case_allows(name, hit.group())
+                    and not any(a <= hit.start() and hit.end() <= b for a, b in found)
+                    and "".join(word.split()).lower() not in COMMON_WORDS):
+                return True
+
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    for i, first in enumerate(lines):
+        start = "".join(re.split(_PII_SEP + "+", _fold_text(first))).lower()
+        for name, whole in names.items():
+            if not start or len(start) >= len(whole) or not whole.lower().startswith(start):
+                continue
+            for n in range(2, 5):
+                parts = lines[i:i + n]
+                if any(a == 0 and b > len("".join(parts[:-1]))
+                       for a, b in _name_spans(name, "".join(parts))):
+                    if not _pii_visible_in_text(name, "\n".join(parts)):
+                        return True
+                    break
+    return False
 
 
 def _visible_names(texts: List[str], haystack: str) -> List[str]:
@@ -421,6 +459,16 @@ def _field_holds(texts: List[str], strings: List[str]) -> bool:
     return False
 
 
+def _kept_beside_the_page(pii_text: str, text: str) -> bool:
+    """
+    Whether a link, note or bookmark holds the text. In any case, and inside a
+    longer word too: over-removal is accepted there (rule 7a). Then every form
+    the checks know, such as "Quill7B" or "Q u i l l".
+    """
+    return (_fold_text(pii_text).lower() in _fold_text(text).lower()
+            or len(pii_text.strip()) >= 2 and _pii_visible_in_text(pii_text, text, any_case=True))
+
+
 def _ocr_words(img: Image.Image) -> list:
     """Every word Tesseract reads, as (text, (x0, y0, x1, y1)) in pixels."""
     ocr_data = pytesseract.image_to_data(
@@ -436,6 +484,21 @@ def _ocr_words(img: Image.Image) -> list:
         h = ocr_data['height'][i]
         ocr_words.append((word, (x, y, x + w, y + h)))
     return ocr_words
+
+
+def _plain_words(text: str) -> List[str]:
+    """The words of an item or of a reading, to compare: no case, no 's."""
+    return re.findall(r"\w+", re.sub(r"'s\b", "", _fold_text(text).lower()))
+
+
+def _may_be(own: List[str], read: List[str], ticked: Set[str]) -> bool:
+    """
+    Whether covered words count as removing an item: they hold its own words
+    in a row, or are near misses that are no other ticked word. "Smith" is
+    covered for "Smyth" too, but with both ticked it is no sign of "Smyth".
+    """
+    return (any(read[i:i + len(own)] == own for i in range(len(read)))
+            or not any(word in ticked and word not in own for word in read))
 
 
 def _ocr_text(img: Image.Image) -> str:
@@ -793,7 +856,7 @@ class PDFRedactor:
 
         Everything counts that took the item off its page: the page's text, a
         picture, a form field, or a header or footer blanked before the search
-        began. `source` is the untouched original.
+        began, or a note when the name can be nowhere else. `source` is the untouched original.
         """
         places = {(i.page_num, match_key(i.text)): i.text.strip()
                   for i in items if len(i.text.strip()) >= 2}
@@ -810,6 +873,8 @@ class PDFRedactor:
             left = missing(page_num)
             if not left:
                 continue
+            for text in self._only_in_notes(left, source, page):
+                self._note_match(text, page_num)
             fields = {owner for a in page.annot_xrefs() if a[1] == fitz.PDF_ANNOT_WIDGET
                       for owner in (a[0], *form[a[0]].parents)}
             for text in left:
@@ -828,6 +893,24 @@ class PDFRedactor:
         self.unmatched_texts = [
             text for key, text in texts.items() if key not in self._matched
             and not any(_field_holds([text], [*f.values, *f.labels]) for f in form.values())]
+
+    @staticmethod
+    def _only_in_notes(texts: List[str], source: fitz.Document, page: fitz.Page) -> List[str]:
+        """
+        The texts a note of this page holds, when the page without its notes
+        is nothing but text that does not hold them. A picture or a drawing
+        might, so there the warning stays.
+        """
+        texts = _visible_names(texts, "\n".join(t for a in page.annots() for t in note_texts(a)))
+        if not texts:
+            return []
+        with fitz.open() as bare:
+            bare.insert_pdf(source, from_page=page.number, to_page=page.number,
+                            annots=False, widgets=False)
+            if any(not kind.endswith("text") for kind, _ in bare[0].get_bboxlog()):
+                return []
+            held = _visible_names(texts, bare[0].get_text(flags=_TEXT_FLAGS))
+        return [t for t in texts if t not in held]
 
     def _note_zones(self, page: fitz.Page, texts: List[str], still_missing) -> None:
         """Note the texts the blanked header and footer of an original page held."""
@@ -1213,6 +1296,8 @@ class PDFRedactor:
         """
         redacted_count = 0
 
+        ticked = {word for i in items for word in _plain_words(i.text)}
+
         # The words as one text, for names whose parts OCR joins or divides
         # differently from the way they were selected.
         joined, owner = "", []   # owner[i]: which word character i belongs to
@@ -1226,6 +1311,7 @@ class PDFRedactor:
             if len(pii_text) < 2:
                 continue
             drawn = set()   # indexes of the words covered for this item
+            own, counted = _plain_words(pii_text), False   # see _may_be
 
             # Two-letter PII keeps its case ("Do" the surname, not "do"), so
             # the OCR word is compared as written too — see _is_case_sensitive_pii.
@@ -1263,6 +1349,7 @@ class PDFRedactor:
                         )
                         redacted_count += 1
                         drawn.add(index)
+                        counted |= _may_be(own, _plain_words(ocr_word), ticked)
             else:
                 # Multi-word PII (e.g. "Joe Bloggs"): find consecutive OCR words
                 for start_idx in range(len(ocr_words) - len(pii_words) + 1):
@@ -1282,20 +1369,21 @@ class PDFRedactor:
                         self._cover_words(draw, [ocr_words[i][1] for i in indexes], padding)
                         redacted_count += 1
                         drawn.update(indexes)
+                        counted |= _may_be(own, _plain_words(
+                            " ".join(ocr_words[i][0] for i in indexes)), ticked)
 
-            # "Smith-Jones" for "Smith Jones" and the reverse, and a comma
-            # inside an address: the verifiers read these as the same text.
-            if number_core(pii_text) or len(
-                    [t for t in re.split(_PII_SEP + r"+", _fold_text(pii_text)) if t]) > 1:
-                for start, end in _name_spans(pii_text, readings):
-                    words = set(owner[start:end])
-                    if not words <= drawn:
-                        self._cover_words(
-                            draw, [ocr_words[i][1] for i in sorted(words)], padding)
-                        redacted_count += 1
-                        drawn |= words
+            # Whatever else the verifiers read as this text: "Smith-Jones" for
+            # "Smith Jones", "Jones" inside it, a name cut at a line end.
+            for start, end in _name_spans(pii_text, readings):
+                words = set(owner[start:end])
+                counted = True
+                if not words <= drawn:
+                    self._cover_words(
+                        draw, [ocr_words[i][1] for i in sorted(words)], padding)
+                    redacted_count += 1
+                    drawn |= words
 
-            if drawn:
+            if counted:
                 self._found.append(pii_text)
 
         return redacted_count
@@ -1650,11 +1738,8 @@ class PDFRedactor:
         for link in links:
             uri = link.get("uri", "")
             if uri:
-                uri_lower = _fold_text(uri).lower()
-                for pii_text in redacted_texts:
-                    if _fold_text(pii_text).lower() in uri_lower or holds_number(pii_text, uri_lower):
-                        page.delete_link(link)
-                        break
+                if any(_kept_beside_the_page(t, uri) for t in redacted_texts):
+                    page.delete_link(link)
 
     def _delete_pii_annotations(self, page: fitz.Page, redacted_texts: list):
         """Remove non-widget annotations whose text fields contain PII."""
@@ -1665,22 +1750,9 @@ class PDFRedactor:
             if annot.type[0] in _EMBEDDING_ANNOT_TYPES:
                 page.delete_annot(annot)
                 continue
-            info = annot.info
-            text_fields = [
-                info.get("content", ""),
-                info.get("title", ""),
-            ]
-            for field_text in text_fields:
-                if field_text:
-                    field_lower = _fold_text(field_text).lower()
-                    for pii_text in redacted_texts:
-                        if (_fold_text(pii_text).lower() in field_lower
-                                or holds_number(pii_text, field_lower)):
-                            page.delete_annot(annot)
-                            break
-                    else:
-                        continue
-                    break
+            if any(_kept_beside_the_page(pii_text, field_text)
+                   for field_text in note_texts(annot) for pii_text in redacted_texts):
+                page.delete_annot(annot)
 
     def _redact_bookmarks(self, doc: fitz.Document, redacted_texts: list):
         """Replace PII in bookmark/outline titles with [REDACTED]."""
@@ -1689,14 +1761,19 @@ class PDFRedactor:
             return
         modified = False
         for entry in toc:
-            title = _fold_text(entry[1])
             for pii_text in redacted_texts:
-                pii_text = _fold_text(pii_text)
-                if pii_text.lower() in title.lower() or holds_number(pii_text, title):
-                    pattern = re.compile("|".join(filter(None, (
-                        number_pattern(pii_text), re.escape(pii_text)))), re.IGNORECASE)
-                    entry[1] = pattern.sub("[REDACTED]", _fold_text(entry[1]))
-                    modified = True
+                title = entry[1]
+                if not _kept_beside_the_page(pii_text, title):
+                    continue
+                if len(pii_text.strip()) >= 2:
+                    done = len(title)
+                    for start, end in sorted(set(_name_spans(pii_text, title, any_case=True)),
+                                             reverse=True):
+                        if end <= done:
+                            title, done = title[:start] + "[REDACTED]" + title[end:], start
+                entry[1] = re.sub(re.escape(_fold_text(pii_text)), "[REDACTED]",
+                                  _fold_text(title), flags=re.IGNORECASE)
+                modified = True
         if modified:
             doc.set_toc(toc)
 
@@ -1743,8 +1820,8 @@ class PDFRedactor:
     def verify_text_layer(self, pdf_path: Path,
                           redacted_texts: List[str]) -> Tuple[bool, List[str]]:
         """
-        Read the finished file's own text again and look for every selected
-        text. Same contract as verify_redaction_ocr.
+        Read the finished file's own text again, notes and bookmarks included,
+        and look for every selected text. Same contract as verify_redaction_ocr.
 
         OCR reads the page as a picture, so it misses a name printed sideways,
         in small pale type or behind something else, which copy and paste
@@ -1759,6 +1836,14 @@ class PDFRedactor:
                 for text in _visible_names(redacted_texts, page_text):
                     failures.append(
                         f"Page {page.number + 1}: '{text}' still in the page's text")
+                notes = "\n\n".join(
+                    t for a in page.annots() if a.type[0] != fitz.PDF_ANNOT_WIDGET
+                    for t in note_texts(a))
+                for text in _visible_names(redacted_texts, notes):
+                    failures.append(f"Page {page.number + 1}: '{text}' still in a note")
+            titles = "\n\n".join(entry[1] for entry in doc.get_toc())
+            for text in _visible_names(redacted_texts, titles):
+                failures.append(f"'{text}' still in a bookmark")
         except Exception as e:
             failures.append(f"Text-layer verification error: {str(e)}")
         finally:
