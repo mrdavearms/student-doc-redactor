@@ -1,6 +1,17 @@
-# What changed, 25 to 26 December 2026
+# Final report, 25 to 26 December 2026
 
-Pictures: `screenshots/before-and-after.png`, and every screen in `screenshots/before` and `screenshots/after`.
+The approved work is finished on the branch `excellence/integration`. Nothing has been merged or released. Teachers still have version 1.9.7.
+
+## 1. What changed
+
+- **Look:** every screen uses the Ink and Paper design.
+- **Review screen:** each name has one row, not one row for every place it appears.
+- **Finish screen:** it says what was checked, what to look at before sharing, and which files were not checked.
+- **Put names back:** a new page turns the labels in an AI tool's answer back into real names, on the computer.
+- **Privacy:** many places a name or number could stay readable are closed. Numbers and dates written with a long dash were never offered for removal before.
+- **False update message:** a failed background check no longer says an update could not be installed.
+
+Pictures: `screenshots/before-and-after.png`, and the screens in `screenshots/before` and `screenshots/after`.
 
 | | Before | After | Why |
 |---|---|---|---|
@@ -14,4 +25,46 @@ Pictures: `screenshots/before-and-after.png`, and every screen in `screenshots/b
 
 The scores are Claude's own judgement, before and after, on the same scale.
 
-What still needs Dave is in `WAITING-ON-DAVE.md`. Choices made for him are in `DECISIONS.md`.
+## 2. Proof
+
+GitHub's results on the final code, commit 4a1eb20:
+
+| Check | Result |
+|---|---|
+| Engine tests, Mac | 2,805 passed, 3 skipped |
+| Engine tests, Windows | 2,780 passed, 28 skipped |
+| Screen tests, lint and build | Passed |
+| Real app used on made-up documents, Mac and Windows | Passed |
+
+`scripts/verify_e2e.py --no-word` passed on this Mac, and failed with `--leak` as it should.
+
+Not tested: the Windows installer, the app updating itself, the changed release steps (they run only on a version tag), real scans, real student documents, a screen reader. No reviewer has looked at the last small number, date and address fixes. They have their own tests.
+
+## 3. Decisions and known weaknesses
+
+Every decision is in `DECISIONS.md`. The main weaknesses:
+
+- No tool finds every name. Teachers still need to look, most of all at scans and handwriting.
+- Upside-down pages are reported, not read.
+- Two unrelated lines are sometimes offered as one phone number.
+- A stamp with a name drawn in it sets the whole file aside.
+- On a poor scan, "will" misread as "Will" can set a correct file aside.
+- The app once hung on quitting under heavy load. The cause was not found.
+- LibreOffice, the program that converts Word files, gave no PDF three times during this work. The cause was not found.
+
+## 4. Waiting on Dave
+
+The exact steps, in order, are in `WAITING-ON-DAVE.md`.
+
+## 5. Try it, release it, undo it
+
+- **Try it:** in the `desktop` folder, run `npm run dev:electron`. This opens a window.
+- **Release it:** follow items 3 to 5 of `WAITING-ON-DAVE.md`.
+- **Undo it before release:** `main` and `test` are untouched. The old version is also the branch `backup/pre-excellence`.
+- **Undo it after release:** publish a new, higher version built from the old code. Installed copies do not go back by themselves.
+
+## 6. Best next steps
+
+1. Ask two or three teachers to try it before the full release.
+2. Try the main screens with a screen reader.
+3. Decide whether to pay for code signing.

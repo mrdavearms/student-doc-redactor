@@ -4,6 +4,8 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 
 ## Newest state (26 Dec, afternoon): read this first
 
+- **ALL APPROVED WORK IS DONE.** Read REPORT.md, then WAITING-ON-DAVE.md. Notes below and in the waves are history, so DOING, PAUSED and RUNNING there are out of date.
+
 - **No local app launches are needed any more.** `.github/workflows/app-drive.yml` builds the packaged app on GitHub for Mac and Windows, uses it on made-up documents (`scripts/app_drive.mjs`), checks the outputs and keeps screenshots (`gh run download <id>`). This replaces the planned background mode.
 - First Mac drive (cff1580): every flow finished, outputs showed no names, signature right, engine gone 0.7 s after a force-kill. Not covered there: updating itself, a screen reader, real scans.
 - Seen in the drive and fixed: the confirm screen's total (381 against 76) and the label "Parent/Guardian" blacked out as an organisation.
@@ -92,7 +94,8 @@ Left undone by E3b: shared `document_text.py` in the redactor; a separator befor
 - GitHub on db04b0b: Tests green on Mac, Windows and desktop; the real app driven on Mac and Windows with no faults.
 - Final review, screens (Sonnet, fresh): DONE. Three real faults and six small ones fixed in b3245bb. Left: a cancelled run's list of written files is lost if you press "change" and then go back (the old version did this too).
 - Final review, engine and privacy (Opus, fresh): DONE. Seven real faults fixed. A second fresh reviewer then checked those fixes three times and found faults in them, all fixed. An automatic security check read each commit as well. Left alone: see DECISIONS, "Final engine review".
-- Full regression on the final commit: read the GitHub runs on the newest commit of this branch.
+- Full regression on the final code (4a1eb20): DONE. Tests run 51897353541 and app drive 51897353514 green on Mac and Windows.
+- Final report: DONE, REPORT.md
 - After screenshots: DONE, from the real app on 7ee3ba7. Scores: in REPORT.md
 - Not tested: the app updating itself on quit, real scans, a screen reader
 
