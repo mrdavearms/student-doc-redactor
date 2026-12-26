@@ -100,8 +100,8 @@ def test_a_row_with_two_candidates():
 
 
 def test_a_class_number_before_it_is_part_of_one_item():
-    """One item covers every digit, so none is left behind. The number at each
-    end is offered as well, to find it where it stands alone elsewhere."""
+    """One item covers every digit, so none is left behind. Each reading is
+    offered as well, to find the number where it stands alone elsewhere."""
     text = "Year VSN Name\n5 123 456 789 Jane\n100 234 567 891 Mei"
     assert _numbers(text) == ["123 456 789", "100 234 567", "100 234 567 891", "234 567 891"]
 
@@ -109,6 +109,13 @@ def test_a_class_number_before_it_is_part_of_one_item():
 @pytest.mark.parametrize("row", ["Jane 123 456 789 105-98", "5-100 123 456 789 Jane"])
 def test_a_hyphenated_number_beside_it_does_not_hide_it(row):
     assert _numbers(f"Name VSN Score\n{row}") == ["123 456 789"]
+
+
+@pytest.mark.parametrize("row,whole", [
+    ("Jane 100 123 456 789 200", "100 123 456 789 200"),
+    ("Jane 100 123 456 789 105-98", "100 123 456 789")])
+def test_a_number_between_others_is_offered_whole_and_alone(row, whole):
+    assert {"123 456 789", whole} <= set(_numbers(f"Name VSN Score\n{row}"))
 
 
 @pytest.mark.parametrize("label", ["Student Numbers", "Student IDs", "VSNs"])
@@ -146,7 +153,7 @@ def test_prose_alone(text):
 
 @pytest.mark.parametrize("kind", ["redact", "deidentify"])
 @pytest.mark.parametrize("row", ["5 123 456 789 Jane", "100 234 567 891 Jane", "100-234-567-891 Jane",
-                                 "Jane 234 567 891 100", "Jane 123 456 789 987 654 321"])
+                                 "Jane 234 567 891 100", "Jane 123 456 789 987 654 321", "Jane 100 123 456 789 200"])
 def test_no_digit_is_left_in_either_pathway(tmp_path, kind, row):
     import re
     import fitz

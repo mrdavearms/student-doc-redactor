@@ -760,8 +760,7 @@ class PIIDetector:
         """
         Where a line holds something shaped like a student number. Readings
         that share digits, as in "100 234 567 891", are given as one span, so
-        no digit is left behind, and also as the first and the last reading,
-        so the number is found where it stands alone elsewhere.
+        no digit is left behind, and also one by one, so the number is found where it stands alone elsewhere.
         """
         groups: List[List[Tuple[int, int]]] = []
         for m in re.finditer(
@@ -778,8 +777,14 @@ class PIIDetector:
 
         found = set()
         for group in groups:
-            span = (group[0][0], group[-1][1])
-            found |= {span, group[0], group[-1]} if whole(*span) else {r for r in group if whole(*r)}
+            if not whole(group[0][0], group[-1][1]):
+                group = [reading for reading in group if whole(*reading)]
+            found.update(group)
+            start = 0
+            for i in range(1, len(group) + 1):
+                if i == len(group) or group[i][0] >= group[i - 1][1]:
+                    found.add((group[start][0], group[i - 1][1]))
+                    start = i
         return sorted(found)
 
     def _is_student_number_heading(self, lines: list, at: int) -> bool:
