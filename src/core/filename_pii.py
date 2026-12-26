@@ -25,6 +25,7 @@ from typing import Iterable, List, Optional
 from case_rules import EXACT_MAX_LEN
 from common_words import COMMON_WORDS
 from document_text import is_unseen, without_unseen
+from number_forms import value_pattern
 from pii_detector import MIN_NAME_LENGTH, _normalise_text, generate_name_variations
 from pii_orchestrator import _NAME_TITLES
 from role_labels import is_job_title
@@ -40,6 +41,7 @@ def strip_names_from_filename(
     organisation_names: Iterable[str] = (),
     other_names: Iterable[str] = (),
     exact: Iterable[str] = (),
+    values: Iterable[str] = (),
 ) -> str:
     """
     Remove every name the user entered from a filename stem.
@@ -50,6 +52,7 @@ def strip_names_from_filename(
             entered on the Setup screen. Blank entries are ignored.
         other_names: people found in the documents.
         exact: other text to remove, whole and never word by word.
+        values: numbers and dates to remove, however they are spaced.
 
     Returns:
         The cleaned stem, or "document" when too little is left.
@@ -57,6 +60,8 @@ def strip_names_from_filename(
     names = _names_to_strip(
         student_name, [*parent_names, *family_names, *other_names], (), organisation_names)
     names += [text for e in exact for text in _spellings(e)]
+    for pattern in filter(None, map(value_pattern, values)):
+        stem = re.sub(pattern, ' ', _plain_digits(stem), flags=re.IGNORECASE)
     return strip_pii_from_filename(stem, names)
 
 
@@ -67,7 +72,13 @@ _SHORT_WORDS = frozenset(
     "no of oh ok on or pa pe re so st to tv up us vs we".split())
 
 
-def holds_name(stem: str, people: Iterable[str] = (), entries: Iterable[str] = ()) -> bool:
+def _plain_digits(stem: str) -> str:
+    """Full-width and other digits as ordinary ones."""
+    return "".join(unicodedata.normalize('NFKC', c) if c.isdigit() else c for c in stem)
+
+
+def holds_name(stem: str, people: Iterable[str] = (), entries: Iterable[str] = (),
+               values: Iterable[str] = ()) -> bool:
     """
     Whether a stem may still name somebody, after stripping. The caller then
     does not use it at all, so in doubt this says yes. It is stricter than the
@@ -81,7 +92,11 @@ def holds_name(stem: str, people: Iterable[str] = (), entries: Iterable[str] = (
         people: names entered or found.
         entries: text added by hand. Any word of it counts, two-letter ones and
             titles too.
+        values: numbers and dates, in any spacing.
     """
+    if any(re.search(pattern, _plain_digits(stem), re.IGNORECASE)
+           for pattern in filter(None, map(value_pattern, values))):
+        return True
     looked_for = {w for name in people for w in _every_word(name)
                   if w.lower() not in _SHORT_WORDS and w.lower().strip('.') not in _NAME_TITLES
                   and not is_job_title(w)}

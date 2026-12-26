@@ -404,6 +404,8 @@ class DeidentificationService:
         by_hand = [m.text for matches in selected_by_doc.values() for m in matches
                    if getattr(m, 'source', '') == 'manual' or m.category == 'Manual']
         found_names += [text for text in by_hand if self._may_be_a_name(text)]
+        # Numbers and dates, whatever they are: a file is named after those too.
+        values = [m.text for matches in selected_by_doc.values() for m in matches]
         unverified = {doc for doc in request.documents if not self._was_read(
             request.detected_pii.get(doc, {}).get('text_data', {}))}
         # Then the check on that: a name still standing in one after all this
@@ -412,12 +414,12 @@ class DeidentificationService:
             request.student_name, *request.parent_names, *request.family_names,
             *request.organisation_names, *found_names]
         unverified |= {doc for doc in request.documents if holds_name(
-            self._safe_stem(doc, request, found_names, by_hand), people, by_hand)}
+            self._safe_stem(doc, request, found_names, by_hand, values), people, by_hand, values)}
         stems = {
             # Nobody knows who is in a document that was not fully read, so its
             # name may hold anybody's.
             doc: "document" if doc in unverified
-            else self._safe_stem(doc, request, found_names, by_hand)
+            else self._safe_stem(doc, request, found_names, by_hand, values)
             for doc in request.documents}
 
         # What the log calls a file whose name might say who it is about. Only
@@ -588,11 +590,11 @@ class DeidentificationService:
 
     @staticmethod
     def _safe_stem(file: Path, request: DeidentifyRequest, found_names: List[str],
-                   exact: List[str]) -> str:
+                   exact: List[str], values: List[str]) -> str:
         """The file name with every name entered, or found in the run, taken out."""
         return strip_names_from_filename(
             file.stem, request.student_name, request.parent_names,
-            request.family_names, request.organisation_names, found_names, exact,
+            request.family_names, request.organisation_names, found_names, exact, values,
         )
 
     @staticmethod

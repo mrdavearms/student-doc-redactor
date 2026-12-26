@@ -123,7 +123,7 @@ const DATE = /^(?:\d{1,2}[\s\-.]+\d{1,2}[\s\-.]+(?:\d{2}|\d{4})|\d{4}[\s\-.]+\d{
 export function numberCore(typed: string): string | null {
   const text = typed.normalize('NFKC').replace(/[\u2010-\u2015]/g, '-').trim();
   if (DATE.test(text)) return null;
-  const core = text.replace(/[\s\-.()\u200b]|^\+/g, '');
+  const core = text.replace(/[\s\-.()_\u200b]|^\+/g, '');
   const parts = /^([A-Za-z]{0,3})(\d+)[A-Za-z]?$/.exec(core);
   if (!parts) return null;
   return parts[2].length >= 6 || (parts[2].length >= 4 && parts[1].length >= 2) ? core.toUpperCase() : null;
@@ -145,6 +145,9 @@ export function groupKey(match: PIIMatch): string {
   return `${match.common_word ? 'capital' : 'any'}:${words.toLowerCase()}`;
 }
 
+/** What makes a number part of a longer one: a digit, or after a letter anything. */
+const touching = (end: string) => (/\d/.test(end) ? '\\d' : '[A-Za-z0-9]');
+
 /**
  * Finds a text the way `_pii_visible_in_text` does: whole words, any gap (or
  * none) between them, a possessive allowed, case by rules 7 and 7a. The text
@@ -155,7 +158,7 @@ function finder(typed: string, commonWord: boolean): (haystack: string) => RegEx
   if (words.length === 0) return () => [];
   const number = numberCore(typed);
   const pattern = new RegExp(
-    (number ? `(?<![A-Za-z0-9])(?<!\\d[\\-\\u2010-\\u2015.])${[...number].join('[\\s\\-\\u2010-\\u2015.()\\u200b]{0,3}')}(?![A-Za-z0-9])(?![\\-\\u2010-\\u2015.]\\d)|` : '')
+    (number ? `(?<!${touching(number[0])})${[...number].join('[\\s\\-\\u2010-\\u2015.()_\\u200b]{0,3}')}(?!${touching(number.slice(-1))})|` : '')
       + `(?<![A-Za-z0-9])${words.join(`${GAP}*`)}(?:'s)?(?![A-Za-z0-9])`,
     isExactCase(typed) ? 'g' : 'gi',
   );
@@ -384,8 +387,7 @@ export function pagesPhrase(pages: number[]): string {
 export function findCoveringGroup(groups: ReviewGroup[], typed: string): ReviewGroup | null {
   const text = foldApostrophes(typed.trim());
   if (isExactCase(text)) return groups.find((g) => g.key === `exact:${text}`) ?? null;
-  // Any spacing of a number is covered, but a longer one that holds it is not.
-  const written = (t: string) => numberCore(t) ?? foldApostrophes(tidySpaces(t)).toLowerCase();
+  const written = (t: string) => foldApostrophes(tidySpaces(t)).toLowerCase();
   const covers = (caseRule: string) => groups.find((g) => g.key.startsWith(`${caseRule}:`)
     && [g.text, ...g.alsoWritten].some((t) => written(t) === written(text)));
   return covers('any') ?? (text === text.toLowerCase() ? null : covers('capital') ?? null);

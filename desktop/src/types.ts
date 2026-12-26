@@ -158,6 +158,8 @@ export interface DocumentResult {
   /** Selected items nothing was removed for. Above 0, `not_fully_checked` is
    *  true as well, and it can be so with no unread page. */
   unmatched_selections?: number;
+  /** The output file's own name may still name somebody who was ticked. */
+  name_may_be_in_file_name?: boolean;
   /** This document failed, and an older file not made by this run is still
    *  there under a name its copy could have had. The warning names it. */
   stale_output_exists?: boolean;

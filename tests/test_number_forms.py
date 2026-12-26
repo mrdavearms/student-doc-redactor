@@ -36,8 +36,8 @@ FORMS = {
 PAIRS = [(a, b) for first, others in FORMS.items() for o in others for a, b in ((first, o), (o, first))]
 # Selected, and a text it is only part of.
 LONGER = [("123456789", t) for t in (
-    "1234567890", "0123456789", "123 456 7890", "0123 456 789", "123-456-789-0", "0-123-456-789",
-    "123.456.789.0", "A123456789", "123456788", "123 456 788", "12345678")]
+    "1234567890", "0123456789", "123 456 7890", "0123 456 789", "1123-456-789",
+    "123456788", "123 456 788", "12345678")]
 
 
 def _digits(text):
@@ -132,8 +132,96 @@ def test_a_link_a_note_a_field_and_a_bookmark(tmp_path):
         assert done.get_toc()[0][1] == "File [REDACTED] notes"
 
 
-def test_one_row_for_one_number_on_a_line():
+def test_each_spelling_on_a_line_is_kept():
+    """The review screen shows them as one row."""
     from pii_orchestrator import PIIOrchestrator
     rows = PIIOrchestrator("Jane Citizen", require_ner=True).detect_pii_in_text(
         "VSN: 123456789 (VSN 123 456 789)", 1)
-    assert len([m for m in rows if _digits(m.text) == "123456789"]) == 1
+    assert sorted(m.text for m in rows if _digits(m.text) == "123456789") == ["123 456 789", "123456789"]
+
+
+# ── One table for every stage: selected, and how it stands in the document ──
+
+SURROUNDED = [
+    ("123456789", "VSN123456789"), ("123456789", "123456789Jane"), ("123 456 789", "VSN123456789Jane"),
+    ("123456789", "ID123-456-789x"), ("123456789", "123456789-1"), ("123456789", "123 456 789-0"),
+    ("123456789", "0-123-456-789"), ("123456789", "123.456.789.0"), ("123456789", "VSN_123_456_789_a"),
+    ("2123 45670 1", "2123 45670 1-1"), ("2123456701", "2123-45670-1 1"), ("2123 45670 1", "Medicare2123456701/2"),
+    ("0412 345 678", "Ph0412345678"), ("0412345678", "0412 345 678(mob)"), ("123 456 789A", "CRN 123456789A-1"),
+    ("PA1234567", "PA 1234567x"),
+]
+
+
+def _core(text):
+    return re.sub(r"[\W_]", "", text).lower()
+
+
+class TestNeverPassedAsClean:
+    """Anything selected is removed, or reported: in no stage is it neither."""
+
+    @pytest.mark.parametrize("selected,written", SURROUNDED)
+    def test_matching_replacing_and_checking(self, selected, written):
+        text = f"Office copy {written} today."
+        assert _pii_visible_in_text(selected, text)
+        assert verify_deidentified(text, [selected]) == [selected]
+        out, count = deidentify_text(
+            text, [SimpleNamespace(text=selected, category="Student number")], PseudonymMap("Jane Citizen"))
+        assert count == 1 and _core(selected) not in _core(out)
+        assert verify_deidentified(out, [selected]) == []
+
+    @needs_tesseract
+    @pytest.mark.parametrize("scan", [False, True], ids=["text", "scan"])
+    def test_redacting(self, tmp_path, scan):
+        """One page for the whole table, each line its own number's."""
+        path = _pdf(tmp_path / "a.pdf", [f"Line {chr(65 + i)} says {w} here" for i, (_, w) in enumerate(SURROUNDED)], scan)
+        texts = [s for s, _ in SURROUNDED]
+        redactor = PDFRedactor()
+        ok, message = redactor.redact_pdf(path, tmp_path / "out.pdf", [RedactionItem(1, t) for t in texts])
+        assert ok, message
+        assert redactor.verify_redaction_ocr(tmp_path / "out.pdf", texts)[0]
+        assert redactor.verify_no_hidden_residue(tmp_path / "out.pdf", texts)[0]
+        with fitz.open(str(tmp_path / "out.pdf")) as doc:
+            left = doc[0].get_text()
+        if not scan:
+            assert "Line A says" in left and not [t for t in texts if _core(t) in _core(left)]
+
+    @needs_tesseract
+    @pytest.mark.parametrize("scan", [False, True], ids=["text", "scan"])
+    def test_a_file_nobody_redacted_is_reported(self, tmp_path, scan):
+        for i, (selected, written) in enumerate(SURROUNDED):
+            path = _pdf(tmp_path / f"{i}.pdf", [f"Office copy {written} today."], scan)
+            assert not PDFRedactor().verify_redaction_ocr(path, [selected])[0], written
+
+    @pytest.mark.parametrize("selected,written", SURROUNDED)
+    def test_file_names(self, selected, written):
+        from src.core.filename_pii import holds_name, strip_names_from_filename
+        for stem in (f"Report {written}", f"Report_{written.replace(' ', '_')}_2025"):
+            stem = stem.replace("/", "-")
+            assert holds_name(stem, values=[selected])
+            left = strip_names_from_filename(stem, "Jane Citizen", values=[selected])
+            assert _core(selected) not in _core(left) and left.startswith("Report")
+            assert not holds_name(left, values=[selected])
+
+
+@needs_tesseract
+@pytest.mark.parametrize("kind", ["redact", "deidentify"])
+@pytest.mark.parametrize("name,expected", [
+    ("Jane Citizen 123456789", "document"), ("Report 123_456_789 Citizen", "Report"),
+    ("VSN123456789 plan", "VSN plan"), ("Plan 12-03-2015", "Plan"), ("Plan 1234567890", "Plan 1234567890")])
+def test_a_ticked_number_is_not_in_the_output_name(tmp_path, kind, name, expected):
+    path = _pdf(tmp_path / f"{name}.pdf", [
+        "Support report for Jane Citizen", "VSN: 123 456 789", "Date of birth: 12/03/2015"])
+    r = _run(kind, tmp_path, path, _detect(path))
+    assert r.success, r.verification_failures
+    left = r.output_path.stem.replace("_redacted", "").replace("_deidentified", "")
+    assert left == expected or kind == "deidentify" and left == f"Student {expected}"
+
+
+@needs_tesseract
+def test_redact_says_when_a_name_may_be_in_the_file_name(tmp_path):
+    lines = ["Support report for Jane Citizen", "Class teacher: Mr Quillfeather wrote this for the family."]
+    for name, held in (("Quillfeather plan", True), ("Reading plan", False)):
+        path = _pdf(tmp_path / f"{name}.pdf", lines)
+        r = _run("redact", tmp_path, path, _detect(path))
+        assert r.success and r.name_may_be_in_file_name is held
+        assert r.output_path.name == f"{name}_redacted.pdf"   # said, not renamed

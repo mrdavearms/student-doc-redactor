@@ -14,7 +14,6 @@ from typing import List, Optional
 from pii_detector import (PIIDetector, PIIMatch, generate_name_variations,
                           MIN_NAME_LENGTH, match_flags)
 from case_rules import case_allows
-from number_forms import number_core
 
 
 # The spaCy model behind Presidio takes ~0.6s to wire up per call. Load it
@@ -364,7 +363,7 @@ class PIIOrchestrator:
         """
         seen = {}
         for match in matches:
-            key = (number_core(match.text) or match.text.lower(), match.page_num, match.line_num)
+            key = (match.text.lower(), match.page_num, match.line_num)
             if key not in seen or match.confidence > seen[key].confidence:
                 seen[key] = match
 

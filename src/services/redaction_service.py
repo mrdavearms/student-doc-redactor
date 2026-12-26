@@ -14,7 +14,8 @@ from itertools import count
 from pathlib import Path, PurePath
 from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
-from src.core.filename_pii import strip_names_from_filename
+from src.core.filename_pii import holds_name, strip_names_from_filename
+from src.core.pseudonym_map import is_person_category
 from src.core.pii_detector import PIIMatch
 from src.core.redactor import (
     PDFRedactor,
@@ -123,6 +124,9 @@ class DocumentResult:
     # Set when the copy could not have the name it was going to get, because
     # another file took that name while the run was under way.
     output_name_note: Optional[str] = None
+    # The name of the file written may still name somebody who was ticked, or
+    # hold a ticked number. Only said: the file keeps its name.
+    name_may_be_in_file_name: bool = False
 
     @property
     def earlier_output_exists(self) -> bool:
@@ -218,11 +222,17 @@ class RedactionService:
         # 2. Initialise logger
         logger = RedactionLogger(request.folder_path, request.student_name)
 
-        # 2b. How to take the names out of an output filename
+        # 2b. How to take the names and ticked numbers out of an output filename
+        values = [match.text for doc in request.documents
+                  for i, match in enumerate(request.detected_pii.get(doc, {}).get('matches', []))
+                  if request.user_selections.get(f"{doc}_{i}", False)]
+        entered = [request.student_name, *request.parent_names, *request.family_names,
+                   *request.organisation_names]
+
         def safe_stem(doc: Path) -> str:
             return _fit_stem(strip_names_from_filename(
                 doc.stem, request.student_name, request.parent_names,
-                request.family_names, request.organisation_names,
+                request.family_names, request.organisation_names, values=values,
             ), redacted_folder)
 
         # 2c. Resolve a user-chosen output filename, if any. Only honoured for a
@@ -287,6 +297,8 @@ class RedactionService:
             except Exception as e:  # one document must not sink the run
                 doc_result = self._unexpected_failure(doc, e, written, logger)
             results.document_results.append(doc_result)
+            self._note_name_in_file_name(
+                doc_result, request.detected_pii.get(doc, {}).get('matches', []), entered, values)
             try:
                 self._note_earlier_outputs(
                     earlier.of(safe_stem(doc), "_redacted.pdf", filename_override),
@@ -373,6 +385,18 @@ class RedactionService:
             redacted_folder.mkdir(exist_ok=True)
 
         return redacted_folder
+
+    @staticmethod
+    def _note_name_in_file_name(result: 'DocumentResult', matches: List, entered: List[str],
+                                values: List[str]) -> None:
+        if not result.output_path:
+            return
+        ticked = {v.strip() for v in values}
+        chosen = [m for m in matches if m.text.strip() in ticked]
+        result.name_may_be_in_file_name = holds_name(
+            result.output_path.stem.removesuffix("_redacted"),
+            [*entered, *(m.text for m in chosen if is_person_category(m.category))],
+            [m.text for m in chosen if getattr(m, 'source', '') == 'manual'], values)
 
     def _process_document(
         self,

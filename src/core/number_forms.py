@@ -13,7 +13,7 @@ from functools import lru_cache
 from typing import Optional
 
 # What may stand between two characters of a number.
-_SEP = "[\\s\\-\u2010-\u2015.()\u200b]"
+_SEP = "[\\s\\-\u2010-\u2015.()_\u200b]"
 _NUMBER = re.compile(r"[A-Za-z]{0,3}\d+[A-Za-z]?")
 # "12-03-2015", "2015.03.12": a date is matched as it is written.
 _DATE = re.compile(r"\d{1,2}[\s\-.]+\d{1,2}[\s\-.]+(?:\d{2}|\d{4})|\d{4}[\s\-.]+\d{1,2}[\s\-.]+\d{1,2}")
@@ -40,16 +40,30 @@ def number_core(text: str) -> Optional[str]:
 def number_pattern(text: str) -> Optional[str]:
     """
     A regular expression for the number in any spacing, for use with
-    IGNORECASE, or None when the text is not one. It does not match inside a
-    longer number: not next to a letter or digit, nor to more digits after a
-    hyphen or a full stop.
+    IGNORECASE, or None when the text is not one.
+
+    The one boundary rule: only a digit that touches it makes it part of a
+    longer number. "VSN123456789", "123456789Jane" and "123-456-789-1" all
+    hold it. Where the number itself ends in a letter, no letter may touch.
     """
     core = number_core(text)
     if core is None:
         return None
-    return (r"(?:\+|\((?=\d+\)))?(?<![A-Za-z0-9])(?<!\d[\-\u2010-\u2015.])"
-            + (_SEP + "{0,3}").join(core)
-            + r"(?![A-Za-z0-9])(?![\-\u2010-\u2015.]\d)")
+    before, after = (r"\d" if end.isdigit() else r"[A-Za-z0-9]" for end in (core[0], core[-1]))
+    return (rf"(?:\+|\((?=\d+\)))?(?<!{before})"
+            + (_SEP + "{0,3}").join(core) + rf"(?!{after})")
+
+
+def value_pattern(text: str) -> Optional[str]:
+    """
+    For file names, which cannot hold every character: any value with a digit
+    in it, such as a date, whatever stands between its parts.
+    """
+    parts = re.findall(r"[^\W_]+", unicodedata.normalize('NFKC', text or ''))
+    if not re.search(r"\d", "".join(parts)) or len("".join(parts)) < 4:
+        return None
+    return number_pattern(text) or (
+        r"(?<!\d)" + r"[\W_]*".join(map(re.escape, parts)) + r"(?!\d)")
 
 
 def holds_number(text: str, haystack: str) -> bool:

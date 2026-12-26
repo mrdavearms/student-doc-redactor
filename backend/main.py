@@ -1008,6 +1008,7 @@ def _redact(req: RedactRequest) -> RedactionResultsResponse:
                     not_fully_checked=r.not_fully_checked,
                     unread_pages=r.unread_pages,
                     unmatched_selections=r.unmatched_selections,
+                    name_may_be_in_file_name=r.name_may_be_in_file_name,
                     stale_output_exists=r.stale_output_exists,
                     stale_output_warning=r.stale_output_warning,
                     earlier_output_exists=r.earlier_output_exists,

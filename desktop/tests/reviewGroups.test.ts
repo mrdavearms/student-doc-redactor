@@ -75,14 +75,15 @@ describe('groupMatches', () => {
 });
 
 describe('a number in any spacing', () => {
-  it('is one row, is covered however it is typed, and is counted', () => {
+  it('is one row and is counted, but only its own spellings are covered', () => {
     const forms = ['123456789', '123 456 789', '123-456-789'];
     const groups = groupMatches(forms.map((text) => match(text)));
     expect(groups).toHaveLength(1);
     expect(groups[0].alsoWritten).toEqual(forms.slice(1));
-    expect(findCoveringGroup(groups, '1234 56789')).toBe(groups[0]);
-    expect(findCoveringGroup(groups, '1234567890')).toBeNull();
-    expect(countInText('123-456-789, 123 456789 and 1234567890', '123456789', false)).toBe(2);
+    expect(findCoveringGroup(groups, '123-456-789')).toBe(groups[0]);
+    // The engine gets each new spelling; it shows in the same row.
+    expect(findCoveringGroup(groups, '1234 56789')).toBeNull();
+    expect(countInText('123-456-789, 123 456789-1, VSN123456789Jane and 1234567890', '123456789', false)).toBe(3);
   });
 
   it('is not a date, a name or a short number', () => {

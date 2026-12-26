@@ -255,6 +255,8 @@ class DocumentResultResponse(BaseModel):
     # Selected items nothing was removed for. More than 0 also sets
     # not_fully_checked.
     unmatched_selections: int = 0
+    # The output file's own name may still name somebody who was ticked.
+    name_may_be_in_file_name: bool = False
     # The document failed and an older file, not made by this run, is still
     # there under a name its copy could have had. The warning names the file.
     stale_output_exists: bool = False
