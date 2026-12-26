@@ -19,6 +19,11 @@ def _usable_path(value: str) -> str:
     name. Each made some later step raise, a few of them half way through.
     Whether the file exists is for the route to say.
     """
+    # Windows reports too long a name as "not found", so measure it here.
+    if os.name == "nt" and any(
+            len(part.encode("utf-16-le", "surrogatepass")) > 2 * 255
+            for part in value.replace("/", "\\").split("\\")):
+        raise PydanticCustomError(UNUSABLE_PATH, "unusable path")
     try:
         os.lstat(value)
     except ValueError:
