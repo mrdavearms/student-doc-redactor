@@ -112,6 +112,8 @@ export interface PIIMatch {
   bbox: number[] | null;
   /** A name that is also an ordinary word: matched only when not all lowercase. */
   common_word?: boolean;
+  /** Typed in for another document and added to this one as well. */
+  added_everywhere?: boolean;
 }
 
 export interface DocumentPII {
@@ -153,6 +155,11 @@ export interface DocumentResult {
    *  `unread_pages` were never read. Not a clean result. */
   not_fully_checked?: boolean;
   unread_pages?: number[];
+  /** Selected items nothing was removed for. Above 0, `not_fully_checked` is
+   *  true as well, and it can be so with no unread page. */
+  unmatched_selections?: number;
+  /** The output file's own name may still name somebody who was ticked. */
+  name_may_be_in_file_name?: boolean;
   /** This document failed, and an older file not made by this run is still
    *  there under a name its copy could have had. The warning names it. */
   stale_output_exists?: boolean;
@@ -162,6 +169,9 @@ export interface DocumentResult {
   earlier_output_exists?: boolean;
   earlier_output_name?: string | null;
   earlier_output_names?: string[];
+  /** Why the copy has another name than expected: a file with that name
+   *  appeared in the output folder during the run. */
+  output_name_note?: string | null;
 }
 
 /** How far the current run has got. `page` is null when it is not known. */
@@ -192,6 +202,11 @@ export interface RedactionResults {
   ocr_warnings: { filename: string; count: number }[];
   cancelled: boolean;
   output_folder_holds_originals: boolean;
+  /** Set when the log could not be saved, so it is only in `log_content`. */
+  log_warning?: string | null;
+  /** Copies an earlier run left half checked in the output folder. Names may
+   *  still be readable in them. */
+  leftover_unverified_files?: string[];
 }
 
 export interface DeidentifyDocumentResult {

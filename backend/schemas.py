@@ -175,6 +175,8 @@ class PIIMatchResponse(BaseModel):
     # A name that is also an ordinary word ("Young"): matched only when not
     # all lowercase (case_rules). The review screen badges it.
     common_word: bool = False
+    # Typed in for another document and added to this one as well.
+    added_everywhere: bool = False
 
 
 class DocumentPIIResponse(BaseModel):
@@ -213,6 +215,8 @@ class AddManualPIIRequest(BaseModel):
     text: str
     page_num: int  # 1-indexed, matches PIIMatch.page_num convention
     category: str = "Manual"
+    # The item was typed in for another document and added to this one as well.
+    added_everywhere: bool = False
 
 
 class AddManualPIIResponse(BaseModel):
@@ -253,6 +257,11 @@ class DocumentResultResponse(BaseModel):
     # but the pages listed were never read.
     not_fully_checked: bool = False
     unread_pages: List[int] = []
+    # Selected items nothing was removed for. More than 0 also sets
+    # not_fully_checked.
+    unmatched_selections: int = 0
+    # The output file's own name may still name somebody who was ticked.
+    name_may_be_in_file_name: bool = False
     # The document failed and an older file, not made by this run, is still
     # there under a name its copy could have had. The warning names the file.
     stale_output_exists: bool = False
@@ -262,6 +271,9 @@ class DocumentResultResponse(BaseModel):
     earlier_output_exists: bool = False
     earlier_output_name: Optional[str] = None
     earlier_output_names: List[str] = []
+    # Why the copy has another name than expected: a file with that name
+    # appeared in the output folder during the run.
+    output_name_note: Optional[str] = None
 
 
 class OcrWarning(BaseModel):
@@ -287,6 +299,10 @@ class RedactionResultsResponse(BaseModel):
     ocr_warnings: List[OcrWarning]
     cancelled: bool = False
     output_folder_holds_originals: bool = False
+    # Set when the log could not be saved (log_path is None).
+    log_warning: Optional[str] = None
+    # Names of half-checked copies an earlier run left in the output folder.
+    leftover_unverified_files: List[str] = []
 
 
 # ── De-identification ────────────────────────────────────────────────────

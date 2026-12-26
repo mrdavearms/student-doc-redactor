@@ -55,6 +55,7 @@ const FRIENDLY: Record<string, string> = {
   'Location (NER)': 'Possible place name (auto-detected)',
   'Person name (NER)': 'Name (found automatically)',
   'Person name (NER variation)': 'Name variation (found automatically)',
+  'Person name (after a title)': 'Name after a title (found automatically)',
 };
 
 /** Engine jargon → words a teacher can judge. Unknown categories pass through. */

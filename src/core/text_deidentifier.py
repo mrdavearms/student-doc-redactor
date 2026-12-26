@@ -15,6 +15,7 @@ from typing import Dict, List, Tuple
 
 from case_rules import EXACT, NOT_LOWERCASE, case_mode
 from document_text import GAP, normalise, normalise_mapped
+from number_forms import number_pattern
 from redactor import _PII_SEP, _is_case_sensitive_pii, _pii_visible_in_text, fuzzy_word_match
 
 
@@ -98,6 +99,11 @@ def _find(text: str, selected_matches: List, pmap) -> List[Tuple[int, int, str]]
         pattern = _pattern_for(raw)
         if not pattern:
             continue
+        pattern = f'{_LEFT_BOUNDARY}(?:{pattern}){_RIGHT_BOUNDARY}'
+        # A number has its own rule for what may touch it.
+        number = number_pattern(raw.replace(GAP, ''))
+        if number:
+            pattern = f'{number}|{pattern}'
         alternatives.append(f'(?P<g{len(labels)}>{pattern})')
         labels.append(pmap.label_for(chosen, category))
 
@@ -108,10 +114,7 @@ def _find(text: str, selected_matches: List, pmap) -> List[Tuple[int, int, str]]
     # inserted — a student actually named "Person" would turn "[Person 1]" into
     # "[[Student] 1]" — and single-pass alternation also gives longest-first
     # precedence for free, since alternatives are ordered by length.
-    combined = re.compile(
-        _LEFT_BOUNDARY + r'(?:' + '|'.join(alternatives) + r')' + _RIGHT_BOUNDARY,
-        re.IGNORECASE,
-    )
+    combined = re.compile('|'.join(alternatives), re.IGNORECASE)
     return [(mo.start(), mo.end(), labels[int(mo.lastgroup[1:])])
             for mo in combined.finditer(text)]
 

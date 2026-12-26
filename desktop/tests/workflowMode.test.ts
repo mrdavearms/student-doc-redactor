@@ -313,6 +313,7 @@ describe('mode-aware selection defaults', () => {
     expect(friendlyCategory('ORGANIZATION (NER)')).toMatch(/organisation/i);
     expect(friendlyCategory('NRP (NER)')).toMatch(/profession/i);
     expect(friendlyCategory('Student name')).toBe('Student name');
+    expect(friendlyCategory('Person name (after a title)')).toBe('Name after a title (found automatically)');
   });
 });
 

@@ -319,18 +319,36 @@ class TestOnlyTheLastRunsFiles:
     def test_a_crash_while_checking_leaves_a_file_cleanup_can_remove(self, tmp_path, monkeypatch):
         from src.services.redaction_service import RedactionService
 
-        def crash(self, path, texts):
-            raise KeyError("boom")
+        class PowerCut(BaseException):
+            """An ordinary error is caught, and its file removed, in the run."""
+
+        def crash(self, *args):
+            raise PowerCut
 
         monkeypatch.setattr(RedactionService, "_verify", crash)
         docs = self._seed(tmp_path, ["report.pdf"])
-        assert self._run(tmp_path, docs).status_code == 500
+        with pytest.raises(BaseException) as stopped:   # may come in a group
+            self._run(tmp_path, docs)
+        assert "PowerCut" in repr(stopped.value)
         out = tmp_path / "redacted"
         left = out / "report_redacted.CHECKING.UNVERIFIED.pdf"
         assert left.exists()
         assert self._files(out) == [str(left)]
         client.post("/api/cleanup", json={"output_folder": str(out), "file_paths": self._files(out)})
         assert not left.exists()
+
+    def test_an_ordinary_error_while_checking_leaves_nothing(self, tmp_path, monkeypatch):
+        from src.services.redaction_service import RedactionService
+
+        def crash(self, *args):
+            raise KeyError("boom")
+
+        monkeypatch.setattr(RedactionService, "_verify", crash)
+        r = self._run(tmp_path, self._seed(tmp_path, ["report.pdf"]))
+        assert r.status_code == 200
+        assert r.json()["document_results"][0]["success"] is False
+        assert self._files(tmp_path / "redacted") == []
+        assert list((tmp_path / "redacted").iterdir()) == []
 
     def test_nothing_is_offered_without_a_run(self, tmp_path):
         client.post("/api/detection/discard")

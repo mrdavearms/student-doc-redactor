@@ -4,6 +4,8 @@ Extracts text from PDFs using native text layer and OCR fallback.
 """
 
 import os
+import re
+import threading
 import unicodedata
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -14,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 import pytesseract
 from PIL import Image
+import hashlib
 import io
 
 # How long one Tesseract call may take. A dense A4 page at 300 DPI takes a few
@@ -121,12 +124,108 @@ def ocr_in_order(jobs: Iterable[Tuple[object, Image.Image]],
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+# As long as the dependency check waits (conversion_service).
+TESSERACT_CHECK_SECONDS = 15
+
+
+def tesseract_answers(ask_version: Callable[[], object]) -> bool:
+    """
+    Whether Tesseract gives its version in time. pytesseract puts no limit on
+    that question, so one that hangs would stall the caller for ever. No answer
+    counts as no Tesseract, and callers already treat that as "not read".
+    """
+    answered = []
+
+    def ask():
+        try:
+            ask_version()
+            answered.append(True)
+        except BaseException:   # pytesseract raises SystemExit on a bad version
+            pass
+
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(TESSERACT_CHECK_SECONDS)
+    return bool(answered)
+
+
 def _normalise_text(text: str) -> str:
     """NFKC normalise and replace smart quotes with ASCII equivalents."""
     text = unicodedata.normalize('NFKC', text)
     text = text.replace('\u2018', "'").replace('\u2019', "'")
     text = text.replace('\u201C', '"').replace('\u201D', '"')
     return text
+
+
+def _is_ruled(item: tuple) -> bool:
+    """A rectangle, or a line straight across or down: what tables are drawn
+    with. Not one under 8 points both ways: that is a stroke of something."""
+    if item[0] == 're':
+        return max(item[1].width, item[1].height) >= 8
+    if item[0] != 'l':
+        return False
+    dx, dy = abs(item[1].x - item[2].x), abs(item[1].y - item[2].y)
+    return min(dx, dy) < 0.5 and max(dx, dy) >= 8
+
+
+# The share of a page below which its small pictures and drawings, together,
+# are taken for logos. A crest 5 cm square is 4% of an A4 page.
+MIN_REGION = 0.05
+
+# Shades out of 255 that may lie between the lightest and darkest of plain paper.
+PLAIN_SHADES = 8
+
+# How sure Tesseract must be (0 to 100) of a word that shows a region was read.
+SURE_WORD = 60
+
+# Shapes with no letter behind them, except a bullet that starts a line.
+_UNREADABLE = re.compile(
+    r'[\ufffd\x01-\x08\x0e-\x1f\x7f]|(?!^[\uf0b7\uf0a7\uf0d8\uf0fc]\s)[\ue000-\uf8ff]', re.M)
+
+Word = Tuple[str, float, fitz.Rect]   # text, how sure, where in the picture
+
+
+def _groups(boxes: List[fitz.Rect]) -> List[fitz.Rect]:
+    """One box around each group of boxes that touch, or lie within the space
+    between two words or lines (10 points) of each other."""
+    groups: List[fitz.Rect] = []
+    for box in boxes:
+        box = fitz.Rect(box)
+        while True:
+            near = [g for g in groups if g.intersects(box + (-10, -10, 10, 10))]
+            if not near:
+                break
+            for g in near:
+                box |= g
+                groups.remove(g)
+        groups.append(box)
+        if len(groups) > 40:   # scattered bits: one box round them all
+            for g in groups:
+                box |= g
+            groups = [box]
+    return groups
+
+
+def _shown(page: fitz.Page, boxes: Iterable[fitz.Rect]) -> List[fitz.Rect]:
+    """The boxes where the page displays them. One point more on each side: a
+    stroke has no width of its own."""
+    boxes = [((box + (-1, -1, 1, 1)) * page.rotation_matrix) & page.rect for box in boxes]
+    return [box for box in boxes if box.is_valid and not box.is_empty]
+
+
+def _pictures(page: fitz.Page) -> List[fitz.Rect]:
+    return _shown(page, [fitz.Rect(box) for kind, box in page.get_bboxlog() if 'im' in kind])
+
+
+def touching_pictures(page: fitz.Page) -> List[fitz.Rect]:
+    """
+    The area of every group of pictures that touch, as displayed. A scan stored
+    in strips can cut a name across two of them, so detection and removal both
+    read the strips together as well.
+    """
+    pictures = _pictures(page)
+    return [area for area in _groups(pictures)
+            if sum(picture in area for picture in pictures) > 1]
 
 
 class TextExtractor:
@@ -146,14 +245,14 @@ class TextExtractor:
         # this it is OCR'd once per page instead of once per document.
         # None means the image could not be read, which is not the same as "".
         self._image_ocr_cache: Dict[int, Optional[str]] = {}
+        # The words OCR read in each region, by the pixels of the region. None
+        # means it was not read.
+        self._region_words: Dict[bytes, Optional[List[Word]]] = {}
+        self._region_text: Dict[bytes, str] = {}
 
     def _check_tesseract(self) -> bool:
         """Check if Tesseract is installed and accessible"""
-        try:
-            pytesseract.get_tesseract_version()
-            return True
-        except Exception:
-            return False
+        return tesseract_answers(lambda: pytesseract.get_tesseract_version())
 
     def extract_text_from_pdf(self, pdf_path: Path) -> Dict:
         """
@@ -179,9 +278,13 @@ class TextExtractor:
                 # Pages (1-based) with content nobody could read: OCR failed,
                 # timed out or was not available. Never treat as "no text".
                 'unread_pages': List[int],
-                # The subset whose own text WAS read, but holding a picture
-                # that was not.
-                'unread_image_pages': List[int]
+                # Pages whose own text WAS read, but holding a picture that
+                # was not, or in which OCR found nothing.
+                'unread_image_pages': List[int],
+                # Pages with something to see where OCR answered but found no
+                # words: handwriting, a photo, a very poor scan. Not checked
+                # either (services/unchecked.py counts them as unread).
+                'ocr_empty_pages': List[int]
             }
         """
         result = {
@@ -189,26 +292,31 @@ class TextExtractor:
             'total_pages': 0,
             'ocr_pages': [],
             'unread_pages': [],
-            'unread_image_pages': []
+            'unread_image_pages': [],
+            'ocr_empty_pages': []
         }
         self._image_ocr_cache = {}
+        self._region_words, self._region_text = {}, {}
 
         try:
             with fitz.open(str(pdf_path)) as doc:
                 result['total_pages'] = len(doc)
 
                 drafts: List[Dict] = []
-                read_pages: Dict[int, Tuple[str, float]] = {}
+                read_pages: Dict[int, Tuple[str, float, List[Word]]] = {}
                 with closing(ocr_in_order(self._ocr_jobs(doc, drafts), self._ocr_image)) as answers:
                     for (kind, number), answer in answers:
                         try:
-                            text, confidence = answer.result()
+                            text, confidence, words = answer.result()
                         except Exception as e:
                             # Exception type only: the message can quote the file path.
-                            print(f"OCR error on {kind} {number}: {type(e).__name__}")
+                            where = '' if kind == 'region' else f' {number}'
+                            print(f"OCR error on {kind}{where}: {type(e).__name__}")
                             continue
                         if kind == 'page':
-                            read_pages[number] = (text, confidence)
+                            read_pages[number] = (text, confidence, words)
+                        elif kind == 'region':
+                            self._region_words[number], self._region_text[number] = words, text
                         else:
                             self._image_ocr_cache[number] = text.strip()
 
@@ -218,6 +326,12 @@ class TextExtractor:
 
                     if page_data['method'] == 'ocr':
                         result['ocr_pages'].append(page_num)
+                    ocr = read_pages.get(page_num)
+                    if page_data['method'] != 'unread' and not self._all_read(
+                            draft, ocr and ocr[2]):
+                        result['ocr_empty_pages'].append(page_num)
+                        if page_data['method'] == 'native' and not page_data.get('image_unread'):
+                            result['unread_image_pages'].append(page_num)
                     if page_data['method'] == 'unread':
                         result['unread_pages'].append(page_num)
                     elif page_data.get('image_unread'):
@@ -232,24 +346,26 @@ class TextExtractor:
     def _ocr_jobs(self, doc: fitz.Document, drafts: List[Dict]) -> Iterator[Tuple[Tuple, Image.Image]]:
         """
         Read what each page holds as text, adding one draft per page, and yield
-        every picture that needs OCR: (('page', page number), whole page) or
-        (('image', xref), a picture on a text page).
+        every picture that needs OCR: (('page', page number), whole page),
+        (('image', xref), a picture on a text page) or (('region', its key),
+        part of a page as displayed).
 
-        A picture that cannot be made is not yielded. Its page or xref then
-        has no answer, which is what marks it unread.
+        A picture that cannot be made is not yielded. Its page, xref or region
+        then has no answer, which is what marks it unread.
         """
         for page_num in range(1, len(doc) + 1):
             page = doc[page_num - 1]
             draft = self._draft_page(page)
             drafts.append(draft)
+            whole = None
             if draft['needs_ocr']:
                 try:
                     image = render_page(page, 300)  # High DPI for better OCR
                 except Exception as e:
                     print(f"OCR error on page {page_num}: {type(e).__name__}")
                 else:
+                    draft['page_plain'], whole = self._is_plain(image), image
                     yield ('page', page_num), image
-                continue
             for xref in draft['image_xrefs']:
                 if not self.tesseract_available or xref in self._image_ocr_cache:
                     continue
@@ -265,6 +381,123 @@ class TextExtractor:
                     print(f"OCR error on image {xref}: {type(e).__name__}")
                 else:
                     yield ('image', xref), image
+            yield from self._region_jobs(page, draft, whole)
+
+    def _region_jobs(self, page: fitz.Page, draft: Dict,
+                     whole: Optional[Image.Image]) -> Iterator[Tuple[Tuple, Image.Image]]:
+        """
+        Find the regions of a page that OCR must answer for, and yield a
+        picture of each. `whole` is the page as displayed if it is being
+        OCR'd anyway: then its own answer serves for every region.
+        """
+        try:
+            draft['own_words'] = self._visible_words(page)
+            regions = self._regions(page)
+            if len(regions) > 40 and not whole:
+                regions, draft['regions_known'] = [], False   # reported, not read one by one
+            together = [] if whole else touching_pictures(page)
+            if not regions and not together:
+                return
+            image = whole or render_page(page, 300)
+        except Exception as e:
+            print(f"Page parts could not be drawn: {type(e).__name__}")
+            draft['regions_known'] = False
+            return
+        for number, region in enumerate(regions + together):
+            spot = tuple(round(v * 300 / 72) for v in region)
+            picture = image.crop(spot)
+            if self._is_plain(picture):
+                continue
+            if whole:
+                draft['regions'].append((None, spot))
+                continue
+            # By its pixels, so that a banner on every page is read once.
+            key = hashlib.sha256(repr(picture.size).encode() + picture.tobytes()).digest()
+            # Read together only for what it says: each must answer for itself.
+            draft['read'].append(key)
+            if number < len(regions):
+                draft['regions'].append((key, spot))
+            if key not in self._region_words:
+                self._region_words[key] = None
+                if self.tesseract_available:
+                    yield ('region', key), picture
+
+    @staticmethod
+    def _regions(page: fitz.Page) -> List[fitz.Rect]:
+        """Where the page, as displayed, shows pictures, each by itself, and
+        drawings, in groups."""
+        ruled, strokes = [], []
+        for drawing in page.get_drawings():
+            if all(_is_ruled(item) for item in drawing['items']):
+                ruled += [fitz.Rect(item[1]) if item[0] == 're'
+                          else fitz.Rect(item[1], item[2]).normalize() for item in drawing['items']]
+            else:
+                strokes.append(drawing['rect'])
+
+        def on_edge(dot, box):
+            inside = box + (1, 1, -1, -1)
+            return (dot + (-1, -1, 1, 1)).intersects(box + (-1, -1, 1, 1)) and not (
+                min(box.width, box.height) > 2 and dot in inside)
+
+        # Word marks where a table's lines meet with a dot.
+        strokes = [s for s in strokes if max(s.width, s.height) > 2
+                   or not any(on_edge(s, box) for box in ruled)]
+        # The lines of a table share their positions.
+        if max(len({round(r.x0) for r in ruled}), len({round(r.y0) for r in ruled})) > 100:
+            strokes += ruled
+        regions = _pictures(page) + _groups(_shown(page, strokes))
+        least = MIN_REGION * abs(page.rect)
+        small = [region for region in regions if abs(region) < least]
+        if len(page.get_text().strip()) > 50 and sum(abs(region) for region in small) < least:
+            regions = [region for region in regions if region not in small]
+        return regions
+
+    @staticmethod
+    def _visible_words(page: fitz.Page) -> List[fitz.Rect]:
+        """Where the page's own words are, in pixels, except the invisible ones
+        of a searchable scan: there the picture is what shows."""
+        shown, hidden = [], []
+        for span in page.get_texttrace():
+            unseen = span['type'] == 3 or span.get('opacity', 1) < 0.1
+            (hidden if unseen else shown).append(fitz.Rect(span['bbox']))
+        words = []
+        for word in page.get_text('words'):
+            box = fitz.Rect(word[:4])
+            middle = (box.tl + box.br) / 2
+            if any(middle in h for h in hidden) and not any(middle in s for s in shown):
+                continue
+            words.append(box * page.rotation_matrix * fitz.Matrix(300 / 72, 300 / 72))
+        return words
+
+    @staticmethod
+    def _is_plain(image: Image.Image) -> bool:
+        lightest_and_darkest = image.convert("L").getextrema()
+        return lightest_and_darkest[1] - lightest_and_darkest[0] <= PLAIN_SHADES
+
+    def _words_not_own(self, draft: Dict, key: Optional[bytes], spot: tuple,
+                       page_words: List[Word]) -> List[Word]:
+        """What OCR read inside a region, apart from the page's own words:
+        reading those again says nothing about the picture."""
+        words = page_words if key is None else [
+            (text, sure, box + (spot[0], spot[1], spot[0], spot[1]))
+            for text, sure, box in self._region_words.get(key) or []]
+        return [(text, sure, box) for text, sure, box in words
+                if box in fitz.Rect(spot) + (-2, -2, 2, 2)
+                and not any(box.intersects(own) for own in draft['own_words'])]
+
+    def _all_read(self, draft: Dict, page_words: Optional[List[Word]]) -> bool:
+        """Whether every region gave OCR a word it is sure of. In doubt, no."""
+        if not draft['regions_known'] or draft['not_readable']:
+            return False
+        if any(self._region_words.get(key) is None for key in draft['read']):
+            return False   # reading it failed, joined areas included
+        if page_words is not None and not page_words and not (
+                draft['text'].strip() or draft['page_plain']):
+            return False
+        return all(
+            any(sure >= SURE_WORD and re.search(r'\w', text)
+                for text, sure, _ in self._words_not_own(draft, key, spot, page_words or []))
+            for key, spot in draft['regions'])
 
     def _draft_page(self, page: fitz.Page) -> Dict:
         """
@@ -273,7 +506,8 @@ class TextExtractor:
         the content stream.
         """
         # Try native text extraction first
-        text = _normalise_text(page.get_text())
+        raw = page.get_text()
+        text = _normalise_text(raw)
         blocks = page.get_text("dict")["blocks"]
 
         # Extract form widget values (AcroForm fields live outside the content stream)
@@ -283,9 +517,15 @@ class TextExtractor:
 
         # Check if page has meaningful text
         native = len(text.strip()) > 50  # Arbitrary threshold - adjust as needed
+        # A title page or a small table is short, but it is all there.
+        if text.strip() and not native:
+            native = self._is_all_text(page, text)
         draft = {'text': text, 'blocks': blocks, 'native': native,
                  'needs_ocr': not native and self.tesseract_available,
-                 'image_xrefs': [], 'images_listed': True, 'unread': False}
+                 'image_xrefs': [], 'images_listed': True, 'unread': False,
+                 # What _all_read asks about
+                 'not_readable': bool(_UNREADABLE.search(raw)) or self._has_notes(page),
+                 'regions': [], 'read': [], 'regions_known': True, 'own_words': [], 'page_plain': False}
         if native:
             try:
                 draft['image_xrefs'] = [i[0] for i in page.get_images(full=True)]
@@ -299,10 +539,15 @@ class TextExtractor:
         return draft
 
     def _finish_page(self, draft: Dict, page_num: int,
-                     ocr: Optional[Tuple[str, float]]) -> Dict:
-        """The result for one page. `ocr` is (text, confidence) if it was OCR'd."""
+                     ocr: Optional[Tuple[str, float, List[Word]]]) -> Dict:
+        """The result for one page. `ocr` is _ocr_image's answer if it was OCR'd."""
         if draft['native']:
             image_text, images_read = self._image_text(draft)
+            # All that OCR read, less the lines that are already there.
+            known = f"{draft['text'].rstrip()}\n{image_text}".rstrip()
+            for key in draft['read']:
+                known = self._with_own_text(known, self._region_text.get(key, ''))
+            image_text = known[len(draft['text'].rstrip()):].strip()
             return {
                 'text': draft['text'],
                 'method': 'native',
@@ -318,7 +563,8 @@ class TextExtractor:
             }
 
         if ocr is not None:
-            ocr_text, confidence = ocr
+            ocr_text, confidence, _ = ocr
+            ocr_text = self._with_own_text(draft['text'], ocr_text)
             return {
                 'text': ocr_text,
                 'method': 'ocr',
@@ -333,6 +579,54 @@ class TextExtractor:
             'confidence': 0.0 if unread else 0.5,  # Low confidence
             'blocks': self._format_blocks(draft['blocks'], page_num)
         }
+
+    @staticmethod
+    def _with_own_text(own: str, ocr_text: str) -> str:
+        """
+        A page's own text, then the lines only OCR saw. The page's own words
+        are exact and OCR can miss them altogether, so they are never dropped.
+        A line OCR read from them is left out, or each item would be offered
+        twice.
+        """
+        if not own.strip():
+            return ocr_text
+
+        def words(line):
+            return f" {' '.join(line.split())} "
+
+        # One line against one line, exactly: a label and number that OCR put
+        # side by side may be found only that way.
+        known = [words(line) for line in own.split("\n")]
+        extra = [line for line in ocr_text.split("\n")
+                 if line.strip() and not any(words(line) in k for k in known)]
+        return "\n".join([own.rstrip(), *extra])
+
+    @staticmethod
+    def _is_all_text(page: fitz.Page, text: str) -> bool:
+        """
+        Whether nothing on the page but its text could hold words: no picture,
+        no note, no letter without a character behind it, and no drawing except
+        the straight lines and boxes of a table.
+        """
+        try:
+            if any(unicodedata.category(c) in ('Co', 'Cn') or c == '\ufffd' for c in text):
+                return False
+            if page.get_image_info() or any(
+                    a[1] != fitz.PDF_ANNOT_WIDGET for a in page.annot_xrefs()):
+                return False
+            drawn = [item for d in page.get_drawings() for item in d['items']]
+            return len(drawn) <= 100 and all(_is_ruled(item) for item in drawn)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _has_notes(page: fitz.Page) -> bool:
+        """Whether anything is added on top of the page but form fields and links."""
+        try:
+            return any(kind not in (fitz.PDF_ANNOT_WIDGET, fitz.PDF_ANNOT_LINK, fitz.PDF_ANNOT_POPUP)
+                       for _, kind, *_ in page.annot_xrefs())
+        except Exception:
+            return True
 
     @staticmethod
     def _has_graphics(page: fitz.Page) -> bool:
@@ -378,9 +672,9 @@ class TextExtractor:
         return ("\n".join(text for text in read if text),
                 draft['images_listed'] and None not in read)
 
-    def _ocr_image(self, img: Image.Image) -> Tuple[str, float]:
+    def _ocr_image(self, img: Image.Image) -> Tuple[str, float, List[Word]]:
         """
-        OCR a PIL image, preserving line structure. Returns (text, confidence).
+        OCR a PIL image, preserving line structure. Returns (text, confidence, words).
         Raises when Tesseract fails or times out: returning "" made an unread
         page look like an empty one. Runs on a worker thread (ocr_in_order).
         """
@@ -393,12 +687,17 @@ class TextExtractor:
         current_line_key = None
         lines_out = []
         current_words = []
+        words: List[Word] = []
         for i, word in enumerate(ocr_data['text']):
             if int(ocr_data['conf'][i]) < 0 or not str(word).strip():
                 continue
             conf = int(ocr_data['conf'][i])
             if conf > 0:
                 confidences.append(conf)
+            if 'left' in ocr_data:
+                x, y = ocr_data['left'][i], ocr_data['top'][i]
+                words.append((str(word), conf, fitz.Rect(
+                    x, y, x + ocr_data['width'][i], y + ocr_data['height'][i])))
             line_key = (ocr_data['block_num'][i], ocr_data['line_num'][i])
             if line_key != current_line_key:
                 if current_words:
@@ -413,7 +712,7 @@ class TextExtractor:
         avg_confidence = sum(confidences) / len(confidences) if confidences else 0
         confidence = avg_confidence / 100.0  # Convert to 0-1 scale
 
-        return text, confidence
+        return text, confidence, words
 
     def _format_blocks(self, blocks: List, page_num: int) -> List[Dict]:
         """Format text blocks with coordinates"""

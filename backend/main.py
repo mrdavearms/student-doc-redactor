@@ -744,6 +744,7 @@ def add_manual_pii(req: AddManualPIIRequest):
         context=text,
         source="manual",
         bbox=None,
+        added_everywhere=req.added_everywhere,
     )
     # An item added now would miss the run and still look accepted.
     with _not_during_a_run(), _detection_lock:
@@ -757,8 +758,17 @@ def add_manual_pii(req: AddManualPIIRequest):
                 status_code=400,
                 detail=f"No cached detection data for {req.doc_path}. Run detection first.",
             )
-        cached["matches"].append(match)
-        index = len(cached["matches"]) - 1
+        # Typed for this document after being added to every one: the teacher
+        # now says it is in here. The same item, at its own place (rule 31).
+        index = None if req.added_everywhere else next(
+            (i for i, m in enumerate(cached["matches"])
+             if m.source == "manual" and m.added_everywhere and m.text == text), None)
+        if index is None:
+            cached["matches"].append(match)
+            index = len(cached["matches"]) - 1
+        else:
+            match = cached["matches"][index]
+            match.added_everywhere = False
 
     return AddManualPIIResponse(
         match=PIIMatchResponse(
@@ -776,6 +786,7 @@ def add_manual_pii(req: AddManualPIIRequest):
             # would be untrue for it.
             common_word=(is_common_word_name(match.text)
                          and not is_lowercase_manual_word(match.text, match.source)),
+            added_everywhere=match.added_everywhere,
         ),
         index=index,
     )
@@ -996,16 +1007,21 @@ def _redact(req: RedactRequest) -> RedactionResultsResponse:
                     quarantine_path=str(r.quarantine_path) if r.quarantine_path else None,
                     not_fully_checked=r.not_fully_checked,
                     unread_pages=r.unread_pages,
+                    unmatched_selections=r.unmatched_selections,
+                    name_may_be_in_file_name=r.name_may_be_in_file_name,
                     stale_output_exists=r.stale_output_exists,
                     stale_output_warning=r.stale_output_warning,
                     earlier_output_exists=r.earlier_output_exists,
                     earlier_output_name=r.earlier_output_name,
                     earlier_output_names=r.earlier_output_names,
+                    output_name_note=r.output_name_note,
                 )
                 for r in results.document_results
             ],
             log_content=results.log_content,
             log_path=str(results.log_path) if results.log_path else None,
+            log_warning=results.log_warning,
+            leftover_unverified_files=results.leftover_unverified_files,
             total_documents=results.total_documents,
             successfully_redacted=results.successfully_redacted,
             verification_failures=[
