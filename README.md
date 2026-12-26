@@ -27,7 +27,20 @@ Built for Australian teachers, psychologists, and support staff who handle sensi
 
 ---
 
-## What's New in v1.9.7
+## What's New in v2.0.0
+
+The biggest update so far.
+
+- **A new look on every screen**, easier to read and usable from the keyboard.
+- **One row for each name** on the review screen, with a search box.
+- **Put names back:** paste in an AI tool's answer, and the labels turn back into real names on your computer.
+- **A clearer finish:** the last screen says what was checked, what to look at before you share, and which files were not checked.
+- **More is found.** Phone numbers, dates of birth and Medicare, NDIS and business numbers written with a long dash (–) were missed by every earlier version. So were some details that run over two lines.
+- **Faster scans.** A 10-page scan took less than half the time it did before in our test.
+
+If you have already shared documents made with an older version, check them for numbers and dates written with a long dash.
+
+## What Was New in v1.9.7
 
 Three fixes. Each one stops something being missed or miscounted.
 
