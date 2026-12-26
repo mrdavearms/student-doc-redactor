@@ -9,6 +9,7 @@ from typing import List, Dict, Tuple
 from dataclasses import dataclass
 from nickname_map import NICKNAME_MAP, REVERSE_NICKNAME_MAP
 from case_rules import EXACT, case_mode
+from common_words import COMMON_WORDS
 
 
 def _normalise_text(text: str) -> str:
@@ -136,7 +137,9 @@ _NAME_HONORIFICS = {'mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'professor',
 _TITLED_NAME = re.compile(
     _NAME_LEFT
     + r"(?P<title>Mr|MR|Mrs|MRS|Ms|MS|Miss|MISS|Mx|MX|Dr|DR|Prof(?:essor)?|PROF(?:ESSOR)?)"
-    + r"\.?[^\S\n]+(?P<name>[^\W\d_]+(?:(?:'(?!s\b)|-)[^\W\d_]+)*)")
+    + r"\.?[^\S\n]+(?P<name>[^\W\d_]+(?:(?:'(?!s\b)|-)[^\W\d_]+)*)"
+    # "Mr Minh Vo": the word after it may be the surname.
+    + r"(?:(?=(?P<gap>[^\S\n]+)(?P<last>[^\W\d_]+(?:(?:'(?!s\b)|-)[^\W\d_]+)*)))?")
 _MONTHS = {'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
            'september', 'october', 'november', 'december'}
 # "2 Smith Dr Kew" is a street. "12 March Dr Ng rang" is not.
@@ -358,19 +361,28 @@ class PIIDetector:
     # Victorian Student Number: nine digits, ONLY after its own label. A bare
     # nine-digit number is never one. The value may sit on the label's line or
     # at the start of the next one (a table or form cell), and may be printed
-    # "123 456 789". Separators never include a line break ([^\S\n]), so at
-    # most one lies between the label and the number.
+    # "123 456 789" or "123-456-789". Separators never include a line break
+    # ([^\S\n]); one, and one empty line, may lie between label and number.
     VSN_PATTERN = (
         r'(?i)(?<![A-Za-z0-9])'
-        r'(?:VSN|V\.S\.N\.?|Victorian\s+Student\s+(?:Number|No(?![A-Za-z])\.?)'
-        r'|Student\s+(?:Number|No(?![A-Za-z])\.?|I\.?D(?![A-Za-z])\.?))'
+        r'(?:VSN\.?|V\.S\.N\.?|Victorian\s+Student\s+(?:Number|No(?![A-Za-z])\.?)'
+        r'|Student\s*(?:Number|No(?![A-Za-z])\.?|I\.?D(?![A-Za-z])\.?|\#(?!\d)))'
         r'(?![A-Za-z])'
         r'(?:\s*\(\s*V\.?S\.?N\.?\s*\))?'
         r'(?:[^\S\n]*(?:Number(?![A-Za-z])|No(?![A-Za-z])\.?|[#:\-\u2013\u2014=|]))*'
-        r'[^\S\n]*(?:\n[^\S\n]*(?:[:\-\u2013\u2014|][^\S\n]*)?)?'
-        r'(?P<vsn>\d{9}|\d{3}[^\S\n]\d{3}[^\S\n]\d{3})'
+        r'[^\S\n]*(?:\n(?:[^\S\n]*\n)?[^\S\n]*(?:[:\-\u2013\u2014|][^\S\n]*)?)?'
+        r'(?P<vsn>\d{3}(?:[^\S\n]|[\-\u2010-\u2013])?\d{3}(?:[^\S\n]|[\-\u2010-\u2013])?\d{3})'
         r'(?![A-Za-z0-9])(?![,./\-]\d)'
     )
+    # The same label as the heading of a column, and what parts two columns.
+    _VSN_LABEL = (r'(?:VSN|V\.S\.N\.?|(?:Victorian\s+)?Student\s*(?:Number|No\.?|I\.?D\.?|\#))'
+                  r'(?:\s*\(\s*V\.?S\.?N\.?\s*\))?')
+    _COLUMN = re.compile(r'\s*\|\s*|\s*[\t\u2028]\s*|[^\S\n]{2,}')
+    _VSN_VALUE = r'\d{3}[ \-]?\d{3}[ \-]?\d{3}'
+    # Other headings, for text with one cell to a line, or a scan where a
+    # single space is left between columns.
+    _HEADING = (r'(?:(?:sur|(?:first|given|last|family|student) )?names?|year(?: level)?|class|form'
+                r'|home ?group|d\.?o\.?b\.?|date of birth|gender|sex|address|phone|email|school|age)')
 
     # NDIS participant number (9 digits, requires keyword)
     # Printed as "430 123 456" as often as "430123456".
@@ -721,8 +733,9 @@ class PIIDetector:
             number = m.group('vsn')
             # "123 456 789 0" is a longer number, not a VSN and a stray digit.
             # A date or time in the next column does not count.
+            # Nor does "10 years", which a scan leaves one space away.
             if not number.isdigit() and re.match(
-                    r'[^\S\n]\d+(?![\d/.\-:])', text[m.end():]):
+                    r'[^\S\n]\d+(?![\d/.\-:]|[^\S\n]+[A-Za-z])', text[m.end():]):
                 continue
             start = m.start('vsn')
             line_idx = text.count('\n', 0, start)
@@ -732,7 +745,58 @@ class PIIDetector:
                 page_num=page_num, line_num=line_idx + 1,
                 context=self._get_context(lines[line_idx], column, column + len(number))
             ))
+        seen = {(m.line_num, m.text) for m in matches}
+        for line_idx, number in self._student_numbers_under_heading(lines):
+            if (line_idx + 1, number) not in seen:
+                matches.append(PIIMatch(
+                    text=number, category='Student number', confidence=0.95,
+                    page_num=page_num, line_num=line_idx + 1,
+                    context=lines[line_idx].strip()[:120]))
         return matches
+
+    def _student_numbers_under_heading(self, lines: list) -> List[Tuple[int, str]]:
+        """(line index, number) for each number in a column headed by its label."""
+        def is_(pattern, text):
+            return re.fullmatch(pattern, text.strip(), re.IGNORECASE)
+
+        def cells(line):
+            return self._COLUMN.split(line.strip().removeprefix('|').removesuffix('|').strip())
+
+        found = []
+        for at, line in enumerate(lines):
+            if re.search(r'\d', line) or not re.search(self._VSN_LABEL, line, re.IGNORECASE):
+                continue
+            columns = cells(line)
+            place = next((i for i, c in enumerate(columns) if is_(self._VSN_LABEL, c)), None)
+            first = at + 1
+            if first < len(lines) and not lines[first].strip():
+                first += 1
+            if place is not None and len(columns) == 1:
+                # One cell to a line: the headings, then the values in order.
+                start, end = at, at + 1
+                while start and is_(self._HEADING, lines[start - 1]):
+                    start -= 1
+                while end < len(lines) and is_(self._HEADING, lines[end]):
+                    end += 1
+                row = end + at - start
+                if end - start > 1 and row < len(lines) and is_(self._VSN_VALUE, lines[row]):
+                    found.append((row, lines[row].strip()))
+                continue
+            if place is None and not is_(rf'(?:(?:{self._HEADING}|{self._VSN_LABEL})(?:\s+|$))+', line):
+                continue
+            for row in range(first, len(lines)):
+                if place is not None:
+                    values = cells(lines[row])
+                    if len(values) != len(columns):
+                        break
+                    values = [values[place]] if is_(self._VSN_VALUE, values[place]) else []
+                else:
+                    values = re.findall(
+                        rf'(?<![A-Za-z0-9])(?<!\d[ \-]){self._VSN_VALUE}(?![A-Za-z0-9])', lines[row])
+                    if len(values) != 1:
+                        break
+                found += [(row, value) for value in values]
+        return found
 
     def _detect_dob(self, line: str, page_num: int, line_num: int, lines=None, line_idx=None) -> List[PIIMatch]:
         """Detect date of birth (only when preceded by label)"""
@@ -945,14 +1009,19 @@ class PIIDetector:
                 continue   # MS Word, MS Teams
             if title.lower() == 'dr' and _STREET_BEFORE.search(line[:hit.start()]):
                 continue
-            matches.append(PIIMatch(
-                text=name,
-                category='Person name (after a title)',
-                confidence=0.65,
-                page_num=page_num,
-                line_num=line_num,
-                context=self._get_context(line, hit.start('name'), hit.end('name')),
-            ))
+            offered, last = [name], hit.group('last') or ''
+            if (len(last) >= MIN_NAME_LENGTH and last[0].isupper()
+                    and last.lower() not in COMMON_WORDS and last.lower() not in _NOT_AFTER_TITLE):
+                offered += [name + hit.group('gap') + last, last]
+            for text in offered:
+                matches.append(PIIMatch(
+                    text=text,
+                    category='Person name (after a title)',
+                    confidence=0.65,
+                    page_num=page_num,
+                    line_num=line_num,
+                    context=self._get_context(line, hit.start('name'), hit.end('name')),
+                ))
         return matches
 
     @staticmethod

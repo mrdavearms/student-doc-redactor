@@ -13,7 +13,7 @@ import threading
 from typing import List, Optional
 from pii_detector import (PIIDetector, PIIMatch, generate_name_variations,
                           MIN_NAME_LENGTH, match_flags)
-from case_rules import case_allows
+from case_rules import EXACT, case_allows, case_mode
 
 
 # The spaCy model behind Presidio takes ~0.6s to wire up per call. Load it
@@ -363,7 +363,9 @@ class PIIOrchestrator:
         """
         seen = {}
         for match in matches:
-            key = (match.text.lower(), match.page_num, match.line_num)
+            # "LI" and "Li" match as written (rule 7): dropping one leaves it.
+            written = match.text if case_mode(match.text) == EXACT else match.text.lower()
+            key = (written, match.page_num, match.line_num)
             if key not in seen or match.confidence > seen[key].confidence:
                 seen[key] = match
 

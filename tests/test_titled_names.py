@@ -88,3 +88,24 @@ def test_every_offer_in_the_other_tests_follows_a_title():
                        ("mr", "ms", "miss", "mx", "dr", "prof")), (name, text)
             assert found[0].isupper()
     assert seen > 1000
+
+
+@pytest.mark.parametrize("text,offered", [
+    ("Seen by Mr Minh Vo today.", {"Minh", "Minh Vo", "Vo"}),
+    ("Dr Mei Li-Chen wrote", {"Mei", "Mei Li-Chen", "Li-Chen"}),
+    ("Ms Jan van der Berg rang", {"Jan"}),
+    ("Mr Vo Will ring", {"Vo"}),
+    ("Mrs Vo Phone 5551", {"Vo"}),
+    ("Mr Vo The report", {"Vo"}),
+])
+def test_a_first_name_between_the_title_and_the_surname(text, offered):
+    from pii_detector import PIIDetector
+    assert {m.text for m in PIIDetector("Jane Citizen").detect_pii_in_text(text, 1)
+            if m.category == "Person name (after a title)"} == offered
+
+
+def test_li_and_li_in_capitals_on_one_line_are_two_items():
+    """They match as written (rule 7), so either alone leaves the other."""
+    from pii_orchestrator import PIIOrchestrator
+    rows = PIIOrchestrator("Mei Li", require_ner=True).detect_pii_in_text("Mr LI met Li", 1)
+    assert {"LI", "Li"} <= {m.text for m in rows}
