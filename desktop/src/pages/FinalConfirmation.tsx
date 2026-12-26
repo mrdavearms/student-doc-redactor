@@ -114,15 +114,8 @@ export default function FinalConfirmation() {
 
   // Count selected items by category
   const categoryCounts: Record<string, number> = {};
-  let totalSelected = 0;
 
   for (const doc of detectionResults.documents) {
-    doc.matches.forEach((_, idx) => {
-      const key = `${doc.path}_${idx}`;
-      if (userSelections[key]) {
-        totalSelected++;
-      }
-    });
     // Counted in rows, as on the review screen: detection reports a text once
     // per line, so a count of matches is neither items nor places.
     for (const item of removedItems(groupMatches(doc.matches), doc.path, userSelections).items) {
@@ -130,6 +123,8 @@ export default function FinalConfirmation() {
       categoryCounts[category] = (categoryCounts[category] || 0) + 1;
     }
   }
+
+  const totalSelected = Object.values(categoryCounts).reduce((sum, n) => sum + n, 0);
 
   // Derive the default output path for display
   const defaultOutputDisplay = joinPath(folderPath, outputSubfolder);

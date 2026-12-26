@@ -86,4 +86,8 @@ it('the confirm screen counts items, including one that goes although it is not 
   render(<FinalConfirmation />);
   const list = screen.getByRole('region', { name: 'What will be blacked out' });
   expect(list).toHaveTextContent('Student name3 items');
+  // One number for one thing: the total is the sum of the list under it.
+  const total = screen.getByText('Items to black out').nextElementSibling!.textContent;
+  const listed = [...list.textContent!.matchAll(/(\d+) items?/g)].reduce((n, m) => n + Number(m[1]), 0);
+  expect(Number(total)).toBe(listed);
 });

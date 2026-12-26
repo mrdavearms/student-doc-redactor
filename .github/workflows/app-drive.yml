@@ -68,6 +68,7 @@ jobs:
 
       - name: Bundle Python + Tesseract (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh   # under bash, its tar cannot open a C: path
         run: pwsh -File scripts/bundle-python-win.ps1
 
       - name: Install desktop dependencies
