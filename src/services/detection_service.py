@@ -11,6 +11,7 @@ from typing import Dict, List, Tuple
 from src.core.pii_orchestrator import PIIOrchestrator
 from src.core.pii_detector import PIIMatch
 from src.core.text_extractor import TextExtractor
+from src.services.output_names import file_digest
 
 
 @dataclass
@@ -75,6 +76,7 @@ class DetectionService:
 
         for pdf_path in pdf_paths:
             try:
+                digest = file_digest(pdf_path)   # before reading: a change during the scan counts
                 text_data = self._extractor.extract_text_from_pdf(pdf_path)
 
                 pii_matches = []
@@ -94,6 +96,7 @@ class DetectionService:
                 results.failed_documents.append((pdf_path, str(e)))
                 continue
 
+            text_data['source_digest'] = digest
             results.documents.append(pdf_path)
             results.pii_by_document[pdf_path] = DocumentPII(
                 matches=pii_matches,

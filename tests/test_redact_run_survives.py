@@ -67,8 +67,10 @@ class TestLongNames:
 
     def test_the_short_name_is_the_same_every_time(self, tmp_path):
         doc = _pdf(tmp_path / f"{'b' * 240}.pdf")
-        first, again = (_service().execute(_request(tmp_path, [doc], folder_action="overwrite"))
-                        .document_results[0].output_path for _ in range(2))
+        run = lambda: _service().execute(_request(tmp_path, [doc])).document_results[0].output_path
+        first = run()
+        first.unlink()
+        again = run()
         assert first == again
         third = _service().execute(_request(tmp_path, [doc])).document_results[0]
         assert third.earlier_output_names == [first.name]

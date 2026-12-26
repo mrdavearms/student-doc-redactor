@@ -13,7 +13,6 @@ log records labels rather than the names they replaced.
 
 import os
 import re
-import shutil
 import stat
 import tempfile
 import uuid
@@ -38,6 +37,7 @@ from src.core.common_words import COMMON_WORDS
 from src.core.role_labels import is_job_title
 from src.core.role_suggester import suggest_role
 from src.core.pii_orchestrator import find_person_entities
+from src.services.output_names import CHANGED_SINCE_SCAN, changed_since_scan, fit_stem
 from src.services.label_check import labels_naming_someone, uses_label
 from src.core.redactor import (
     FOOTER_ZONE_FRACTION,
@@ -419,7 +419,7 @@ class DeidentificationService:
             # Nobody knows who is in a document that was not fully read, so its
             # name may hold anybody's.
             doc: "document" if doc in unverified
-            else self._safe_stem(doc, request, found_names, by_hand, values)
+            else fit_stem(self._safe_stem(doc, request, found_names, by_hand, values), output_folder)
             for doc in request.documents}
 
         # What the log calls a file whose name might say who it is about. Only
@@ -656,6 +656,8 @@ class DeidentificationService:
             return None
         if not bare.lower().endswith(".txt"):
             bare = f"{PurePath(bare).stem}.txt"
+        if bare.lower() == LOG_FILE_NAME:   # the log would be written over it
+            bare = f"{PurePath(bare).stem} copy.txt"
         return bare
 
     def _prepare_output_folder(
@@ -669,9 +671,8 @@ class DeidentificationService:
         output_folder = folder_path / "deidentified"
 
         if folder_action == "overwrite":
-            if output_folder.exists():
-                shutil.rmtree(output_folder)
-            output_folder.mkdir()
+            # Never by emptying it: the user may keep files of their own there.
+            output_folder.mkdir(exist_ok=True)
         elif folder_action == "new":
             counter = 2
             while (folder_path / f"deidentified_{counter}").exists():
@@ -869,6 +870,10 @@ class DeidentificationService:
             success=False,
             items_replaced=0,
         )
+        if changed_since_scan(doc, text_data):
+            logger.add_flagged_file(safe_name, CHANGED_SINCE_SCAN)
+            result.error_message = CHANGED_SINCE_SCAN
+            return result
 
         # A page nobody could read may hold a name nobody was shown.
         result.unread_pages = unread_pages(text_data)

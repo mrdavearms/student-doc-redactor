@@ -4,10 +4,8 @@ Orchestrates the full redaction pipeline: folder setup, redaction, verification,
 Framework-agnostic — no Streamlit imports.
 """
 
-import hashlib
 import os
 import re
-import shutil
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import count
@@ -26,34 +24,18 @@ from src.core.redactor import (
 )
 from src.core.logger import RedactionLogger, LogEntry
 from src.services.earlier_outputs import EarlierOutputs, stale_warning
+from src.services.output_names import (
+    CHANGED_SINCE_SCAN, changed_since_scan, fit_stem as _fit_stem,
+)
 from src.services.unchecked import (
     UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON, unread_pages,
 )
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 
-# The longest endings a generated stem and a finished name can be given.
-_LONGEST_ENDING = len("_999_redacted.CHECKING_99.UNVERIFIED.pdf")
+# The longest ending a finished name can be given.
 _LONGEST_CHECKING_ENDING = len(".CHECKING_99.UNVERIFIED.pdf")
 # A copy still being checked, or left that way by a crash.
 _CHECKING_NAME = re.compile(r".*\.CHECKING(_\d+)?\.UNVERIFIED\.pdf", re.IGNORECASE)
-
-
-def _fit_stem(stem: str, folder: Path, ending: int = _LONGEST_ENDING,
-              whole_path: bool = os.name == "nt") -> str:
-    """
-    `stem`, cut if the file system could not hold it with `ending` more
-    characters. The same stem is always cut the same way, and a short code made
-    from the whole of it keeps two long names that start alike apart.
-    """
-    room = 255 - ending               # bytes in one name
-    if whole_path:                    # Windows also limits the path, to 259
-        room = min(room, 259 - len(str(folder.absolute())) - 1 - ending)
-    room = max(room, 20)
-    data = os.fsencode(stem)
-    if len(data) <= room:
-        return stem
-    kept = data[:room - 9].decode("utf-8", "ignore").rstrip(" ._-")
-    return f"{kept}_{hashlib.sha256(data).hexdigest()[:8]}"
 
 
 @dataclass
@@ -378,9 +360,8 @@ class RedactionService:
         redacted_folder = folder_path / "redacted"
 
         if folder_action == "overwrite":
-            if redacted_folder.exists():
-                shutil.rmtree(redacted_folder)
-            redacted_folder.mkdir()
+            # Never by emptying it: the user may keep files of their own there.
+            redacted_folder.mkdir(exist_ok=True)
         elif folder_action == "new":
             counter = 2
             while (folder_path / f"redacted_{counter}").exists():
@@ -430,6 +411,11 @@ class RedactionService:
             items_redacted=len(selected_matches),
             source_path=doc,
         )
+        if changed_since_scan(doc, doc_data.get('text_data', {})):
+            logger.add_flagged_file(doc.name, CHANGED_SINCE_SCAN)
+            result.error_message = CHANGED_SINCE_SCAN
+            result.items_redacted = 0
+            return result
 
         # A page nobody could read may hold a name nobody was shown.
         result.unread_pages = unread_pages(doc_data.get('text_data', {}))

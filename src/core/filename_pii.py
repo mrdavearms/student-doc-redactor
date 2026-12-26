@@ -107,8 +107,8 @@ def holds_name(stem: str, people: Iterable[str] = (), entries: Iterable[str] = (
                   and not is_job_title(w)}
     looked_for |= {w for entry in entries for w in _every_word(entry)}
     looked_for = {re.sub(r"[\W_]+", "", _fold(w).lower()) for w in looked_for}
-    return any(_word_holds(word, name) for word in _stem_words(stem)
-               for name in looked_for if len(name) >= MIN_NAME_LENGTH)
+    looked_for = {n for n in looked_for if len(n) >= MIN_NAME_LENGTH}
+    return any(_word_holds(word, name, looked_for) for word in _stem_words(stem) for name in looked_for)
 
 
 def _stem_words(stem: str) -> set:
@@ -125,16 +125,26 @@ def _stem_words(stem: str) -> set:
     return words
 
 
-def _word_holds(word: str, name: str) -> bool:
+def _word_holds(word: str, name: str, names: Iterable[str] = ()) -> bool:
     if word in (name, name + "s"):
         return word == name or not _is_ordinary(word)
     if len(name) <= EXACT_MAX_LEN or name not in word or _is_ordinary(word):
         return False
     if not _is_ordinary(name):
         return True
-    # An everyday word as a name counts beside another one ("willreport").
-    return (word.startswith(name) and _is_ordinary(word[len(name):])
-            or word.endswith(name) and _is_ordinary(word[:-len(name)]))
+    # An everyday word as a name counts when all the rest is everyday words or
+    # names too ("willreport", "willsmithreport").
+    return any(_made_of_words(word[:hit.start()], names) and _made_of_words(word[hit.start() + len(name):], names)
+               for hit in re.finditer(f"(?={re.escape(name)})", word))
+
+
+def _made_of_words(text: str, names: Iterable[str]) -> bool:
+    """Whether text is nothing but everyday words and these names, run together."""
+    reached = {0}
+    for end in range(1, len(text) + 1):
+        if any(text[start:end] in names or _is_ordinary(text[start:end]) for start in reached):
+            reached.add(end)
+    return len(text) in reached
 
 
 def _every_word(entry: str) -> List[str]:
