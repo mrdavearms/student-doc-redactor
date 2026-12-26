@@ -399,7 +399,7 @@ class PIIDetector:
     )
 
     # Medicare number pattern
-    MEDICARE_PATTERN = r'\b\d{4}\s?\d{5}\s?\d\b'
+    MEDICARE_PATTERN = r'\b\d{4}[\s\-]?\d{5}[\s\-]?\d\b'
 
     # Centrelink CRN pattern.
     # Real CRNs are 9 digits + a letter ("123 456 789A" / "123456789A").
@@ -438,10 +438,10 @@ class PIIDetector:
 
     # NDIS participant number (9 digits, requires keyword)
     # Printed as "430 123 456" as often as "430123456".
-    NDIS_PATTERN = r'(?i)(?:ndis|participant)\s*(?:number|no\.?|#)?\s*:?\s*(\d{3}\s?\d{3}\s?\d{3})\b'
+    NDIS_PATTERN = r'(?i)(?:ndis|participant)\s*(?:number|no\.?|#)?\s*:?\s*(\d{3}[\s\-]?\d{3}[\s\-]?\d{3})\b'
 
     # Australian Business Number (11 digits, requires keyword)
-    ABN_PATTERN = r'(?i)abn\s*:?\s*(\d{2}\s?\d{3}\s?\d{3}\s?\d{3})\b'
+    ABN_PATTERN = r'(?i)abn\s*:?\s*(\d{2}[\s\-]?\d{3}[\s\-]?\d{3}[\s\-]?\d{3})\b'
 
     # Passport number (requires keyword)
     # One letter + 7 digits (pre-2003) or two letters + 7 digits (current).

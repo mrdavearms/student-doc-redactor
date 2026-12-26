@@ -482,3 +482,15 @@ def test_a_soft_hyphen_or_a_year_like_postcode_hides_nothing(text, value):
 def test_ordinary_text_is_read_once():
     from src.core.document_text import for_detection
     assert len(for_detection('She said \u201cyes\u201d, Zo\u00eb\u2019s caf\u00e9 \u2013 2012\u20112013.')) == 1
+
+
+@pytest.mark.parametrize('text, value', [
+    ('Medicare 2123-45670-1 seen', '2123-45670-1'), ('NDIS number: 430-123-456 seen', '430-123-456'),
+    ('ABN 12-345-678-901 seen', '12-345-678-901'), ('Lives at 12 Smith Street\nVale Park NSW 2010', '12 Smith Street Vale Park NSW 2010')])
+def test_numbers_written_with_dashes_are_offered(text, value):
+    assert value in found(text)
+
+
+def test_dates_and_ranges_are_not_card_numbers():
+    offered = found('Terms 2023-2024, pages 100-200-300, on 12-10-2023, code 2023-10-12.')
+    assert not any(t.startswith(('2023-2', '100')) for t in offered), offered

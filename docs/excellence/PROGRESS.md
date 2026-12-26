@@ -91,9 +91,9 @@ Left undone by E3b: shared `document_text.py` in the redactor; a separator befor
 
 - GitHub on db04b0b: Tests green on Mac, Windows and desktop; the real app driven on Mac and Windows with no faults.
 - Final review, screens (Sonnet, fresh): DONE. Three real faults and six small ones fixed in b3245bb. Left: a cancelled run's list of written files is lost if you press "change" and then go back (the old version did this too).
-- Final review, engine and privacy (Opus, fresh, agent ae5d725253e72bb54): RUNNING on db04b0b.
-- Full regression on the final commit: TODO (GitHub, after the last push)
-- After screenshots and scores: TODO, from the last app drive
+- Final review, engine and privacy (Opus, fresh): DONE. Seven real faults fixed. A second fresh reviewer then checked those fixes three times and found faults in them, all fixed. An automatic security check read each commit as well. Left alone: see DECISIONS, "Final engine review".
+- Full regression on the final commit: read the GitHub runs on the newest commit of this branch.
+- After screenshots: DONE, from the real app on 7ee3ba7. Scores: in REPORT.md
 - Not tested: the app updating itself on quit, real scans, a screen reader
 
 ## Stretch
@@ -103,4 +103,4 @@ Left undone by E3b: shared `document_text.py` in the redactor; a separator befor
 - S3 privacy statement: DONE, a Privacy tab in About (f489e05). Licence notices wait on Dave's licence choice
 - S4 one import style: NOT done, see DECISIONS
 - S5 LibreOffice batch conversion: NOT done, see DECISIONS
-- S6 README: wording DONE; screenshots TODO from the last app drive
+- S6 README: DONE, wording and pictures

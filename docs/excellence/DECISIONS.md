@@ -38,3 +38,4 @@ Reversible choices the coordinator made for Dave. Newest last.
 - **A stamp that has a name drawn in it sets the file aside.** The teacher has to delete the stamp in the original first.
 - **A redacted PDF keeps links to web addresses and to places in the same document, and nothing else.** Links that open a file, run a script or act on hover are cleared, because any of them can hold a name nobody sees. Layers keep working, but are called "Layer 1", "Layer 2" and so on. Old-style named places inside a document (rare) no longer work as links.
 - **A cut email address must end in something addresses end in** (.com, .au and so on). "Room 4 @ the.library" is a place to meet.
+- **Superscripts cost time.** A page with a superscript on every line takes about three times as long to search (1.2 seconds against 0.4), because those lines are read more than one way. Ordinary text is read once.

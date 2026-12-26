@@ -102,27 +102,25 @@ Paste is not a separate mode — it's a third way to hand the app something to w
 
 ## Screenshots
 
-> These screenshots are from an older version of the app. Some screens have changed since.
-
 <table>
   <tr>
     <td align="center">
-      <img src="docs/screenshots/screenshot-select-folder.png" alt="Select Folder screen — enter student name, parent names, organisation names and choose your input folder" width="480"><br>
-      <sub><b>Step 1 — Select Folder &amp; Student Details</b></sub>
+      <img src="docs/screenshots/screenshot-select-folder.png" alt="Choose documents and student details: one document, a whole folder or pasted text, then the names to look for" width="480"><br>
+      <sub><b>Step 1: choose documents and names</b></sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/screenshot-document-conversion.png" alt="Document Conversion screen — shows LibreOffice and Tesseract status, file counts, converted documents" width="480"><br>
-      <sub><b>Step 2 — Document Conversion</b></sub>
+      <img src="docs/screenshots/screenshot-document-conversion.png" alt="Preparing your documents: how many files were found, are ready, or need attention" width="480"><br>
+      <sub><b>Step 2: documents are prepared</b></sub>
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/screenshots/screenshot-final-confirmation.png" alt="Final Confirmation screen — 1117 items to redact across 11 documents, breakdown by category" width="480"><br>
-      <sub><b>Step 4 — Final Confirmation</b></sub>
+      <img src="docs/screenshots/screenshot-review.png" alt="Review what was found: each item has a tick box, where it was found, and the words around it" width="480"><br>
+      <sub><b>Step 3: review what was found</b></sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/screenshot-redacting-progress.png" alt="Redacting Documents screen — animated progress bar with witty teacher comment" width="480"><br>
-      <sub><b>Redaction in Progress</b></sub>
+      <img src="docs/screenshots/screenshot-finished.png" alt="Blacking out finished: what was checked and what to look at before sharing" width="480"><br>
+      <sub><b>Step 5: finished, with what to check before you share</b></sub>
     </td>
   </tr>
 </table>
