@@ -220,3 +220,35 @@ def labels_carrying_names(labels: Iterable[str], selected_names: Iterable[str]) 
     return [label for label in labels
             if any(_is_name_word(w, p) or (len(p) >= 3 and p in w and not _is_ordinary(w))
                    for w in _written_forms(label) for p in parts)]
+
+
+# Words that mean a candidate is a form label or a run-together extraction span,
+# not a person. Chosen to avoid plausible Australian surnames.
+_NOT_A_PERSON_TOKEN = {
+    'email', 'phone', 'mobile', 'telephone', 'address', 'date', 'birth', 'dob',
+    'medicare', 'crn', 'ndis', 'abn', 'passport', 'number', 'details',
+    'signature', 'contact', 'guardian', 'parent', 'student', 'teacher',
+    'school', 'report', 'term', 'information', 'assessment',
+}
+
+
+def _is_form_label(text: str) -> bool:
+    """
+    Whether `text` is made entirely of document form-label words ("Phone",
+    "Email", "Signature") rather than anything that could be a person.
+
+    Cross-line contextual detection flags the capitalised word on the line after
+    a "Parent/Guardian:" label as a possible name, so an Australian school
+    form's "Phone:" row is routinely offered as PII at medium confidence — and
+    it is ticked by default. Blacking it out in redact mode costs nothing; in
+    de-identify mode it rewrote the row to "[name]: [phone]", which reads as
+    though someone were called Phone.
+
+    Deliberately narrow: only the already-curated _NOT_A_PERSON_TOKEN words, and
+    only when EVERY token is one. That set was chosen to exclude plausible
+    Australian names, so this can never swallow a real one.
+    """
+    tokens = (text or '').replace(':', ' ').split()
+    if not tokens:
+        return False
+    return all(t.strip(".,:;'’-").lower() in _NOT_A_PERSON_TOKEN for t in tokens)

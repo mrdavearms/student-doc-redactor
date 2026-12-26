@@ -453,18 +453,18 @@ class RedactionService:
         if ocr_item_count > 0 or common_word or look:
             if ocr_item_count > 0:
                 warning_msg = (
-                    f"Contains {ocr_item_count} item(s) on image-only (scanned) pages "
-                    f"redacted via OCR — manual review recommended"
+                    f"{ocr_item_count} item{' was' if ocr_item_count == 1 else 's were'} found "
+                    f"on scanned pages. Look at those pages before sharing."
                 )
             elif ocr_pages:
-                warning_msg = "Contains image-only (scanned) pages — manual review recommended"
+                warning_msg = "Has scanned pages. Look at those pages before sharing."
             else:
                 warning_msg = ""
             if common_word:
-                warning_msg += ". " + SCANNED_PAGE_NOTE
+                warning_msg += " " + SCANNED_PAGE_NOTE
             if look:
-                warning_msg += (" " if warning_msg.endswith(".") else ". ") + look
-            result.ocr_warnings.append(warning_msg.removeprefix(". "))
+                warning_msg += " " + look
+            result.ocr_warnings.append(warning_msg.strip())
 
         if output_filename_override:
             # The user named this file in a Save As dialog, which already asked

@@ -14,6 +14,7 @@ from typing import List, Optional
 from pii_detector import (PIIDetector, PIIMatch, generate_name_variations,
                           MIN_NAME_LENGTH, name_hits)
 from case_rules import EXACT, case_allows, case_mode
+from role_labels import _is_form_label
 
 
 # The spaCy model behind Presidio takes ~0.6s to wire up per call. Load it
@@ -280,12 +281,14 @@ class PIIOrchestrator:
         # otherwise displace the "Young" row on the same line.
         all_matches = [m for m in all_matches if case_allows(m.text, m.text)]
 
-        # spaCy tags the form label "VSN" as an organisation, which would black
-        # out the label (ticked by default) beside the number it introduces.
-        # Only the NER engine's guess: a user-entered "VSN" is still offered.
+        # spaCy tags the form labels "VSN" and "Parent/Guardian" as an
+        # organisation, which would black out the label (ticked by default)
+        # beside what it introduces. Only the NER engine's guess: one that was
+        # entered is still offered.
         all_matches = [m for m in all_matches
                        if not (m.source == 'presidio'
-                               and m.text.lower().rstrip('.:') in ('vsn', 'v.s.n'))]
+                               and (m.text.lower().rstrip('.:') in ('vsn', 'v.s.n')
+                                    or _is_form_label(m.text.replace('/', ' '))))]
 
         # Deduplicate and return
         return self._deduplicate(all_matches)

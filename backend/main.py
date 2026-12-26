@@ -53,7 +53,8 @@ from src.core.pii_detector import PIIMatch
 # The bare name, not src.core.case_rules: that would be a second copy of the
 # module with its own per-request state, and the redactor reads this one.
 from case_rules import any_case_for, is_common_word_name, is_lowercase_manual_word
-from src.services.text_cleanup_service import BLOCK, blackout, deidentify_paste
+from src.services.text_cleanup_service import BLOCK, blackout, deidentify_paste, to_replace
+from src.core.redactor import may_be_spelt_out
 from src.core.text_deidentifier import strip_labels
 from src.core.pii_orchestrator import find_person_entities
 from src.core.text_pdf import render as render_text_pdf
@@ -1171,6 +1172,7 @@ def clean_text(req: CleanTextRequest):
             # "[Other person]") unstripped, and the sweep below would then
             # misread an inserted label as a surviving name.
             labels = list(pmap.all_labels())
+            selected = to_replace(selected, pmap)
             key_entries = [KeyEntry(label=l, real_name=n) for l, n in pmap.key_entries()]
             notes = pmap.ambiguity_notes()
         else:
@@ -1206,6 +1208,7 @@ def clean_text(req: CleanTextRequest):
         key_entries=key_entries,
         ambiguity_notes=notes,
         leftover_name_warnings=warnings,
+        check_by_eye=may_be_spelt_out([m.text for m in selected], text),
     )
 
 

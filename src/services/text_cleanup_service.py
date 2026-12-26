@@ -69,6 +69,16 @@ def blackout(text: str, selected_matches: List) -> Tuple[str, int, List[str]]:
     return cleaned, count, leftovers
 
 
+def to_replace(selected_matches: List, pmap) -> List:
+    """The selected items a label goes in for: not the form labels (rule 58)."""
+    return [
+        m for m in selected_matches
+        if pmap.should_replace(
+            (getattr(m, 'text', '') or '').strip(),
+            getattr(m, 'category', ''))
+    ]
+
+
 def deidentify_paste(text: str, selected_matches: List, pmap) -> Tuple[str, int, List[str]]:
     """
     Replace every selected PII string with its role label.
@@ -83,12 +93,7 @@ def deidentify_paste(text: str, selected_matches: List, pmap) -> Tuple[str, int,
     typed, so a classmate "Smyth" against student "Smith" is edit-distance 1
     and would be a false leftover.
     """
-    replaced = [
-        m for m in selected_matches
-        if pmap.should_replace(
-            (getattr(m, 'text', '') or '').strip(),
-            getattr(m, 'category', ''))
-    ]
+    replaced = to_replace(selected_matches, pmap)
     cleaned, count = deidentify_text(text, selected_matches, pmap)
 
     # Same convention as deidentification_service.py: the strip-list before

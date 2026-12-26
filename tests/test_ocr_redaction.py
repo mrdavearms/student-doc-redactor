@@ -660,7 +660,7 @@ class TestServiceLayerOcrItems:
         assert "add_flagged_file" not in ocr_section, \
             "OCR warning should NOT flag files in audit log (items are now actually redacted)"
 
-        assert "manual review recommended" in ocr_section, \
+        assert "Look at those pages before sharing" in ocr_section, \
             "OCR warning should recommend manual review"
 
 

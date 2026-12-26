@@ -362,7 +362,7 @@ class TestHeaderFooterZones:
                          ocr_pages=[1], redact_header_footer=True)
             )
             warnings = " ".join(results.document_results[0].ocr_warnings)
-            assert "Header/footer" in warnings
+            assert "Headers and footers could not be removed" in warnings
 
 
 class TestVerification:

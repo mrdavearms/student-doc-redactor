@@ -140,6 +140,8 @@ class CleanTextResponse(BaseModel):
     key_entries: List[KeyEntry] = []
     ambiguity_notes: List[str] = []
     leftover_name_warnings: List[str] = []
+    # A selected name may still stand there with its letters spaced out.
+    check_by_eye: bool = True
 
 
 class SaveTextRequest(BaseModel):

@@ -958,7 +958,8 @@ class DeidentificationService:
 
         if ocr_pages:
             warning = (
-                f"{len(ocr_pages)} page(s) were read by OCR (scanned). "
+                f"{len(ocr_pages)} scanned "
+                f"{'page was' if len(ocr_pages) == 1 else 'pages were'} read from the picture. "
                 f"Check the text is complete and correct."
             )
             if has_common_word_name(m.text for m in selected_matches):
@@ -967,8 +968,9 @@ class DeidentificationService:
             result.ocr_warnings.append(warning)
             if drop_header_footer and ocr_pages:
                 result.ocr_warnings.append(
-                    f"Header/footer removal could not be applied to "
-                    f"{len(ocr_pages)} scanned page(s) — review them for letterheads."
+                    f"Headers and footers could not be removed from "
+                    f"{'the scanned page' if len(ocr_pages) == 1 else 'the scanned pages'}. "
+                    f"Look for letterheads there."
                 )
 
         elif picture_note(text_data):
@@ -977,8 +979,9 @@ class DeidentificationService:
         image_count = self._count_embedded_images(doc, native_pages)
         if image_count:
             result.image_warnings.append(
-                f"{image_count} image(s) were not included in the text output. "
-                f"Any information inside them is absent, not de-identified."
+                f"{image_count} {'picture was' if image_count == 1 else 'pictures were'} not "
+                f"included in the text output. Any information in "
+                f"{'it' if image_count == 1 else 'them'} is absent, not de-identified."
             )
 
         on_phase("checking")
