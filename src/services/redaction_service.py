@@ -27,7 +27,8 @@ from src.core.redactor import (
 from src.core.logger import RedactionLogger, LogEntry
 from src.services.earlier_outputs import EarlierOutputs, stale_warning
 from src.services.unchecked import (
-    UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON, unread_pages,
+    UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON, spelt_out_message, spelt_out_pages,
+    unread_pages,
 )
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 
@@ -439,6 +440,14 @@ class RedactionService:
             plural = "s" if len(result.unread_pages) > 1 else ""
             message = (f"page{plural} {numbers} could not be read, so names there "
                        f"may not have been found. Check by eye before sharing.")
+            logger.add_flagged_file(doc.name, f"NOT FULLY CHECKED: {message}")
+            result.ocr_warnings.append(f"Not fully checked: {message}")
+
+        spelt_out = spelt_out_pages(
+            doc_data.get('text_data', {}), (m.text for m in selected_matches))
+        if spelt_out:
+            result.not_fully_checked = True
+            message = spelt_out_message(spelt_out)
             logger.add_flagged_file(doc.name, f"NOT FULLY CHECKED: {message}")
             result.ocr_warnings.append(f"Not fully checked: {message}")
 

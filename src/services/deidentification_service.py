@@ -61,6 +61,8 @@ from src.services.unchecked import (
     UNPROCESSED_UNKNOWN_NAME,
     UNPROCESSED_UNKNOWN_REASON,
     page_list,
+    spelt_out_message,
+    spelt_out_pages,
     unread_pages,
 )
 
@@ -885,8 +887,12 @@ class DeidentificationService:
                 f"a picture on {page_list(sorted(picture_pages))} could not be read. "
                 f"Pictures are left out of the text copy, but names in them were "
                 f"not found, so they may remain elsewhere in the document.")
+        messages = [f"{message} Check by eye before sharing." for message in messages]
+        spelt_out = spelt_out_pages(text_data, (m.text for m in selected_matches))
+        if spelt_out:
+            result.not_fully_checked = True
+            messages.append(spelt_out_message(spelt_out))
         for message in messages:
-            message += " Check by eye before sharing."
             logger.add_flagged_file(safe_name, f"NOT FULLY CHECKED: {message}")
             result.ocr_warnings.append(f"Not fully checked: {message}")
 

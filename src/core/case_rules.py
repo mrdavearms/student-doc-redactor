@@ -81,6 +81,11 @@ def case_allows(pii_text: str, found: str) -> bool:
     return not (case_mode(pii_text) == NOT_LOWERCASE and found.islower())
 
 
+def spaced_letters(word: str, unseen: str = '', letter: Callable[[str], str] = re.escape) -> str:
+    """The word with a space, or a little more, between every two letters."""
+    return f"[\\s{unseen}]{{1,3}}".join(map(letter, word))
+
+
 @lru_cache(maxsize=4096)
 def name_pattern(words: Tuple[str, ...], between: str, tail: str = '', unseen: str = '',
                  letter: Callable[[str], str] = re.escape) -> str:
@@ -106,7 +111,7 @@ def name_pattern(words: Tuple[str, ...], between: str, tail: str = '', unseen: s
         return f"(?<![A-Za-z0-9]){body}{tail}(?![A-Za-z0-9])"
     cut = f"{skip}(?:[-\u2010\u2011][\\s{unseen}]+)?"
     body = between.join(cut.join(map(letter, w)) for w in words)
-    spaced = f"[\\s{unseen}]{{1,3}}".join(map(letter, whole))
+    spaced = spaced_letters(whole, unseen, letter)
     # The neighbours: "A N N U A L" does not hold Ann, "a Z o r r o" holds Zorro.
     return (f"(?<![A-Za-z])(?:{body}{tail}"
             f"|(?<![^A-Za-z0-9][B-HJ-Zb-hj-z]\\s){spaced}(?!\\s[A-Za-z](?![A-Za-z0-9])))"

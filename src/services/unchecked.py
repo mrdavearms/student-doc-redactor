@@ -6,6 +6,8 @@ Framework-agnostic: no FastAPI imports.
 
 from typing import Dict, Iterable, List
 
+from src.core.redactor import may_be_spelt_out
+
 # Logged when a run does not know which files were left out (the app's engine
 # restarted, say). Silence would read as "nothing was left out".
 UNPROCESSED_UNKNOWN_NAME = "(other files)"
@@ -29,3 +31,17 @@ def page_list(pages: Iterable[int]) -> str:
     """'page 2' or 'pages 2, 5'."""
     pages = list(pages)
     return f"page{'s' if len(pages) > 1 else ''} {', '.join(str(p) for p in pages)}"
+
+
+def spelt_out_pages(text_data: Dict, selected_texts: Iterable[str]) -> List[int]:
+    """Pages where a selected name may stand in a form no stage removes."""
+    texts = list(dict.fromkeys(selected_texts))
+    return [number for number, page in sorted((text_data.get('pages') or {}).items())
+            if may_be_spelt_out(
+                texts, f"{page.get('text') or ''}\n{page.get('image_text') or ''}")]
+
+
+def spelt_out_message(pages: List[int]) -> str:
+    # No name: the de-identify log must not hold one.
+    return (f"a selected name may still be readable on {page_list(pages)}, with its letters "
+            f"spaced out or split over two boxes. Check by eye before sharing.")

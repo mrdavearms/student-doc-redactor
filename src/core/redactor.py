@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
 
-from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode, name_pattern
+from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode, name_pattern, spaced_letters
+from common_words import COMMON_WORDS
 import form_fields
 from number_forms import number_core, number_pattern
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
@@ -361,6 +362,47 @@ def _pii_visible_in_text(pii_text: str, haystack: Union[str, _Readings],
             label contains no name in ANY case (sanitise_custom_role).
     """
     return any(True for _ in _name_spans(pii_text, haystack, any_case))
+
+
+def may_be_spelt_out(texts: List[str], text: str) -> bool:
+    """
+    Whether a selected name may stand in the text in a way _name_spans leaves
+    alone, because it cannot tell. A person has to look:
+
+    - spaced letters with another beside them: "A N N B". Not an ordinary
+      word such as "A N N U A L", and not part of a selected name found whole.
+    - a name cut over two lines or form boxes without a hyphen, the first
+      holding nothing else: "Zo", "rro".
+    """
+    names = {t: "".join(re.split(_PII_SEP + "+", _fold_text(t.strip()))) for t in texts}
+    names = {t: whole for t, whole in names.items() if len(whole) >= 3 and whole[0].isalpha()}
+    found = None
+    for name, whole in names.items():
+        loose = rf"(?<![A-Za-z0-9]){spaced_letters(whole)}(?![A-Za-z0-9])"
+        for hit in re.finditer(loose, text, re.IGNORECASE):
+            if found is None:
+                found = [span for t in names for span in _name_spans(t, text)]
+            word = next((run.group() for run in re.finditer(
+                r"(?<!\S)\S(?!\S)(?:\s\S(?!\S))*", text) if run.end() > hit.start()), "")
+            if (case_allows(name, hit.group())
+                    and not any(a <= hit.start() and hit.end() <= b for a, b in found)
+                    and "".join(word.split()).lower() not in COMMON_WORDS):
+                return True
+
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    for i, first in enumerate(lines):
+        start = "".join(re.split(_PII_SEP + "+", _fold_text(first))).lower()
+        for name, whole in names.items():
+            if not start or len(start) >= len(whole) or not whole.lower().startswith(start):
+                continue
+            for n in range(2, 5):
+                parts = lines[i:i + n]
+                if any(a == 0 and b > len("".join(parts[:-1]))
+                       for a, b in _name_spans(name, "".join(parts))):
+                    if not _pii_visible_in_text(name, "\n".join(parts)):
+                        return True
+                    break
+    return False
 
 
 def _visible_names(texts: List[str], haystack: str) -> List[str]:
