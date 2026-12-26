@@ -477,6 +477,19 @@ def _kept_beside_the_page(pii_text: str, text: str) -> bool:
             or len(pii_text.strip()) >= 2 and _pii_visible_in_text(pii_text, text, any_case=True))
 
 
+def _number_inline_notes(doc: fitz.Document) -> None:
+    """Give links and notes written inside their page an object of their own:
+    PyMuPDF can neither change nor delete one that has none."""
+    m = fitz.mupdf
+    pdf = m.pdf_document_from_fz_document(doc.this)
+    for page in doc:
+        notes = m.pdf_dict_gets(m.pdf_lookup_page_obj(pdf, page.number), "Annots")
+        for i in range(m.pdf_array_len(notes)):
+            note = m.pdf_array_get(notes, i)
+            if m.pdf_is_dict(note) and not m.pdf_is_indirect(note):
+                m.pdf_array_put(notes, i, m.pdf_add_object(pdf, note))
+
+
 def _link_targets(link: dict) -> List[str]:
     """Where a link goes: as written, as read ("Zo%C3%AB" is "Zoë"), and with
     spaces for the signs an address has instead ("Ann+Zorro", "ann_zorro")."""
@@ -624,6 +637,7 @@ class PDFRedactor:
         self.unmatched_places = set()
         try:
             doc = fitz.open(str(input_pdf))
+            _number_inline_notes(doc)
 
             # Read before anything is changed: a name covered in part can no
             # longer be found. Applied after Stage 2, with what that finds.
@@ -1774,6 +1788,13 @@ class PDFRedactor:
         toc = doc.get_toc(simple=False)
         if not toc:
             return
+        for entry in toc:
+            if any(_kept_beside_the_page(t, target)
+                   for target in _link_targets(entry[3]) for t in redacted_texts):
+                for key in ("A", "Dest"):
+                    doc.xref_set_key(entry[3]["xref"], key, "null")
+                # For set_toc below, which writes every entry again.
+                entry[2], entry[3] = -1, {"kind": fitz.LINK_NONE, "xref": entry[3]["xref"]}
         modified = False
         for entry in toc:
             for pii_text in redacted_texts:
@@ -1859,7 +1880,8 @@ class PDFRedactor:
                 targets = "\n\n".join(t for link in page.get_links() for t in _link_targets(link))
                 for text in _visible_names(redacted_texts, targets):
                     failures.append(f"Page {page.number + 1}: '{text}' still in a link")
-            titles = "\n\n".join(entry[1] for entry in doc.get_toc())
+            titles = "\n\n".join(
+                t for entry in doc.get_toc(simple=False) for t in (entry[1], *_link_targets(entry[3])))
             for text in _visible_names(redacted_texts, titles):
                 failures.append(f"'{text}' still in a bookmark")
         except Exception as e:
@@ -1915,6 +1937,20 @@ class PDFRedactor:
 
         self._strip_hidden_carriers(doc)
 
+    @staticmethod
+    def _keep_plain_action(doc: fitz.Document, xref: int, may_act: bool = True) -> None:
+        """
+        Leave a link or bookmark going to a web address or a place in this
+        document, whose targets are checked. Scripts, other files on the
+        computer, and whatever runs on hover or afterwards can hold anything.
+        """
+        keys = ["AA", "PA", "A/Next"]
+        if not may_act or doc.xref_get_key(xref, "A/S")[1] not in ("/URI", "/GoTo"):
+            keys.append("A")
+        for key in keys:
+            if doc.xref_get_key(xref, key)[0] != "null":
+                doc.xref_set_key(xref, key, "null")
+
     def _strip_hidden_carriers(self, doc: fitz.Document) -> None:
         """Null page thumbnails, page/image XMP and PieceInfo, the catalog's PieceInfo,
         scripts, page labels, and the names of layers and notes.
@@ -1931,18 +1967,10 @@ class PDFRedactor:
                     pass
             for xref, kind, *_ in page.annot_xrefs():
                 # RC is a second copy of a note's words, NM a name for it that
-                # nobody sees. What a link's Contents says is not shown either.
-                # Actions that run on hover or after another one go, and so
-                # does any that is not a plain link.
-                if kind != fitz.PDF_ANNOT_WIDGET:
-                    action = doc.xref_get_key(xref, "A/S")
-                    extra = ["AA", "PA", "A/Next"]
-                    if action[0] != "null" and action[1] not in ("/URI", "/GoTo", "/GoToR", "/Launch"):
-                        extra.append("A")
-                    for key in extra:
-                        if doc.xref_get_key(xref, key)[0] != "null":
-                            doc.xref_set_key(xref, key, "null")
-                for key in ("RC", "NM", *(("Contents",) if kind == fitz.PDF_ANNOT_LINK else ())):
+                # nobody sees. What a link says about itself is not shown either.
+                if kind != fitz.PDF_ANNOT_WIDGET:   # _clear_pii_fields does those
+                    self._keep_plain_action(doc, xref, may_act=kind == fitz.PDF_ANNOT_LINK)
+                for key in ("RC", "NM", *(("Contents", "T", "TU") if kind == fitz.PDF_ANNOT_LINK else ())):
                     if doc.xref_get_key(xref, key)[0] != "null":
                         doc.xref_set_key(xref, key, "null")
         for xref in range(1, doc.xref_length()):
@@ -1954,16 +1982,30 @@ class PDFRedactor:
                     doc.xref_set_key(xref, "Metadata", "null")
             except Exception:
                 pass
-        for key in ("PieceInfo", "OpenAction", "AA", "PageLabels"):
+        for xref in doc.get_outline_xrefs():
+            self._keep_plain_action(doc, xref)
+        for key in ("PieceInfo", "OpenAction", "AA", "PageLabels", "Dests", "URI", "Collection"):
             try:
                 doc.xref_set_key(doc.pdf_catalog(), key, "null")
             except Exception:
                 pass
         for xref in doc.get_ocgs():
             doc.xref_set_key(xref, "Name", "(Layer)")
-        # The list of layers can hold headings of its own.
-        if doc.xref_get_key(doc.pdf_catalog(), "OCProperties/D/Order")[0] != "null":
-            doc.xref_set_key(doc.pdf_catalog(), "OCProperties/D/Order", "null")
+        # The list of layers can hold headings of its own, so it becomes a plain
+        # one. Through MuPDF: xref_set_key writes nonsense past a reference.
+        m = fitz.mupdf
+        pdf = m.pdf_document_from_fz_document(doc.this)
+        layers = m.pdf_dict_gets(m.pdf_dict_gets(m.pdf_trailer(pdf), "Root"), "OCProperties")
+        if m.pdf_is_dict(layers):
+            m.pdf_dict_dels(layers, "Configs")
+            shown = m.pdf_dict_gets(layers, "D")
+            if m.pdf_is_dict(shown):
+                for key in ("Name", "Creator"):
+                    m.pdf_dict_dels(shown, key)
+                order = m.pdf_new_array(pdf, 1)
+                for xref in doc.get_ocgs():
+                    m.pdf_array_push(order, m.pdf_new_indirect(pdf, xref, 0))
+                m.pdf_dict_puts(shown, "Order", order)
 
     def verify_redaction_ocr(self, pdf_path: Path, redacted_texts: List[str],
                              on_page: OnPage = None) -> Tuple[bool, List[str]]:

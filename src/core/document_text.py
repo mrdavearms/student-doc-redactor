@@ -106,6 +106,9 @@ def normalise(text: str) -> str:
 _HYPHEN_AT_LINE_END = re.compile(f"\u00ad(?:(?:[^\\S\u2028]|[\u00ad{_UNSEEN}])*)")
 
 
+_GAP_IN_NUMBER = re.compile(f"(?<=[\\d\\s-]){GAP}+(?=\\d)|(?<=\\d){GAP}+(?=[\\s-])")
+
+
 def for_detection(text: str) -> Tuple[str, str]:
     """
     The text to look for names in, twice: with GAP, and without anything
@@ -116,6 +119,8 @@ def for_detection(text: str) -> Tuple[str, str]:
         return text, text
     with_gaps = normalise(_HYPHEN_AT_LINE_END.sub(
         lambda m: "-" + "\n" * m.group().count("\n") if "\n" in m.group() else m.group(), text))
+    # Nothing unseen ends a number: "2123<gap>45670" is one.
+    with_gaps = _GAP_IN_NUMBER.sub("", with_gaps)
     return with_gaps, with_gaps.replace(GAP, "")
 
 

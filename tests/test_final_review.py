@@ -211,7 +211,8 @@ def test_a_long_run_of_spaced_letters_is_quick():
 @pytest.mark.parametrize('text, value', [
     ('Medicare\u200b2123 45670 1 seen', '2123 45670 1'), ('CRN\u200b123 456 789A seen', '123 456 789A'),
     ('Student ID\u200bABC1234 seen', 'ABC1234'), ('DOB\u200b12/03/2015 seen', '12/03/2015'),
-    ('Ph\u200b0412 345 678', '0412 345 678'), ('Ph 0412\u200b345\u200b678', '0412345678')])
+    ('Medicare\u200b2123\u200b45670 1 seen', '212345670 1'),
+    ('CRN\u200b123\u200b 456\u200b 789A seen', '123 456 789A'), ('Ph\u200b0412 345 678', '0412 345 678'), ('Ph 0412\u200b345\u200b678', '0412345678')])
 def test_an_unseen_character_beside_a_number_hides_nothing(text, value):
     assert value in found(text)
 
@@ -264,3 +265,108 @@ def test_actions_behind_a_link_or_note_hold_no_name(tmp_path):
     with fitz.open(target) as doc:
         assert [o for o in (doc.xref_object(x) for x in range(1, doc.xref_length())) if 'Quillfeather' in o] == []
         assert [l['uri'] for l in doc[0].get_links() if l.get('uri')] == ['https://x.example/ok'] * 2
+
+
+@pytest.mark.parametrize('action', [
+    '<</S/Launch/Win<</F(Quillfeather.exe)/P(Quillfeather)>>>>', '<</JS(Quillfeather)>>',
+    '<</S/GoToR/F<</F(ok.pdf)/Desc(Quillfeather)>>/D[0/Fit]>>'])
+def test_only_plain_links_are_kept(tmp_path, action):
+    def build(doc):
+        page = doc.new_page()
+        page.insert_text((50, 80), 'See the report.')
+        page.insert_link({'from': fitz.Rect(50, 60, 150, 90), 'kind': fitz.LINK_URI, 'uri': 'https://x.example/ok'})
+        doc.xref_set_key(page.annot_xrefs()[0][0], 'A', action)
+        note = page.add_text_annot((50, 50), 'Fine')
+        doc.xref_set_key(note.xref, 'A', '<</S/URI/URI(https://x.example/Quillfeather)>>')
+    _, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        assert [o for o in (doc.xref_object(x) for x in range(1, doc.xref_length())) if 'Quillfeather' in o] == []
+
+
+def test_where_a_bookmark_goes_holds_no_name(tmp_path):
+    def build(doc):
+        doc.new_page().insert_text((50, 80), 'See the report.')
+        doc.new_page().insert_text((50, 80), 'More of it.')
+        doc.set_toc([[1, t, 1] for t in ('One', 'Two', 'Three', 'Four')] + [[1, 'Last', 2]])
+        one, two, three, four, _ = doc.get_outline_xrefs()
+        for xref, action in ((one, '<</S/URI/URI(https://x.example/Quill%66eather)>>'),
+                             (two, '<</S/JavaScript/JS(Quillfeather)>>'),
+                             (three, '<</S/URI/URI(https://x.example/ok)/Next<</S/JavaScript/JS(Quillfeather)>>>>')):
+            doc.xref_set_key(xref, 'Dest', 'null')
+            doc.xref_set_key(xref, 'A', action)
+        doc.xref_set_key(four, 'Dest', '(Quillfeather)')
+    redactor, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        everything = [doc.xref_object(x) for x in range(1, doc.xref_length())]
+        assert [o for o in everything if 'Quillfeather' in o or 'Quill%66eather' in o] == []
+        assert any('https://x.example/ok' in o for o in everything)
+        assert [e[1:3] for e in doc.get_toc()][-1] == ['Last', 2] and len(doc.get_toc()) == 5
+    assert not redactor.verify_text_layer(tmp_path / 'in.pdf', ['Quillfeather'])[0]
+
+
+# ── What a fresh reviewer found in the fixes above ──────────────────────
+
+@pytest.mark.parametrize('text, value', [
+    ('Date of Birth\u200b12/03/2012', '12/03/2012'), ('Student\u200bABC1234', 'ABC1234'),
+    ('ABC1234\u200bABC1235', 'ABC1235'), ('a@example.com\u200bb@example.com', 'b@example.com')])
+def test_a_detail_straight_after_an_unseen_character_is_offered(text, value):
+    assert value in found(text)
+
+
+@pytest.mark.parametrize('text', [
+    'Assessed 15-04-2023\n2024 results follow', 'Term 03 2023\n2024 plan', 'Review 07-2024\n2025 goals',
+    'Hours 04 1200\n1300 1400', 'Year 9 English\nCourt Report\nACT 2024', 'Room 4 Reading\nPlace Value\nVIC 2024',
+    'Room 4 @ the.library', 'Meet 5.30 @ school.hall', 'Follow us\n@school.vic'])
+def test_ordinary_lines_are_not_joined_into_a_detail(text):
+    detector = PIIDetector(NAME)
+    assert detector._detect_cut_details(text, 1) == []
+
+
+def test_a_word_above_an_email_is_not_part_of_it():
+    assert found('Parent-\njo@example.com') == {'jo@example.com'}
+
+
+@pytest.mark.parametrize('uri, kept', [('https://x.example/ok', True), ('https://x.example/Quillfeather', False)])
+def test_a_link_written_inside_the_page_itself(tmp_path, uri, kept):
+    def build(doc):
+        page = doc.new_page()
+        page.insert_text((50, 80), 'See the report by Quillfeather.')
+        doc.xref_set_key(page.xref, 'Annots',
+                         f'[<</Type/Annot/Subtype/Link/Rect[50 700 150 730]/A<</S/URI/URI({uri})>>>>]')
+    redactor, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        assert [l.get('uri') for l in doc[0].get_links()] == ([uri] if kept else [])
+        assert not any('Quillfeather' in doc.xref_object(x) for x in range(1, doc.xref_length()))
+
+
+@pytest.mark.parametrize('own_object', [True, False])
+def test_layers_can_still_be_switched(tmp_path, own_object):
+    def build(doc):
+        doc.new_page().insert_text((50, 80), 'See the report.')
+        layer = doc.add_ocg('Quillfeather layer')
+        catalog = doc.pdf_catalog()
+        settings = (f'<</OCGs[{layer} 0 R]/Configs[<</Name(Quillfeather b)>>]'
+                    f'/D<</Name(Quillfeather c)/ON[{layer} 0 R]/Order[(Quillfeather d)[{layer} 0 R]]>>>>')
+        if own_object:
+            xref = doc.get_new_xref()
+            doc.update_object(xref, settings)
+            settings = f'{xref} 0 R'
+        doc.xref_set_key(catalog, 'OCProperties', settings)
+        doc.xref_set_key(catalog, 'URI', '<</Base(https://x.example/Quillfeather/)>>')
+        doc.xref_set_key(catalog, 'Collection', '<</D(Quillfeather)>>')
+    _, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        assert not any('Quillfeather' in doc.xref_object(x) for x in range(1, doc.xref_length()))
+        assert len(doc.layer_ui_configs()) == 1
+
+
+def test_what_a_link_says_on_hover_holds_no_name(tmp_path):
+    def build(doc):
+        page = doc.new_page()
+        page.insert_text((50, 80), 'See the report.')
+        page.insert_link({'from': fitz.Rect(50, 60, 150, 90), 'kind': fitz.LINK_URI, 'uri': 'https://x.example/ok'})
+        for key in ('T', 'TU'):
+            doc.xref_set_key(page.annot_xrefs()[0][0], key, '(Quillfeather)')
+    _, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        assert not any('Quillfeather' in doc.xref_object(x) for x in range(1, doc.xref_length()))

@@ -36,3 +36,5 @@ Reversible choices the coordinator made for Dave. Newest last.
 - **"Will Continue" misread from "will continue" still sets a correct file aside.** The fix would make a safety check ignore something it read, which needs Dave's yes. Seen on one page of a 200,000-character document.
 - **Text placed outside the edge of a page is not removed.** Nobody sees it and it is rare. Not fixed.
 - **A stamp that has a name drawn in it sets the file aside.** The teacher has to delete the stamp in the original first.
+- **A redacted PDF keeps links to web addresses and to places in the same document, and nothing else.** Links that open a file, run a script or act on hover are cleared, because any of them can hold a name nobody sees. Layers keep working, but are all called "Layer".
+- **A cut email address must end in something addresses end in** (.com, .au and so on). "Room 4 @ the.library" is a place to meet.

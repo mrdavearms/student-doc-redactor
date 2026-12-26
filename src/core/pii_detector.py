@@ -312,16 +312,19 @@ class PIIDetector:
 
     # The two sides of an @ whose address is cut over a line end: "zq.home@" /
     # "example.com", "exam-" / "ple.com". A space before the @ counts only
-    # after something no ordinary word has ("zq.home @", not "you @").
+    # after something no ordinary word has ("zq.home @", not "you @"). The end
+    # must be one that addresses have: "4 @ the.library" is a place to meet.
+    # A capitalised word and a hyphen above it ("Parent-") are not part of it.
     _EMAIL_BEFORE = re.compile(
-        r'(?:[A-Za-z0-9._%+]+-\n[^\S\n]*)?'
+        r'(?:(?<![A-Za-z0-9._%+-])(?![A-Z][a-z]*-)[A-Za-z0-9._%+-]*-\n[^\S\n]*)?'
         r'(?:(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}(?:\n[^\S\n]*)?'
         r'|(?<![A-Za-z0-9._%+-])[A-Za-z0-9%+-]*[._\d][A-Za-z0-9._%+-]*[^\S\n]*)\Z')
     _LABEL = r'[A-Za-z0-9]+(?:-(?:\n[^\S\n]*)?[A-Za-z0-9]+)*'
     _DOT = (r'(?:\.(?:\n[^\S\n]*(?=(?:com|org|net|edu|gov|asn|id|au)\b))?'
             r'|\n[^\S\n]*\.(?=[a-z]))')
     _EMAIL_AFTER = re.compile(
-        rf'[^\S\n]*(?:\n[^\S\n]*)?{_LABEL}(?:{_DOT}{_LABEL})*{_DOT}[A-Za-z]{{2,}}\b')
+        rf'[^\S\n]*(?:\n[^\S\n]*)?{_LABEL}(?:{_DOT}{_LABEL})*{_DOT}'
+        r'(?i:com|org|net|edu|gov|asn|id|info|biz|io|co|au|nz|uk)\b(?!\.?[A-Za-z0-9])')
 
     # Street-type suffixes for the FULL address pattern (anchored by state+postcode,
     # so ambiguity is not a risk there).
@@ -348,12 +351,18 @@ class PIIDetector:
         + r'Australian Capital Territory)\s+\d{4}'
     )
 
+    _PLAIN_STREET_TYPES = '|'.join(
+        t for t in STREET_TYPES.split('|')
+        if t not in ('Court', 'Place', 'Way', 'Close', 'Grove', 'Loop', 'Rise', 'Vale', 'Dr'))
     # The same over two or three lines. Case matters here, and the number and
     # the street's name stay on one line: "Year 4" above "Brown Street School"
-    # is not number 4.
+    # is not number 4. A street word that is also an ordinary one ("Court",
+    # "Place") is on that line too, or ends its own ("Court Report" does not).
     _CUT_ADDRESS = re.compile(
-        r'(?<![\w/])' + UNIT_PREFIX + r"\d+[A-Za-z]?[^\S\n]+(?:[A-Z][\w']*\s+){1,3}"
-        r'(?:' + STREET_TYPES + r")\b,?\s+(?:[A-Z][\w']*,?\s+){1,3}"
+        r'(?<![\w/])' + UNIT_PREFIX + r"\d+[A-Za-z]?[^\S\n]+"
+        r"(?:(?:[A-Z][\w']*\s+){1,3}(?:" + STREET_TYPES + r")(?=,|[^\S\n]*\n)"
+        r"|(?:[A-Z][\w']*\s+){1,3}(?:" + _PLAIN_STREET_TYPES + r")\b"
+        r"|(?:[A-Z][\w']*[^\S\n]+){1,3}(?:" + STREET_TYPES + r")\b),?\s+(?:[A-Z][\w']*,?\s+){1,3}"
         r'(?:VIC|Vic|NSW|Nsw|QLD|Qld|SA|WA|TAS|Tas|NT|ACT|Victoria|New South Wales|Queensland|'
         r'South Australia|Western Australia|Tasmania|Northern Territory|'
         r'Australian Capital Territory)\s+\d{4}\b')
@@ -666,9 +675,16 @@ class PIIDetector:
         for pattern in self.PHONE_PATTERNS:
             for hit in re.finditer(rf'(?<![\d.])(?:{pattern})(?!\d)', text):
                 head, _, rest = hit.group().partition('\n')
-                # "Term 02" above "2023 2024" is not a number.
-                if rest and '\n' not in rest and (
-                        head[0] in '+(' or sum(c.isdigit() for c in head) >= 4):
+                if not rest or '\n' in rest:
+                    continue
+                # Not numbers: "Term 02" above "2023 2024", a date or a term
+                # that ends in its year, and rows of figures.
+                if head[0] in '+(' or (
+                        sum(c.isdigit() for c in head) >= 4
+                        and not re.search(r'(?<!\d)(?:19|20)\d\d\s*$', head)
+                        and not re.search(r'\d[-/]$', text[max(0, hit.start() - 2):hit.start()])
+                        and not (re.fullmatch(r'\d\d \d{4}\s*', head)
+                                 and re.match(r'[^\S\n]+\d{4}\b', text[hit.end():hit.end() + 12]))):
                     found.append(('Phone number', *hit.span(), re.sub(r'\s+', ' ', hit.group())))
         for hit in self._CUT_ADDRESS.finditer(text):
             if 1 <= hit.group().count('\n') <= 2:
