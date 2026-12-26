@@ -543,6 +543,11 @@ class PDFRedactor:
         try:
             doc = fitz.open(str(input_pdf))
 
+            # Read before anything is changed: a name covered in part can no
+            # longer be found. Applied after Stage 2, with what that finds.
+            across = {page.number: self._boxes_across_pictures(page, redaction_items)
+                      for page in doc} if redaction_items else {}
+
             # ── Stage 0: Zone redaction (header/footer blanking) ──
             # Runs on EVERY page, not just pages with detected PII.
             if redact_header_footer:
@@ -644,7 +649,12 @@ class PDFRedactor:
                     image_redacted_count += self._redact_embedded_images(
                         page, redaction_items, ocr_cache=ocr_cache, **started
                     )
-                    image_redacted_count += self._redact_across_pictures(page, redaction_items)
+                    boxes = across[page.number]
+                    for box in boxes:
+                        page.add_redact_annot(box, fill=(0, 0, 0))
+                    if boxes:
+                        self._apply_queued(page)
+                        image_redacted_count += len(boxes)
                 if ahead is not None:
                     ahead.close()
                     ahead = None
@@ -1343,22 +1353,23 @@ class PDFRedactor:
 
         return total_redacted
 
-    def _redact_across_pictures(self, page: fitz.Page, items: List['RedactionItem']) -> int:
+    def _boxes_across_pictures(self, page: fitz.Page,
+                               items: List['RedactionItem']) -> List[fitz.Rect]:
         """
-        Black out what can be read only where pictures touch: a name cut
-        across two strips of a scan is in neither of them. The boxes are laid
-        on the page and take the pixels under them out of every strip.
+        Where a selected text can be read in pictures that touch: a name cut
+        across two strips of a scan is in neither of them. The boxes are for
+        the page, and take the pixels under them out of every strip.
         """
         areas = touching_pictures(page)
         if not areas or not self._check_tesseract():
-            return 0
+            return []
         self._resolve_tesseract()
 
         class Boxes(list):
             def rectangle(self, box, fill=None):
                 self.append(box)
 
-        found, boxes = 0, Boxes()
+        boxes = Boxes()
         whole = render_page(page, RENDER_DPI)
         scale = 72 / RENDER_DPI
         for area in areas:
@@ -1366,13 +1377,8 @@ class PDFRedactor:
             picture = whole.crop((*corner, *(round(v / scale) for v in area.br)))
             words = [(word, (x0 + corner[0], y0 + corner[1], x1 + corner[0], y1 + corner[1]))
                      for word, (x0, y0, x1, y1) in _ocr_words(picture)]
-            found += self._match_and_redact_ocr_words(boxes, words, items, page_num=page.number + 1)
-        for box in boxes:
-            page.add_redact_annot(
-                fitz.Rect(box) * fitz.Matrix(scale, scale) * page.derotation_matrix, fill=(0, 0, 0))
-        if boxes:
-            self._apply_queued(page)
-        return found
+            self._match_and_redact_ocr_words(boxes, words, items, page_num=page.number + 1)
+        return [fitz.Rect(box) * fitz.Matrix(scale, scale) * page.derotation_matrix for box in boxes]
 
     # ── Signature detection ────────────────────────────────────────────
 

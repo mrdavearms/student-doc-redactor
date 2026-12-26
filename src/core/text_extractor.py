@@ -403,7 +403,7 @@ class TextExtractor:
             print(f"Page parts could not be drawn: {type(e).__name__}")
             draft['regions_known'] = False
             return
-        for region in regions + together:
+        for number, region in enumerate(regions + together):
             spot = tuple(round(v * 300 / 72) for v in region)
             picture = image.crop(spot)
             if self._is_plain(picture):
@@ -415,7 +415,7 @@ class TextExtractor:
             key = hashlib.sha256(repr(picture.size).encode() + picture.tobytes()).digest()
             # Read together only for what it says: each must answer for itself.
             draft['read'].append(key)
-            if region not in together:
+            if number < len(regions):
                 draft['regions'].append((key, spot))
             if key not in self._region_words:
                 self._region_words[key] = None
@@ -489,6 +489,8 @@ class TextExtractor:
         """Whether every region gave OCR a word it is sure of. In doubt, no."""
         if not draft['regions_known'] or draft['not_readable']:
             return False
+        if any(self._region_words.get(key) is None for key in draft['read']):
+            return False   # reading it failed, joined areas included
         if page_words is not None and not page_words and not (
                 draft['text'].strip() or draft['page_plain']):
             return False
