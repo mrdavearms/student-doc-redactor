@@ -533,9 +533,9 @@ class PIIDetector:
             matches.extend(self._detect_organisation_names(line, page_num, line_num))
 
             # Detect NDIS, ABN, passport numbers
-            matches.extend(self._detect_ndis(line, page_num, line_num))
-            matches.extend(self._detect_abn(line, page_num, line_num))
-            matches.extend(self._detect_passport(line, page_num, line_num))
+            matches.extend(self._detect_ndis(line, page_num, line_num, lines, line_idx))
+            matches.extend(self._detect_abn(line, page_num, line_num, lines, line_idx))
+            matches.extend(self._detect_passport(line, page_num, line_num, lines, line_idx))
 
         # Whole text, not line by line: the label and number can be split.
         matches.extend(self._detect_student_number(text, lines, page_num))
@@ -769,7 +769,30 @@ class PIIDetector:
                             ))
         return matches
 
-    def _detect_ndis(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
+    def _value_in_next_cell(self, pattern: str, category: str, confidence: float,
+                            page_num: int, line_num: int, lines, line_idx) -> List[PIIMatch]:
+        """
+        A label that ends its line and a number that starts the next, or the
+        one after a single empty line: two cells of a table.
+        """
+        if lines is None or line_idx is None:
+            return []
+        line = lines[line_idx]
+        below = line_idx + 1
+        if below < len(lines) and not lines[below].strip():
+            below += 1
+        if below >= len(lines):
+            return []
+        for m in re.finditer(pattern, f"{line}\n{lines[below]}"):
+            if m.start() < len(line) < m.start(1):
+                start = m.start(1) - len(line) - 1
+                return [PIIMatch(
+                    text=m.group(1), category=category, confidence=confidence,
+                    page_num=page_num, line_num=line_num + below - line_idx,
+                    context=self._get_context(lines[below], start, start + len(m.group(1))))]
+        return []
+
+    def _detect_ndis(self, line: str, page_num: int, line_num: int, lines=None, line_idx=None) -> List[PIIMatch]:
         """Detect NDIS participant numbers (9 digits with keyword)."""
         matches = []
         for m in re.finditer(self.NDIS_PATTERN, line):
@@ -778,9 +801,10 @@ class PIIDetector:
                 page_num=page_num, line_num=line_num,
                 context=self._get_context(line, m.start(), m.end())
             ))
-        return matches
+        return matches or self._value_in_next_cell(
+            self.NDIS_PATTERN, "NDIS number", 0.90, page_num, line_num, lines, line_idx)
 
-    def _detect_abn(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
+    def _detect_abn(self, line: str, page_num: int, line_num: int, lines=None, line_idx=None) -> List[PIIMatch]:
         """Detect Australian Business Numbers (11 digits with keyword)."""
         matches = []
         for m in re.finditer(self.ABN_PATTERN, line):
@@ -789,9 +813,10 @@ class PIIDetector:
                 page_num=page_num, line_num=line_num,
                 context=self._get_context(line, m.start(), m.end())
             ))
-        return matches
+        return matches or self._value_in_next_cell(
+            self.ABN_PATTERN, "ABN", 0.90, page_num, line_num, lines, line_idx)
 
-    def _detect_passport(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
+    def _detect_passport(self, line: str, page_num: int, line_num: int, lines=None, line_idx=None) -> List[PIIMatch]:
         """Detect passport numbers (letter + 7 digits with keyword)."""
         matches = []
         for m in re.finditer(self.PASSPORT_PATTERN, line):
@@ -800,7 +825,8 @@ class PIIDetector:
                 page_num=page_num, line_num=line_num,
                 context=self._get_context(line, m.start(), m.end())
             ))
-        return matches
+        return matches or self._value_in_next_cell(
+            self.PASSPORT_PATTERN, "Passport number", 0.65, page_num, line_num, lines, line_idx)
 
     def _detect_contextual_names(self, line: str, page_num: int, line_num: int, lines=None, line_idx=None) -> List[PIIMatch]:
         """Detect names appearing after contextual keywords"""

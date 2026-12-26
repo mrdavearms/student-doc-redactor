@@ -159,3 +159,153 @@ def test_a_line_that_only_ocr_saw_is_kept():
     own = "Literacy: Jane\nVSN 123456789"
     read = "Literacy: Jane\nLi\n\nVSN 123456788\nVSN 123456789"
     assert TextExtractor._with_own_text(own, read) == own + "\nLi\nVSN 123456788"
+
+
+# ── A line is a repeat only of one line, exactly ────────────────────────
+
+@pytest.mark.parametrize("own,read", [
+    ("Medicare\n2123 45670 1", "Medicare 2123 45670 1"),     # label and number together
+    ("VSN 123456789", "VSN 123-456-789"),
+    ("Jane\nCitizen", "Jane Citizen"),
+    ("Literacy", "Li"),
+])
+def test_a_line_that_differs_from_every_one_line_is_kept(own, read):
+    assert TextExtractor._with_own_text(own, read) == own + "\n" + read
+
+
+def test_a_repeat_of_part_of_one_line_is_not():
+    own = "Student:  Jane Citizen, Year 5\nx"
+    assert TextExtractor._with_own_text(own, "Jane Citizen,\nStudent: Jane  Citizen, Year 5") == own
+
+
+# ── Labels in one cell, values in the next ──────────────────────────────
+
+@pytest.mark.parametrize("label,number,category", [
+    ("NDIS number", "430 123 456", "NDIS number"), ("NDIS:", "430123456", "NDIS number"),
+    ("ABN", "12 345 678 901", "ABN"), ("Passport No.", "PA1234567", "Passport number"),
+])
+@pytest.mark.parametrize("gap", ["\n", "\n\n", "\n  "])
+def test_a_number_in_the_cell_after_its_label(label, number, category, gap):
+    from pii_detector import PIIDetector
+    text = f"Record\n{label}{gap}{number}\nYear 5"
+    found = [(m.text, m.line_num) for m in PIIDetector("Jane Citizen").detect_pii_in_text(text, 1)
+             if m.category == category]
+    assert found == [(number, text[:text.index(number)].count("\n") + 1)]
+
+
+def test_a_number_further_on_is_not_the_labels():
+    from pii_detector import PIIDetector
+    for text in ("NDIS plan\n430 123 456", "ABN\nSee below\n12 345 678 901",
+                 "Passport\n\n\nPA1234567", "NDIS\nroom 430 123 456"):
+        assert not [m for m in PIIDetector("Jane Citizen").detect_pii_in_text(text, 1)
+                    if m.category in ("NDIS number", "ABN", "Passport number")], text
+
+
+# ── A picture OCR found nothing in ──────────────────────────────────────
+
+LONG = "The reading program continued across the whole of term three this year."
+
+
+def _page(path, text, *pictures):
+    """`pictures` are (words, width in points); each is a third as high."""
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((60, 60), text)
+    y = 90
+    for words, width in pictures:
+        page.insert_image(fitz.Rect(60, y, 60 + width, y + width / 3), stream=text_png(
+            words, width=900, height=300, at=(60, 100)))
+        y += width / 3 + 20
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+@needs_tesseract
+@pytest.mark.parametrize("text", ["Jane Citizen", LONG], ids=["short page", "long page"])
+class TestPictures:
+
+    def _empty(self, path, ocr=EMPTY_OCR):
+        return _extract(path, ocr)["ocr_empty_pages"]
+
+    def test_a_large_one_with_something_on_it(self, tmp_path, text):
+        assert self._empty(_page(tmp_path / "a.pdf", text, ("Zorro", 450))) == [1]
+
+    def test_one_of_two(self, tmp_path, text):
+        """Only the second cannot be read; the first says nothing about it."""
+        import pytesseract
+        real, scribble = pytesseract.image_to_data, []
+
+        def ocr(img, **kw):
+            answer = real(img, **kw)
+            words = "".join(answer["text"])
+            if "Zorro" in words and "Fenwick" not in words:
+                scribble.append(1)
+                return EMPTY_OCR
+            for i, word in enumerate(answer["text"]):   # the page as a whole
+                if "Zorro" in word:
+                    answer["text"][i] = ""
+            return answer
+        path = _page(tmp_path / "a.pdf", text, ("Fenwick", 450), ("Zorro", 440))
+        with patch("text_extractor.pytesseract.image_to_data", side_effect=ocr):
+            result = TextExtractor().extract_text_from_pdf(path)
+        assert scribble and result["ocr_empty_pages"] == [1]
+
+    def test_an_empty_one_or_a_logo(self, tmp_path, text):
+        assert self._empty(_page(tmp_path / "a.pdf", text, ("", 450))) == []
+        assert self._empty(_page(tmp_path / "b.pdf", text, ("Zorro", 120))) == []
+
+    def test_one_that_was_read(self, tmp_path, text):
+        assert self._empty(_page(tmp_path / "a.pdf", text, ("Zorro", 450)), None) == []
+
+
+# ── What counts as empty paper ──────────────────────────────────────────
+
+def _scan_of(path, draw):
+    from PIL import Image, ImageDraw
+    import io
+    img = Image.new("L", (1240, 1754), 255)
+    draw(img, ImageDraw.Draw(img))
+    out = io.BytesIO()
+    img.save(out, format="PNG")
+    make_image_only_pdf(path, out.getvalue())
+    return path
+
+
+def _small_pale(size, shade):
+    from PIL import ImageFont
+    return lambda img, d: d.text((300, 900), "Jo Li", fill=shade, font=ImageFont.load_default(size=size))
+
+
+@pytest.mark.parametrize("size,shade", [(12, 170), (14, 205), (20, 225), (48, 0)])
+def test_a_short_pale_name_is_not_empty_paper(tmp_path, size, shade):
+    path = _scan_of(tmp_path / "a.pdf", _small_pale(size, shade))
+    assert _extract(path, EMPTY_OCR)["ocr_empty_pages"] == [1]
+
+
+def test_a_pale_name_on_grey_paper(tmp_path):
+    def draw(img, d):
+        img.paste(200, (0, 0, *img.size))
+        _small_pale(16, 170)(img, d)
+    assert _extract(_scan_of(tmp_path / "a.pdf", draw), EMPTY_OCR)["ocr_empty_pages"] == [1]
+
+
+@pytest.mark.parametrize("kind", ["redact", "deidentify"])
+def test_specks_on_an_empty_scan_never_fail_the_run(tmp_path, kind):
+    import random
+    rng = random.Random(1)
+
+    def draw(img, d):
+        for _ in range(400):
+            img.putpixel((rng.randrange(1240), rng.randrange(1754)), rng.randrange(120, 240))
+    path = _scan_of(tmp_path / "a.pdf", draw)
+    r = _run(kind, tmp_path, path, _detect(path, EMPTY_OCR))
+    assert r.success, r.verification_failures
+
+
+def test_on_a_page_of_text_the_message_is_about_the_picture(tmp_path):
+    path = _page(tmp_path / "a.pdf", LONG, ("Zorro", 450))
+    r = _run("deidentify", tmp_path, path, _detect(path, EMPTY_OCR))
+    assert r.not_fully_checked and r.unread_pages == [1]
+    [warning] = [w for w in r.ocr_warnings if "Not fully checked" in w]
+    assert "a picture on page 1 could not be read" in warning

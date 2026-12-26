@@ -14,6 +14,7 @@ from contextlib import closing
 import fitz  # PyMuPDF
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+import numpy as np
 import pytesseract
 from PIL import Image
 import io
@@ -156,6 +157,17 @@ def _normalise_text(text: str) -> str:
     return text
 
 
+def _is_straight(item: tuple) -> bool:
+    """A box, or a line straight across or down: the borders of a table."""
+    return item[0] == 're' or item[0] == 'l' and (
+        abs(item[1].x - item[2].x) < 0.5 or abs(item[1].y - item[2].y) < 0.5)
+
+
+# The share of a page from which a picture OCR finds no words in is reported.
+# A crest 5 cm square is 4% of an A4 page.
+LARGE_PICTURE = 0.05
+
+
 class TextExtractor:
     """Extracts text from PDF documents with OCR support"""
 
@@ -173,6 +185,8 @@ class TextExtractor:
         # this it is OCR'd once per page instead of once per document.
         # None means the image could not be read, which is not the same as "".
         self._image_ocr_cache: Dict[int, Optional[str]] = {}
+        # Whether a picture is empty paper, by xref, for the same document.
+        self._blank_pictures: Dict[int, bool] = {}
 
     def _check_tesseract(self) -> bool:
         """Check if Tesseract is installed and accessible"""
@@ -202,11 +216,11 @@ class TextExtractor:
                 # Pages (1-based) with content nobody could read: OCR failed,
                 # timed out or was not available. Never treat as "no text".
                 'unread_pages': List[int],
-                # The subset whose own text WAS read, but holding a picture
-                # that was not.
+                # Pages whose own text WAS read, but holding a picture that
+                # was not, or in which OCR found nothing.
                 'unread_image_pages': List[int],
                 # Pages with something to see where OCR answered but found no
-                # words: handwriting, say, or a very poor scan. Not checked
+                # words: handwriting, a photo, a very poor scan. Not checked
                 # either (services/unchecked.py counts them as unread).
                 'ocr_empty_pages': List[int]
             }
@@ -220,6 +234,7 @@ class TextExtractor:
             'ocr_empty_pages': []
         }
         self._image_ocr_cache = {}
+        self._blank_pictures = {}
 
         try:
             with fitz.open(str(pdf_path)) as doc:
@@ -246,9 +261,11 @@ class TextExtractor:
 
                     if page_data['method'] == 'ocr':
                         result['ocr_pages'].append(page_num)
-                        if not read_pages[page_num][0].strip() and (
-                                draft['text'].strip() or not self._looks_blank(doc[page_num - 1])):
-                            result['ocr_empty_pages'].append(page_num)
+                    if self._found_nothing(doc, page_num, draft, page_data,
+                                           read_pages.get(page_num)):
+                        result['ocr_empty_pages'].append(page_num)
+                        if page_data['method'] == 'native' and not page_data.get('image_unread'):
+                            result['unread_image_pages'].append(page_num)
                     if page_data['method'] == 'unread':
                         result['unread_pages'].append(page_num)
                     elif page_data.get('image_unread'):
@@ -280,7 +297,6 @@ class TextExtractor:
                     print(f"OCR error on page {page_num}: {type(e).__name__}")
                 else:
                     yield ('page', page_num), image
-                continue
             for xref in draft['image_xrefs']:
                 if not self.tesseract_available or xref in self._image_ocr_cache:
                     continue
@@ -319,13 +335,22 @@ class TextExtractor:
             native = self._is_all_text(page, text)
         draft = {'text': text, 'blocks': blocks, 'native': native,
                  'needs_ocr': not native and self.tesseract_available,
-                 'image_xrefs': [], 'images_listed': True, 'unread': False}
+                 'image_xrefs': [], 'images_listed': True, 'unread': False,
+                 'pictures': []}
+        try:
+            draft['pictures'] = self._large_pictures(page)
+        except Exception:
+            draft['pictures'] = [0]   # cannot be told: one that nothing can read
         if native:
             try:
                 draft['image_xrefs'] = [i[0] for i in page.get_images(full=True)]
             except Exception:
                 draft['images_listed'] = False
-        else:
+        elif text.strip() and len(draft['pictures']) > 1:
+            # Read one by one as well: reading the page as a whole does not
+            # say which of them gave nothing.
+            draft['image_xrefs'] = [xref for xref in draft['pictures'] if xref]
+        if not native:
             # If it is not OCR'd, that matters only when the page has something
             # a text layer cannot hold: a short title page was read in full, a
             # scan was not.
@@ -380,12 +405,14 @@ class TextExtractor:
         if not own.strip():
             return ocr_text
 
-        def words(text):
-            return f" {' '.join(re.findall(r'\w+', text))} "
+        def words(line):
+            return f" {' '.join(line.split())} "
 
-        known = words(own)
+        # One line against one line, exactly: a label and number that OCR put
+        # side by side may be found only that way.
+        known = [words(line) for line in own.split("\n")]
         extra = [line for line in ocr_text.split("\n")
-                 if line.strip() and words(line) not in known]
+                 if line.strip() and not any(words(line) in k for k in known)]
         return "\n".join([own.rstrip(), *extra])
 
     @staticmethod
@@ -402,27 +429,88 @@ class TextExtractor:
                     a[1] != fitz.PDF_ANNOT_WIDGET for a in page.annot_xrefs()):
                 return False
             drawn = [item for d in page.get_drawings() for item in d['items']]
-            return len(drawn) <= 100 and all(
-                item[0] == 're' or item[0] == 'l' and (
-                    abs(item[1].x - item[2].x) < 0.5 or abs(item[1].y - item[2].y) < 0.5)
-                for item in drawn)
+            return len(drawn) <= 100 and all(_is_straight(item) for item in drawn)
         except Exception:
             return False
 
+    def _large_pictures(self, page: fitz.Page) -> List[int]:
+        """
+        The xref of every picture covering LARGE_PICTURE of the page or more, 0
+        for one stored in the page itself. Smaller ones are taken for logos: a
+        crest on every page of a report must not mark all of it unchecked.
+        """
+        def large(info):
+            shown = fitz.Rect(info['bbox']) & page.rect
+            return shown.is_valid and abs(shown) >= LARGE_PICTURE * abs(page.rect)
+
+        if not any(large(info) for info in page.get_image_info()):
+            return []   # the cheap question first: xrefs=True reads every picture
+        return list(dict.fromkeys(
+            info['xref'] for info in page.get_image_info(xrefs=True) if large(info)))
+
+    def _found_nothing(self, doc: fitz.Document, page_num: int, draft: Dict, page_data: Dict,
+                       ocr: Optional[Tuple[str, float]]) -> bool:
+        """
+        Whether something on the page could hold words and OCR found none. What
+        the page's own text says is no answer to that. In doubt, yes.
+        """
+        page = doc[page_num - 1]
+        own = draft['text'].strip()
+        if page_data['method'] == 'ocr' and not own:
+            return not ocr[0].strip() and not self._looks_blank(lambda: render_page(page, 150))
+        if page_data['method'] == 'unread':
+            return False   # already reported
+        pictures = draft['pictures']
+        if page_data['method'] == 'ocr' and len(pictures) < 2:
+            # The page was read as one picture: did that add anything?
+            if page_data['text'].strip() != own:
+                return False
+            if not pictures:
+                return self._large_drawing(page)
+            return not self._picture_is_blank(doc, pictures[0])
+        return any(not self._image_ocr_cache.get(xref) and not self._picture_is_blank(doc, xref)
+                   for xref in pictures)
+
     @staticmethod
-    def _looks_blank(page: fitz.Page) -> bool:
-        """Whether a scanned page is empty paper, give or take a few specks."""
+    def _large_drawing(page: fitz.Page) -> bool:
+        """Whether curves and slanted lines, which could be letters or
+        handwriting, take up LARGE_PICTURE of the page together."""
         try:
-            shades = render_page(page, 72).convert("L").histogram()
+            covered = fitz.Rect()
+            for drawing in page.get_drawings():
+                if not all(_is_straight(item) for item in drawing['items']):
+                    covered |= drawing['rect']
+            return abs(covered & page.rect) >= LARGE_PICTURE * abs(page.rect)
+        except Exception:
+            return True
+
+    def _picture_is_blank(self, doc: fitz.Document, xref: int) -> bool:
+        if xref not in self._blank_pictures:
+            self._blank_pictures[xref] = bool(xref) and self._looks_blank(
+                lambda: Image.open(io.BytesIO(doc.extract_image(xref)['image'])))
+        return self._blank_pictures[xref]
+
+    @staticmethod
+    def _looks_blank(picture: Callable[[], Image.Image]) -> bool:
+        """
+        Whether a picture is empty paper. Marks count when they stand out from
+        the paper's own shade and grain and lie close together, as the strokes
+        of a letter do: specks are scattered. In doubt it is not blank.
+        """
+        try:
+            image = picture().convert("L")
+            if max(image.size) > 2500:
+                image.thumbnail((2500, 2500))
+            shades = np.asarray(image, dtype=np.int16)
+            away = np.abs(shades - int(np.median(shades)))
+            marked = away > max(8, 4 * float(np.median(away)))
+            high, wide = (n - n % 8 for n in marked.shape)
+            if not high or not wide:
+                return False
+            squares = marked[:high, :wide].reshape(high // 8, 8, wide // 8, 8).sum(axis=(1, 3))
+            return int((squares >= 6).sum()) < 2
         except Exception:
             return False
-        total, seen, paper = sum(shades), 0, 0
-        for paper, count in enumerate(shades):
-            seen += count
-            if seen * 2 >= total:
-                break   # the middle shade is the paper's
-        marked = sum(n for shade, n in enumerate(shades) if abs(shade - paper) > 48)
-        return marked <= total * 0.0002
 
     @staticmethod
     def _has_graphics(page: fitz.Page) -> bool:
