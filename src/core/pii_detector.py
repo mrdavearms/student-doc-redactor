@@ -376,7 +376,7 @@ class PIIDetector:
         r'(?![A-Za-z0-9])(?![,./\-\u2010-\u2015]\d)'
     )
     # The same label as the heading of a column, and what parts two columns.
-    _VSN_LABEL = (r'(?:VSN|V\.S\.N\.?|(?:Victorian\s+)?Student\s*(?:Number|No\.?|I\.?D\.?|\#))'
+    _VSN_LABEL = (r'(?:VSNs?|V\.S\.N\.?|(?:Victorian\s+)?Student\s*(?:Numbers?|No\.?|I\.?D\.?s?|\#))'
                   r'(?:\s*\(\s*V\.?S\.?N\.?\s*\))?')
     _COLUMN = re.compile(r'\s*\|\s*|\s*[\t\u2028]\s*|[^\S\n]{2,}')
     # Other headings, for text with one cell to a line, or a scan where a
@@ -736,8 +736,8 @@ class PIIDetector:
             line_idx = text.count('\n', 0, start)
             column = start - (text.rfind('\n', 0, start) + 1)
             line = lines[line_idx]
-            end = next((e for s, e in self._nine_digit_runs(line) if s <= column < e),
-                       column + len(m.group('vsn')))
+            end = max((e for s, e in self._nine_digit_runs(line) if s <= column < e),
+                      default=column + len(m.group('vsn')))
             # "123 456 789 0" is a longer number, not a VSN and a stray digit.
             # A date or time in the next column does not count.
             # Nor does "10 years", which a scan leaves one space away.
@@ -759,20 +759,28 @@ class PIIDetector:
     def _nine_digit_runs(line: str) -> List[Tuple[int, int]]:
         """
         Where a line holds something shaped like a student number. Readings
-        that share digits are one: "100 234 567 891" can be read two ways, and
-        taking either would leave part of the other.
+        that share digits, as in "100 234 567 891", are given as one span, so
+        no digit is left behind, and also as the first and the last reading,
+        so the number is found where it stands alone elsewhere.
         """
-        runs: List[List[int]] = []
+        groups: List[List[Tuple[int, int]]] = []
         for m in re.finditer(
                 rf'(?<![A-Za-z0-9])(?<!\d[,./])(?<!\+61[^\S\n])(?=({NINE_DIGITS})(?![A-Za-z0-9])(?![,./]\d))', line):
-            if runs and m.start(1) < runs[-1][1]:
-                runs[-1][1] = max(runs[-1][1], m.end(1))
+            if groups and m.start(1) < groups[-1][-1][1]:
+                groups[-1].append(m.span(1))
             else:
-                runs.append([m.start(1), m.end(1)])
-        # A hyphen and more digits make it part of a longer number.
-        return [(start, end) for start, end in runs
-                if not re.search(r'\d[\-\u2010-\u2015]$', line[:start])
-                and not re.match(r'[\-\u2010-\u2015]\d', line[end:])]
+                groups.append([m.span(1)])
+
+        def whole(start, end):
+            """A hyphen and more digits make it part of a longer number."""
+            return not (re.search(r'\d[\-\u2010-\u2015]$', line[:start])
+                        or re.match(r'[\-\u2010-\u2015]\d', line[end:]))
+
+        found = set()
+        for group in groups:
+            span = (group[0][0], group[-1][1])
+            found |= {span, group[0], group[-1]} if whole(*span) else {r for r in group if whole(*r)}
+        return sorted(found)
 
     def _is_student_number_heading(self, lines: list, at: int) -> bool:
         """Whether a line heads a column of student numbers. Prose that only

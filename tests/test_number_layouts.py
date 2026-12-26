@@ -100,9 +100,22 @@ def test_a_row_with_two_candidates():
 
 
 def test_a_class_number_before_it_is_part_of_one_item():
-    """Two readings that share digits are one item, so none is left behind."""
+    """One item covers every digit, so none is left behind. The number at each
+    end is offered as well, to find it where it stands alone elsewhere."""
     text = "Year VSN Name\n5 123 456 789 Jane\n100 234 567 891 Mei"
-    assert _numbers(text) == ["123 456 789", "100 234 567 891"]
+    assert _numbers(text) == ["123 456 789", "100 234 567", "100 234 567 891", "234 567 891"]
+
+
+@pytest.mark.parametrize("row", ["Jane 123 456 789 105-98", "5-100 123 456 789 Jane"])
+def test_a_hyphenated_number_beside_it_does_not_hide_it(row):
+    assert _numbers(f"Name VSN Score\n{row}") == ["123 456 789"]
+
+
+@pytest.mark.parametrize("label", ["Student Numbers", "Student IDs", "VSNs"])
+@pytest.mark.parametrize("layout", ["{} | Name\n123456789 | Jane", "Name\n{}\nJane\n123456789",
+                                    "Name {} Year\nJane 123456789 5"])
+def test_plural_headings(label, layout):
+    assert _numbers(layout.format(label)) == ["123456789"]
 
 
 @pytest.mark.parametrize("text", [
