@@ -1,0 +1,114 @@
+name: Use the real app
+
+# Builds the packaged app as release.yml does, publishes nothing, then uses it
+# as a person would on made-up documents and keeps screenshots of every screen
+# (scripts/app_drive.mjs). It runs here so no window opens on Dave's Mac. The
+# build steps mirror build-mac and build-windows in release.yml, so change them
+# together.
+on:
+  push:
+    branches: ['excellence/integration']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-drive-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  drive:
+    name: Use the app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            python: bundled-python/bin/python3
+            app: desktop/release/mac-arm64/Redaction Tool.app/Contents/MacOS/Redaction Tool
+          - os: windows-latest
+            python: bundled-python/python.exe
+            app: desktop/release/win-unpacked/Redaction Tool.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Tesseract and LibreOffice (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          brew install tesseract
+          brew install --cask libreoffice
+
+      # No LibreOffice here on purpose: this is what a school PC without it sees.
+      - name: Install Tesseract (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install tesseract -y --no-progress
+          echo 'C:\Program Files\Tesseract-OCR' >> "$GITHUB_PATH"
+
+      - name: Bundle Python + Tesseract (Mac)
+        if: runner.os == 'macOS'
+        run: bash scripts/bundle-python-mac.sh
+
+      - name: Bundle Python + Tesseract (Windows)
+        if: runner.os == 'Windows'
+        run: pwsh -File scripts/bundle-python-win.ps1
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build the app (never publish)
+        working-directory: desktop
+        run: |
+          npm run build
+          npx electron-builder --dir --publish never
+
+      - name: Check the Mac signature
+        if: runner.os == 'macOS'
+        run: |
+          codesign -dv --verbose=2 "desktop/release/mac-arm64/Redaction Tool.app" 2>&1 | tee signature.txt
+          grep -q 'Identifier=au.com.antigravity.redaction-tool' signature.txt
+          grep -q 'flags=0x10002(adhoc,runtime)' signature.txt
+
+      # Outside the app's own Python, so nothing is added to what was built.
+      - name: Make the documents
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          "${{ matrix.python }}" -m pip install --quiet --target drive-packages httpx
+          PYTHONPATH=drive-packages "${{ matrix.python }}" scripts/app_drive_files.py make drive-docs
+
+      - name: Use the app
+        run: node scripts/app_drive.mjs "${{ matrix.app }}" drive-docs drive-shots
+
+      - name: Check what it made
+        if: always()
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONUTF8: '1'
+        run: PYTHONPATH=drive-packages "${{ matrix.python }}" scripts/app_drive_files.py check drive-docs
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-drive-${{ runner.os }}
+          path: drive-shots
+          retention-days: 14
