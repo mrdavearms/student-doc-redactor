@@ -48,7 +48,7 @@ export default function FailedDocumentsNotice({ failed = [], files }: FailedDocu
     >
       <p>
         These files were skipped. They are not in the review below and no output
-        will be produced for them — do not share them until they have been checked.
+        will be produced for them. Do not share them until they have been checked.
       </p>
       <ul className="mt-2 space-y-1">
         {failed.map((f) => (

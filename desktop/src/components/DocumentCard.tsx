@@ -35,7 +35,7 @@ function statusOf(d: DocumentResult): Status {
   if (!isConfirmedChecked(d)) return { tone: 'warning', label: 'Not confirmed', Icon: CircleHelp, ink: 'text-warning' };
   if (d.name_may_be_in_file_name) return { tone: 'warning', label: 'Check the file name', Icon: TriangleAlert, ink: 'text-warning' };
   if (earlierOutput(d)) return { tone: 'warning', label: 'Similar file present', Icon: TriangleAlert, ink: 'text-warning' };
-  if (scanMessages(d).length > 0) return { tone: 'warning', label: 'Read the scanned pages', Icon: TriangleAlert, ink: 'text-warning' };
+  if (scanMessages(d).length > 0) return { tone: 'warning', label: 'Look at the pictures', Icon: TriangleAlert, ink: 'text-warning' };
   if (d.items_redacted === 0) return { tone: 'warning', label: 'Nothing removed', Icon: TriangleAlert, ink: 'text-warning' };
   return { tone: 'success', label: 'Checked', Icon: CircleCheck, ink: 'text-success' };
 }

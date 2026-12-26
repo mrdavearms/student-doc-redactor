@@ -64,7 +64,7 @@ export default function UpdateBanner({ updateState, onRestart, onDismiss, onDown
                   updateState.percent > 0 ? ` ${updateState.percent}%` : ''
                 }`}
               {updateState.status === 'ready' &&
-                `Update ready${updateState.version ? ` — v${updateState.version}` : ''}. Restart the app to install it.`}
+                `Update ready${updateState.version ? `: v${updateState.version}` : ''}. Restart the app to install it.`}
               {updateState.status === 'up-to-date' && "You're up to date."}
               {updateState.status === 'error' && updateState.message}
             </span>

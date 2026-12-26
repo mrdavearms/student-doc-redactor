@@ -106,8 +106,8 @@ function TabAbout({ openLink, updateState, onCheckForUpdates }: {
       case 'up-to-date':  return 'You\'re up to date ✓';
       case 'available':   return 'Download update';
       case 'downloading': return `Downloading… ${updateState.percent > 0 ? updateState.percent + '%' : ''}`;
-      case 'ready':       return 'Update ready — see banner above';
-      case 'error':       return 'Check failed — try again';
+      case 'ready':       return 'Update ready: see the banner above';
+      case 'error':       return 'Check failed. Try again';
       default:            return 'Check for Updates';
     }
   };
@@ -147,7 +147,7 @@ function TabAbout({ openLink, updateState, onCheckForUpdates }: {
       </div>
       <div className="flex items-center justify-between gap-3 rounded-control border border-line bg-paper p-3">
         <p>
-          Version <span className="font-semibold">{appVersion || '—'}</span>
+          Version <span className="font-semibold">{appVersion || 'not known'}</span>
         </p>
         <Button size="sm" onClick={onActionClick} disabled={checkButtonDisabled}>
           <RefreshCw size={14} aria-hidden="true" className={updateState.status === 'checking' ? 'animate-spin' : ''} />

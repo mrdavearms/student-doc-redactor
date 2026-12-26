@@ -27,6 +27,7 @@ export function readCleanText(reply: CleanTextResult) {
       leftoverCount: leftovers === null ? null : leftovers.length,
       // Counts only: the names themselves never go in the store (rule 63).
       possibleNameCount: possibleNames === null ? null : possibleNames.length,
+      checkByEye: reply.check_by_eye !== false,
     },
   };
 }

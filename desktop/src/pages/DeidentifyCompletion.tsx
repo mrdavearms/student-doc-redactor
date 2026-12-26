@@ -161,7 +161,7 @@ export default function DeidentifyCompletion() {
 
       <LogPanel
         title="De-identification log"
-        help="A record of what was replaced and where. It lists the labels only — never the real names — so it is safe to keep alongside your documents."
+        help="A record of what was replaced and where. It lists the labels only, never the real names, so it is safe to keep alongside your documents."
         content={r.log_content}
       />
       <LiveRegion message={copied ? 'Text copied.' : ''} />

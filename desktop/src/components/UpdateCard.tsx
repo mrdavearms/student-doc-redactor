@@ -56,7 +56,7 @@ export default function UpdateCard({
     status === 'ready'
       ? 'The update is downloaded. Restarting takes a few seconds and reopens the app for you.'
       : status === 'downloading'
-      ? 'You can keep working — we’ll let you know the moment it’s ready to install.'
+      ? 'You can keep working. We’ll let you know the moment it’s ready to install.'
       : status === 'available'
       ? 'Keeping up to date means the latest detection improvements and fixes.'
       : updateState.message;

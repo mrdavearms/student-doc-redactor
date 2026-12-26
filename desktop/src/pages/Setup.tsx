@@ -128,7 +128,7 @@ export default function Setup() {
         ) : (
           <>
             <Button variant="quiet" onClick={() => navigateTo('mode_selection')}>
-              {canContinue ? 'Continue without it' : 'Skip for now — I only have PDFs'}
+              {canContinue ? 'Continue without it' : 'Skip for now, I only have PDFs'}
             </Button>
             <Button loading={checking} onClick={handleCheckAgain}>
               {!checking && <RefreshCw size={16} aria-hidden="true" />}

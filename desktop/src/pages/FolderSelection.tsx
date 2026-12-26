@@ -78,9 +78,9 @@ export default function FolderSelection() {
       if (ok) {
         setFileProblem(null);
       } else if (!res.exists || !res.is_file) {
-        setFileProblem('Document not found — check the path');
+        setFileProblem('Document not found. Check the path');
       } else {
-        setFileProblem('That file type is not supported — choose a PDF or Word document');
+        setFileProblem('That file type is not supported. Choose a PDF or Word document');
       }
     } catch (e) {
       if (mine !== latestCheck.current) return;
@@ -88,7 +88,7 @@ export default function FolderSelection() {
         useStore.getState().setBackendReachable(false);
         setUnanswered(true);
       } else {
-        setFileProblem('Document not found — check the path');
+        setFileProblem('Document not found. Check the path');
       }
     } finally {
       if (mine === latestCheck.current) setValidating(false);
@@ -293,7 +293,7 @@ export default function FolderSelection() {
                 key="folder"
                 label="Folder"
                 help="The folder that holds the documents. Choose it, or type its full location."
-                error={!validating && !unanswered && folderPath && !folderValid ? 'Folder not found — check the path' : undefined}
+                error={!validating && !unanswered && folderPath && !folderValid ? 'Folder not found. Check the path' : undefined}
               >
                 <div className="flex gap-2">
                   <TextInput

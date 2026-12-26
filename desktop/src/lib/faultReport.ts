@@ -91,7 +91,7 @@ export function buildFaultReportUrl(ctx: FaultContext): string {
   const body = [
     'Hi Dave,',
     '',
-    'The Redaction Tool hit a problem. Details below — please describe what',
+    'The Redaction Tool hit a problem. Details below. Please describe what',
     'you were doing when it happened:',
     '',
     '(your description here)',

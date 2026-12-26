@@ -112,5 +112,6 @@ describe('pasteVerdict', () => {
     expect(pasteVerdict({ ...ok, possibleNames: 1 }).tone).toBe('warning');
     expect(pasteVerdict({ ...ok, possibleNames: null }).tone).toBe('warning');
     expect(pasteVerdict({ ...ok, replacements: 0 }).tone).toBe('warning');
+    expect(pasteVerdict({ ...ok, checkByEye: true }).tone).toBe('warning');
   });
 });

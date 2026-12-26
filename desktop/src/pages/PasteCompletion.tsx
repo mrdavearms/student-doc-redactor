@@ -76,10 +76,10 @@ export default function PasteCompletion() {
     return <PageHeader title="Not finished" lead="Processing not complete." />;
   }
 
-  const { text, replacements, leftoverCount } = display;
-  const verdict = pasteVerdict({ leftovers: leftoverCount, possibleNames: nameCount, replacements });
+  const { text, replacements, leftoverCount, checkByEye } = display;
+  const verdict = pasteVerdict({ leftovers: leftoverCount, possibleNames: nameCount, replacements, checkByEye });
   // Something may still show, or the app could not tell.
-  const unverified = leftoverCount !== 0 || nameCount !== 0;
+  const unverified = leftoverCount !== 0 || nameCount !== 0 || checkByEye;
 
   const copyMain = async () => {
     try {
@@ -152,8 +152,21 @@ export default function PasteCompletion() {
     items.push({
       id: 'names',
       level: 'warning',
-      title: 'These still look like names — check before you share',
+      title: 'These still look like names. Check before you share',
       children: <p>{leftover_name_warnings.map((n) => `"${n}"`).join(', ')}</p>,
+    });
+  }
+  if (checkByEye) {
+    items.push({
+      id: 'spelt-out',
+      level: 'warning',
+      title: 'A name may be spelt out letter by letter',
+      children: (
+        <p>
+          The app found spaced-out letters, or a name split over two lines, that may be a name you
+          selected. It could not tell, so it left them alone. Look for them in the text below.
+        </p>
+      ),
     });
   }
   if (replacements === 0) {
@@ -178,7 +191,7 @@ export default function PasteCompletion() {
         title={isDeidentify ? 'Your de-identified text' : 'Your blacked-out text'}
         lead={replacements === null
           ? 'The app could not count what was removed. Read the text below.'
-          : `${replacements} spot${replacements === 1 ? '' : 's'} ${isDeidentify ? 'replaced with a label' : 'blacked out'} in your text.${replacements < selectedCount ? ' A lower number than what you selected is normal — some selected items shared the same text.' : ''}`}
+          : `${replacements} spot${replacements === 1 ? '' : 's'} ${isDeidentify ? 'replaced with a label' : 'blacked out'} in your text.${replacements < selectedCount ? ' A lower number than what you selected is normal: some selected items shared the same text.' : ''}`}
       />
 
       <VerdictLine verdict={verdict} />
@@ -215,7 +228,7 @@ export default function PasteCompletion() {
           <details>
             <summary className="flex cursor-pointer list-none items-center gap-2 rounded-card px-5 py-3 text-base font-semibold text-ink hover:bg-paper">
               <KeyRound size={16} aria-hidden="true" />
-              <span className="flex-1">Name key — keep this private</span>
+              <span className="flex-1">Name key: keep this private</span>
               <span className="text-sm font-normal text-muted">Show or hide</span>
             </summary>
             <div className="space-y-3 px-5 pb-4">

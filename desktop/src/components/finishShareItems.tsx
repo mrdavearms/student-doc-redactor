@@ -115,7 +115,7 @@ export function redactShareItems(
         <p>
           <span className="font-semibold">Your output folder also holds your original documents</span>
           {' '}and <span className="font-semibold">redaction_log.txt</span>, which lists every name
-          that was removed. Don&apos;t share the folder itself — send the individual PDFs.
+          that was removed. Don&apos;t share the folder itself. Send the individual PDFs.
         </p>
       ),
     });
@@ -177,12 +177,13 @@ export function redactShareItems(
     items.push({
       id: 'scanned',
       level: 'warning',
-      title: 'Read the scanned pages',
+      title: 'Look at the scanned pages and pictures',
       children: (
         <>
-          <p>These pages are pictures of text. The app read them as best it could.</p>
+          <p>The app read the words in them as best it could.</p>
           <ul>
-            {r.ocr_warnings.map((w, i) => <li key={i}>{ocrWarningLine(w.filename, w.count)}</li>)}
+            {r.ocr_warnings.map((w, i) => <li key={i}>{ocrWarningLine(w.filename, w.count,
+              r.document_results.find((d) => d.document_name === w.filename)?.ocr_warnings)}</li>)}
           </ul>
           {selectedCommonWord && (
             <p className="mt-1">
@@ -284,7 +285,7 @@ export function deidentifyShareItems(
               different wording: the second says nothing about the file. */}
           {r.verification_failures.some((f) => !verificationCouldNotRun(f.message)) && (
             <p>
-              A name may still be readable in these files — often a scanned page that was
+              A name may still be readable in these files, often a scanned page that was
               misread. Open them and check before pasting anything into an AI tool.
             </p>
           )}
@@ -328,7 +329,7 @@ export function deidentifyShareItems(
       children: (
         <p>
           <span className="font-semibold">Your output folder also holds your original documents.</span>
-          {' '}Don&apos;t share the folder itself — send the individual text files.
+          {' '}Don&apos;t share the folder itself. Send the individual text files.
         </p>
       ),
     });
@@ -387,13 +388,13 @@ export function deidentifyShareItems(
     items.push({
       id: 'scanned',
       level: 'warning',
-      title: 'Scanned pages: read them through',
+      title: 'Look at the scanned pages and pictures',
       children: (
         <ul>
           {scanned.flatMap((d, i) =>
             scanMessages(d).map((w, j) => (
               <li key={`${i}-${j}`}>
-                {d.document_name}: {w.replace('were read by OCR (scanned)', 'are scans, read from the picture')}
+                {d.document_name}: {w}
               </li>
             )))}
         </ul>

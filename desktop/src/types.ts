@@ -266,6 +266,8 @@ export interface CleanTextResult {
   key_entries: KeyEntry[];
   ambiguity_notes: string[];
   leftover_name_warnings: string[];
+  /** A selected name may still stand there with its letters spaced out. */
+  check_by_eye: boolean;
 }
 
 export interface DeidentifyResults {

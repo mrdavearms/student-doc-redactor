@@ -519,8 +519,8 @@ export default function FinalConfirmation() {
             </h2>
             <HelpTip
               text={isDeidentify
-                ? "De-identified text files are saved separately — your original files are never modified. By default they go in a 'deidentified' folder inside your source folder."
-                : "Redacted copies are saved separately — your original files are never modified. By default they go in a 'redacted' folder inside your source folder."}
+                ? "De-identified text files are saved separately. Your original files are never modified. By default they go in a 'deidentified' folder inside your source folder."
+                : "Redacted copies are saved separately. Your original files are never modified. By default they go in a 'redacted' folder inside your source folder."}
             />
           </div>
 

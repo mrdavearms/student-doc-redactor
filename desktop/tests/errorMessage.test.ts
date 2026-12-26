@@ -135,7 +135,7 @@ describe('paste pathway errors', () => {
 
   it('explains an unreadable character from corrupted clipboard data', () => {
     expect(friendlyError(new Error(
-      "That text has a character that can't be read properly — this can "
+      "That text has a character that can't be read properly. This can "
       + "happen with text copied from certain sources. Try copying it again, "
       + "or paste a different section.")))
       .toMatch(/character/i);

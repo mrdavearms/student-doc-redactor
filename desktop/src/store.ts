@@ -26,6 +26,8 @@ export interface PasteOutput {
   /** How many items may still show. The items are real names: lib/pasteResult. */
   leftoverCount: number | null;
   possibleNameCount: number | null;
+  /** A selected name may still stand there with its letters spaced out. */
+  checkByEye?: boolean;
 }
 
 interface AppState {

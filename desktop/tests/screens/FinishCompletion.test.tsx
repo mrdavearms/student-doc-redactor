@@ -56,7 +56,7 @@ describe('Completion (black out)', () => {
     expect(first).toHaveTextContent(warning);
     // On the card without opening it, and not presented as a scanned-page note.
     expect(screen.getAllByText(warning, { exact: false })).toHaveLength(2);
-    expect(share()).not.toHaveTextContent('Read the scanned pages');
+    expect(share()).not.toHaveTextContent('Look at the scanned pages and pictures');
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -99,7 +99,7 @@ describe('Completion (black out)', () => {
     const levels = within(share()!).getAllByRole('listitem').map((li) => li.getAttribute('data-level')).filter(Boolean);
     expect(levels).toEqual(['danger', 'danger', 'danger', 'warning']);
     expect(share()).toHaveTextContent('set aside with UNVERIFIED in its name');
-    expect(share()).toHaveTextContent('q.pdf: 2 item(s) on image-only pages');
+    expect(share()).toHaveTextContent('q.pdf: 2 items were found on scanned pages.');
     expect(share()).toHaveTextContent('redaction_log.txt');
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -156,14 +156,14 @@ describe('DeidentifyCompletion', () => {
   it('keeps every warning and stops reassuring', async () => {
     const { container } = showDeid(deidResults([
       deidDoc({
-        leftover_name_warnings: ['Priya'], image_warnings: ['1 image(s) were not included'],
-        ocr_warnings: ['1 page(s) were read by OCR (scanned). Check the text.'],
+        leftover_name_warnings: ['Priya'], image_warnings: ['1 picture was not included'],
+        ocr_warnings: ['1 scanned page was read from its picture. Check the text.'],
       }),
     ]));
     expect(verdict()).toHaveAttribute('data-tone', 'warning');
     expect(share()).toHaveTextContent('still contains "Priya"');
-    expect(share()).toHaveTextContent('1 image(s) were not included');
-    expect(share()).toHaveTextContent('are scans, read from the picture');
+    expect(share()).toHaveTextContent('1 picture was not included');
+    expect(share()).toHaveTextContent('1 scanned page was read from its picture');
     expect(share()).not.toHaveTextContent('kept out of the output folder');
     expect(await axeViolations(container)).toEqual([]);
   });

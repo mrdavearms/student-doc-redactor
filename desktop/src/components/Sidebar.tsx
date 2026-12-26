@@ -191,7 +191,7 @@ export default function Sidebar({ updateState, onCheckForUpdates }: SidebarProps
       {/* Footer */}
       <div className="shrink-0 space-y-0.5 border-t border-white/15 px-6 py-2">
         <div className="flex items-center justify-between">
-          <p className="text-xs text-navy-muted">{appVersion ? `Version ${appVersion}` : 'Version —'}</p>
+          <p className="text-xs text-navy-muted">{appVersion ? `Version ${appVersion}` : 'Version not known'}</p>
           <button type="button" onClick={() => setAboutOpen(true)} className={FOOTER_LINK}>
             <Info size={12} aria-hidden="true" />
             About

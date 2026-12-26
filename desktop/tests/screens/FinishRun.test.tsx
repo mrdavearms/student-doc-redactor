@@ -133,7 +133,7 @@ describe('FinalConfirmation', () => {
     const { container } = render(<FinalConfirmation />);
     await cancelRun(async () => finish(redactResults([
       redactDoc({ document_name: 'a.pdf', items_redacted: 0 }),
-      redactDoc({ document_name: 'b.pdf', ocr_warnings: ['1 page(s) were read by OCR (scanned).'] }),
+      redactDoc({ document_name: 'b.pdf', ocr_warnings: ['1 scanned page was read from its picture.'] }),
       redactDoc({
         document_name: 'c.pdf', success: false, output_path: null, error_message: 'Redaction failed: boom',
         stale_output_exists: true, stale_output_warning: 'An OLDER c_redacted.pdf is still there.',
@@ -142,7 +142,7 @@ describe('FinalConfirmation', () => {
     expect(screen.getByTestId('verdict')).toHaveAttribute('data-tone', 'danger');
     const share = screen.getByRole('region', { name: 'Before you share' });
     expect(share).toHaveTextContent('An OLDER c_redacted.pdf is still there.');
-    expect(share).toHaveTextContent('b.pdf: 1 item(s) on image-only pages');
+    expect(share).toHaveTextContent('b.pdf: 1 item was found on scanned pages.');
     expect(share).toHaveTextContent('Nothing was removed from some documents');
     const written = screen.getByRole('list', { name: 'Written' });
     expect(written).toHaveTextContent('a.pdf: look before sharing');
@@ -237,13 +237,13 @@ describe('RedactionProgress', () => {
 
 describe('PasteCompletion', () => {
   // Counts go in the store; the names themselves stay in lib/pasteResult.
-  const show = (replacements = 2) => {
+  const show = (replacements = 2, checkByEye = false) => {
     const { leftovers, leftover_name_warnings } = peekSensitive();
     useStore.setState({
       inputMode: 'paste', workflowMode: 'deidentify',
       pasteOutput: {
         text: '[Student] reads.', replacements,
-        leftoverCount: leftovers.length, possibleNameCount: leftover_name_warnings.length,
+        leftoverCount: leftovers.length, possibleNameCount: leftover_name_warnings.length, checkByEye,
       },
     });
     return render(<PasteCompletion />);
@@ -265,10 +265,22 @@ describe('PasteCompletion', () => {
     await user.click(screen.getByRole('button', { name: 'Copy text' }));
     expect(await screen.findByText('Text copied.')).toBeInTheDocument();
     expect(await navigator.clipboard.readText()).toBe('[Student] reads.');
-    await user.click(screen.getByText('Name key — keep this private'));
+    await user.click(screen.getByText('Name key: keep this private'));
     await user.click(screen.getByRole('button', { name: 'Copy key' }));
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe('[Student] = Mei Li'));
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it('asks for a look when a name may be spelt out, and marks the file name', async () => {
+    const user = userEvent.setup();
+    const saveFileAs = vi.fn().mockResolvedValue(null);
+    window.electronAPI = { setRunInProgress, saveFileAs } as unknown as Window['electronAPI'];
+    hold();
+    show(2, true);
+    expect(tone()).toBe('warning');
+    expect(screen.getByText('A name may be spelt out letter by letter')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save as .txt' }));
+    expect(saveFileAs).toHaveBeenCalledWith('cleaned-text.UNVERIFIED.txt', 'txt');
   });
 
   it('is red with leftovers', async () => {

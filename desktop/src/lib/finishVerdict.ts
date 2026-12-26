@@ -180,11 +180,13 @@ export interface PasteFacts {
   /** Words that still look like names; `null` if that result is not to hand. */
   possibleNames: number | null;
   replacements: number | null;
+  /** A selected name may still stand there with its letters spaced out. */
+  checkByEye?: boolean;
 }
 
 const known = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
-export function pasteVerdict({ leftovers, possibleNames, replacements }: PasteFacts): Verdict {
+export function pasteVerdict({ leftovers, possibleNames, replacements, checkByEye }: PasteFacts): Verdict {
   if (known(leftovers) && leftovers > 0) {
     return {
       tone: 'danger',
@@ -206,12 +208,14 @@ export function pasteVerdict({ leftovers, possibleNames, replacements }: PasteFa
       detail: 'The check for leftover names is not available. Read the text before you share it.',
     };
   }
-  if (possibleNames > 0 || replacements === 0) {
+  if (possibleNames > 0 || replacements === 0 || checkByEye) {
     return {
       tone: 'warning',
       title: 'Checked, but look before you share',
       detail: possibleNames > 0
         ? `${plural(possibleNames, 'word')} still ${possibleNames === 1 ? 'looks' : 'look'} like a name.`
+        : checkByEye
+        ? 'A name may still be there with its letters spaced out.'
         : 'Nothing was removed from your text.',
     };
   }
