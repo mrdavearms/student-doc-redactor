@@ -106,7 +106,7 @@ def normalise(text: str) -> str:
 _HYPHEN_AT_LINE_END = re.compile(f"\u00ad(?:(?:[^\\S\u2028]|[\u00ad{_UNSEEN}])*)")
 
 
-_HYPHEN_IN_NUMBER = re.compile("(?<=\\d)[\u2010\u2011](?=\\d)")
+_HYPHEN_IN_NUMBER = re.compile("(?<=\\d)[\u2010-\u2015\u2212](?=\\d)")
 _SOFT_HYPHEN_IN_NUMBER = re.compile("(?<=\\d)\u00ad(?=\\d)")
 _GAP_IN_NUMBER = re.compile(f"(?<=[\\d\\s-]){GAP}+(?=\\d)|(?<=\\d){GAP}+(?=[\\s-])")
 
@@ -121,7 +121,7 @@ def for_detection(text: str) -> Tuple[str, ...]:
     """
     if text.isascii():
         return (text,)
-    # "15-04-2012" with a hyphen that never breaks.
+    # "15-04-2012" with a hyphen that never breaks, or a longer dash.
     text = _HYPHEN_IN_NUMBER.sub("-", text)
     # A soft one may be shown as a hyphen, or stand for nothing at all.
     with_gaps, shown = (

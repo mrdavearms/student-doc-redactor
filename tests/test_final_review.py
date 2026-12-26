@@ -494,3 +494,15 @@ def test_numbers_written_with_dashes_are_offered(text, value):
 def test_dates_and_ranges_are_not_card_numbers():
     offered = found('Terms 2023-2024, pages 100-200-300, on 12-10-2023, code 2023-10-12.')
     assert not any(t.startswith(('2023-2', '100')) for t in offered), offered
+
+
+@pytest.mark.parametrize('dash', '\u2012\u2013\u2014\u2015\u2212')
+@pytest.mark.parametrize('text', ['Medicare 2123-45670-1', 'NDIS number: 430-123-456', 'ABN 12-345-678-901',
+                                  'CRN 123-456-789A', 'Call 0412-345-678', 'DOB: 12-03-2015'])
+def test_a_longer_dash_in_a_number_hides_nothing(text, dash):
+    out, _ = clean(text.replace('-', dash))
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_a_range_of_years_is_left_alone():
+    assert not any(c.isdigit() for t in found('From 2019\u20132020 and pages 12\u201314, 85\u201390%.') for c in t)

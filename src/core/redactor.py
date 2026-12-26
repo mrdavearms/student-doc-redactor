@@ -156,7 +156,7 @@ def fuzzy_word_match(ocr_clean: str, pii_lower: str) -> bool:
 # Whitespace or any hyphen/dash variant — used to split PII into tokens and to
 # join them when searching, so a name that OCR renders as "Smith - Jones" or
 # "sarah-williams" is still recognised as visible.
-_PII_SEP = r"[\s\-‐-―]"
+_PII_SEP = r"[\s\-‐-―−]"
 
 # A number in a PDF content stream: "595", "-.5", "841.6371".
 _PDF_NUMBER = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)")

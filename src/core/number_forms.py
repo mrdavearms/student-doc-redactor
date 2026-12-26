@@ -13,10 +13,10 @@ from functools import lru_cache
 from typing import Optional
 
 # What may stand between two characters of a number.
-_SEP = "[\\s\\-\u2010-\u2015.()_\u200b]"
+_SEP = "[\\s\\-\u2010-\u2015\u2212.()_\u200b]"
 # The shape of a student number, printed in threes or not: any space on the
 # line, or any hyphen or dash, between the groups.
-_GROUP_SEP = "(?:[^\\S\\n]|[\\-\u2010-\u2015])?"
+_GROUP_SEP = "(?:[^\\S\\n]|[\\-\u2010-\u2015\u2212])?"
 NINE_DIGITS = r"\d{3}" + _GROUP_SEP + r"\d{3}" + _GROUP_SEP + r"\d{3}"
 _NUMBER = re.compile(r"[A-Za-z]{0,3}\d+[A-Za-z]?")
 # "12-03-2015", "2015.03.12": a date is matched as it is written.
@@ -30,7 +30,7 @@ def number_core(text: str) -> Optional[str]:
     number, in capitals, or None when the text is something else. Six digits or
     more, or two or three letters and at least four.
     """
-    text = re.sub("[\u2010-\u2015]", "-", unicodedata.normalize('NFKC', text or '')).strip()
+    text = re.sub("[\u2010-\u2015\u2212]", "-", unicodedata.normalize('NFKC', text or '')).strip()
     if not re.search(r"\d", text) or _DATE.fullmatch(text):
         return None
     core = re.sub(_SEP + r"|^\+", "", text)
