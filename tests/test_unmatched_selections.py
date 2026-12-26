@@ -74,6 +74,10 @@ def _found_in(words, items):
     (["Smith"], ["Smith", "Smyth"], {"Smith"}),
     (["Smith-Jones"], ["Smith-Jones", "Smyth"], {"Smith-Jones"}),
     (["Anna", "Smith"], ["Anna Smith", "Anna Smyth"], {"Anna Smith"}),
+    (["Anna", "Smith"], ["Anna Smith", "Smyth"], {"Anna Smith"}),
+    (["Johnston's"], ["Johnston", "Johnstone"], {"Johnston"}),
+    (["Johnston\u2019s,"], ["Johnstone", "Johnston"], {"Johnston"}),
+    (["joann@x.com"], ["joann@x.com", "ann@x.com"], {"joann@x.com"}),
     # A misread name on its own still counts.
     (["Smyth", "left"], ["Smith"], {"Smith"}),
     # Never put together from different places.

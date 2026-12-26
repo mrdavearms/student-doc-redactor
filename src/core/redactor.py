@@ -13,7 +13,7 @@ from contextlib import closing
 import fitz  # PyMuPDF
 import numpy as np
 from pathlib import Path
-from typing import Callable, Iterator, List, Dict, Optional, Sequence, Tuple, Union
+from typing import Callable, Iterator, List, Dict, Optional, Sequence, Set, Tuple, Union
 from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
@@ -448,6 +448,21 @@ def _ocr_words(img: Image.Image) -> list:
         h = ocr_data['height'][i]
         ocr_words.append((word, (x, y, x + w, y + h)))
     return ocr_words
+
+
+def _plain_words(text: str) -> List[str]:
+    """The words of an item or of a reading, to compare: no case, no 's."""
+    return re.findall(r"\w+", re.sub(r"'s\b", "", _fold_text(text).lower()))
+
+
+def _may_be(own: List[str], read: List[str], ticked: Set[str]) -> bool:
+    """
+    Whether covered words count as removing an item: they hold its own words
+    in a row, or are near misses that are no other ticked word. "Smith" is
+    covered for "Smyth" too, but with both ticked it is no sign of "Smyth".
+    """
+    return (any(read[i:i + len(own)] == own for i in range(len(read)))
+            or not any(word in ticked and word not in own for word in read))
 
 
 def _ocr_text(img: Image.Image) -> str:
@@ -1225,9 +1240,7 @@ class PDFRedactor:
         """
         redacted_count = 0
 
-        # Each item as its words: "Smith" on the page is no sign of "Smyth"
-        # when both are selected, though it is near enough to cover.
-        selected = {tuple(_fold_text(i.text.strip().lower()).split()) for i in items}
+        ticked = {word for i in items for word in _plain_words(i.text)}
 
         # The words as one text, for names whose parts OCR joins or divides
         # differently from the way they were selected.
@@ -1242,7 +1255,7 @@ class PDFRedactor:
             if len(pii_text) < 2:
                 continue
             drawn = set()   # indexes of the words covered for this item
-            counted = False   # whether any of them can be this item
+            own, counted = _plain_words(pii_text), False   # see _may_be
 
             # Two-letter PII keeps its case ("Do" the surname, not "do"), so
             # the OCR word is compared as written too — see _is_case_sensitive_pii.
@@ -1280,15 +1293,14 @@ class PDFRedactor:
                         )
                         redacted_count += 1
                         drawn.add(index)
-                        counted |= ocr_clean == pii_lower or (ocr_clean.lower(),) not in selected
+                        counted |= _may_be(own, _plain_words(ocr_word), ticked)
             else:
                 # Multi-word PII (e.g. "Joe Bloggs"): find consecutive OCR words
                 for start_idx in range(len(ocr_words) - len(pii_words) + 1):
-                    match, read = True, []
+                    match = True
                     for wi, pii_w in enumerate(pii_words):
                         ocr_w = ocr_words[start_idx + wi][0]
                         ocr_clean = re.sub(r"[^\w']", '', _fold_text(ocr_w.lower()))
-                        read.append(ocr_clean)
                         if (
                             ocr_clean != pii_w
                             and ocr_clean.rstrip(".,;:!?") != pii_w
@@ -1301,7 +1313,8 @@ class PDFRedactor:
                         self._cover_words(draw, [ocr_words[i][1] for i in indexes], padding)
                         redacted_count += 1
                         drawn.update(indexes)
-                        counted |= read == pii_words or tuple(read) not in selected
+                        counted |= _may_be(own, _plain_words(
+                            " ".join(ocr_words[i][0] for i in indexes)), ticked)
 
             # Whatever else the verifiers read as this text: "Smith-Jones" for
             # "Smith Jones", "Jones" inside it, a name cut at a line end.
