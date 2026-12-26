@@ -386,6 +386,7 @@ class TestTheOneRule:
                         stream=_png(whole.crop((100 * x, 100 * y, 100 * x + 100, 100 * y + 100))))
         path = _with(tmp_path / "a.pdf", tiles, rotate=rotate)
         assert self._flagged(path)
+        assert "Fenwick" in _extract(path)["pages"][1]["image_text"] or rotate
 
     @pytest.mark.parametrize("text", [LONG, "Jane Citizen"])
     def test_handwriting_added_as_a_note(self, tmp_path, text):
@@ -580,3 +581,12 @@ class TestTheOneRule:
             page.insert_image(fitz.Rect(60, 100, 285, 250), stream=read)
             page.insert_image(fitz.Rect(285, 100, 510, 250), stream=unread)
         assert self._flagged(_with(tmp_path / "a.pdf", add), None)
+
+    def test_tiny_strokes_inside_a_form_box(self, tmp_path):
+        """Only the edge of a box is a table's line, not what is written in it."""
+        def add(page):
+            page.draw_rect(fitz.Rect(60, 280, 540, 460))
+            for i in range(600):
+                x, y = 80 + i % 60 * 7, 300 + i // 60 * 9
+                page.draw_line((x, y), (x + 1.5, y + 1.5), width=0.5)
+        assert self._flagged(_with(tmp_path / "a.pdf", add))

@@ -206,6 +206,28 @@ def _groups(boxes: List[fitz.Rect]) -> List[fitz.Rect]:
     return groups
 
 
+def _shown(page: fitz.Page, boxes: Iterable[fitz.Rect]) -> List[fitz.Rect]:
+    """The boxes where the page displays them. One point more on each side: a
+    stroke has no width of its own."""
+    boxes = [((box + (-1, -1, 1, 1)) * page.rotation_matrix) & page.rect for box in boxes]
+    return [box for box in boxes if box.is_valid and not box.is_empty]
+
+
+def _pictures(page: fitz.Page) -> List[fitz.Rect]:
+    return _shown(page, [fitz.Rect(box) for kind, box in page.get_bboxlog() if 'im' in kind])
+
+
+def touching_pictures(page: fitz.Page) -> List[fitz.Rect]:
+    """
+    The area of every group of pictures that touch, as displayed. A scan stored
+    in strips can cut a name across two of them, so detection and removal both
+    read the strips together as well.
+    """
+    pictures = _pictures(page)
+    return [area for area in _groups(pictures)
+            if sum(picture in area for picture in pictures) > 1]
+
+
 class TextExtractor:
     """Extracts text from PDF documents with OCR support"""
 
@@ -372,15 +394,16 @@ class TextExtractor:
             draft['own_words'] = self._visible_words(page)
             regions = self._regions(page)
             if len(regions) > 40 and not whole:
-                raise ValueError("too many parts")   # reported, not read one by one
-            if not regions:
+                regions, draft['regions_known'] = [], False   # reported, not read one by one
+            together = [] if whole else touching_pictures(page)
+            if not regions and not together:
                 return
             image = whole or render_page(page, 300)
         except Exception as e:
             print(f"Page parts could not be drawn: {type(e).__name__}")
             draft['regions_known'] = False
             return
-        for region in regions:
+        for region in regions + together:
             spot = tuple(round(v * 300 / 72) for v in region)
             picture = image.crop(spot)
             if self._is_plain(picture):
@@ -390,7 +413,10 @@ class TextExtractor:
                 continue
             # By its pixels, so that a banner on every page is read once.
             key = hashlib.sha256(repr(picture.size).encode() + picture.tobytes()).digest()
-            draft['regions'].append((key, spot))
+            # Read together only for what it says: each must answer for itself.
+            draft['read'].append(key)
+            if region not in together:
+                draft['regions'].append((key, spot))
             if key not in self._region_words:
                 self._region_words[key] = None
                 if self.tesseract_available:
@@ -400,23 +426,26 @@ class TextExtractor:
     def _regions(page: fitz.Page) -> List[fitz.Rect]:
         """Where the page, as displayed, shows pictures, each by itself, and
         drawings, in groups."""
-        def shown(boxes):
-            # One point more on each side: a stroke has no width of its own.
-            boxes = [((box + (-1, -1, 1, 1)) * page.rotation_matrix) & page.rect for box in boxes]
-            return [box for box in boxes if box.is_valid and not box.is_empty]
-
         ruled, strokes = [], []
         for drawing in page.get_drawings():
-            (ruled if all(_is_ruled(item) for item in drawing['items']) else strokes).append(
-                drawing['rect'])
+            if all(_is_ruled(item) for item in drawing['items']):
+                ruled += [fitz.Rect(item[1]) if item[0] == 're'
+                          else fitz.Rect(item[1], item[2]).normalize() for item in drawing['items']]
+            else:
+                strokes.append(drawing['rect'])
+
+        def on_edge(dot, box):
+            inside = box + (1, 1, -1, -1)
+            return (dot + (-1, -1, 1, 1)).intersects(box + (-1, -1, 1, 1)) and not (
+                min(box.width, box.height) > 2 and dot in inside)
+
         # Word marks where a table's lines meet with a dot.
-        strokes = [s for s in strokes if max(s.width, s.height) > 2 or not any(
-            (s + (-1, -1, 1, 1)).intersects(line + (-1, -1, 1, 1)) for line in ruled)]
+        strokes = [s for s in strokes if max(s.width, s.height) > 2
+                   or not any(on_edge(s, box) for box in ruled)]
         # The lines of a table share their positions.
         if max(len({round(r.x0) for r in ruled}), len({round(r.y0) for r in ruled})) > 100:
             strokes += ruled
-        regions = shown(fitz.Rect(box) for kind, box in page.get_bboxlog() if 'im' in kind)
-        regions += _groups(shown(strokes))
+        regions = _pictures(page) + _groups(_shown(page, strokes))
         least = MIN_REGION * abs(page.rect)
         small = [region for region in regions if abs(region) < least]
         if len(page.get_text().strip()) > 50 and sum(abs(region) for region in small) < least:
@@ -494,7 +523,7 @@ class TextExtractor:
                  'image_xrefs': [], 'images_listed': True, 'unread': False,
                  # What _all_read asks about
                  'not_readable': bool(_UNREADABLE.search(raw)) or self._has_notes(page),
-                 'regions': [], 'regions_known': True, 'own_words': [], 'page_plain': False}
+                 'regions': [], 'read': [], 'regions_known': True, 'own_words': [], 'page_plain': False}
         if native:
             try:
                 draft['image_xrefs'] = [i[0] for i in page.get_images(full=True)]
@@ -514,7 +543,7 @@ class TextExtractor:
             image_text, images_read = self._image_text(draft)
             # All that OCR read, less the lines that are already there.
             known = f"{draft['text'].rstrip()}\n{image_text}".rstrip()
-            for key, _ in draft['regions']:
+            for key in draft['read']:
                 known = self._with_own_text(known, self._region_text.get(key, ''))
             image_text = known[len(draft['text'].rstrip()):].strip()
             return {
