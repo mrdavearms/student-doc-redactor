@@ -307,6 +307,8 @@ function startBackend() {
       TESSDATA_PREFIX: path.join(resourcesPath, 'bundled-tesseract', 'tessdata'),
       REDACTION_API_TOKEN: API_TOKEN,
       REDACTION_TEMP_ROOT: rootForThisBackend,
+      // The engine ends itself if this process is killed (backend/parent_watch.py).
+      REDACTION_PARENT_PID: String(process.pid),
       ...backendTempEnv(rootForThisBackend),
     },
     stdio: ['pipe', 'pipe', 'pipe'],

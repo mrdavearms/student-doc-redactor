@@ -23,6 +23,11 @@ from typing import Dict, List, Optional, Tuple
 _project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_project_root / "src" / "core"))
 
+from backend.parent_watch import watch_parent
+
+# Before the slow imports: the app can be killed while they are still going.
+watch_parent()
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
