@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from nickname_map import NICKNAME_MAP, REVERSE_NICKNAME_MAP
 from case_rules import EXACT, case_mode
 from common_words import COMMON_WORDS
+from number_forms import NINE_DIGITS
 
 
 def _normalise_text(text: str) -> str:
@@ -371,18 +372,18 @@ class PIIDetector:
         r'(?:\s*\(\s*V\.?S\.?N\.?\s*\))?'
         r'(?:[^\S\n]*(?:Number(?![A-Za-z])|No(?![A-Za-z])\.?|[#:\-\u2013\u2014=|]))*'
         r'[^\S\n]*(?:\n(?:[^\S\n]*\n)?[^\S\n]*(?:[:\-\u2013\u2014|][^\S\n]*)?)?'
-        r'(?P<vsn>\d{3}(?:[^\S\n]|[\-\u2010-\u2013])?\d{3}(?:[^\S\n]|[\-\u2010-\u2013])?\d{3})'
-        r'(?![A-Za-z0-9])(?![,./\-]\d)'
+        rf'(?P<vsn>{NINE_DIGITS})'
+        r'(?![A-Za-z0-9])(?![,./\-\u2010-\u2015]\d)'
     )
     # The same label as the heading of a column, and what parts two columns.
     _VSN_LABEL = (r'(?:VSN|V\.S\.N\.?|(?:Victorian\s+)?Student\s*(?:Number|No\.?|I\.?D\.?|\#))'
                   r'(?:\s*\(\s*V\.?S\.?N\.?\s*\))?')
     _COLUMN = re.compile(r'\s*\|\s*|\s*[\t\u2028]\s*|[^\S\n]{2,}')
-    _VSN_VALUE = r'\d{3}[ \-]?\d{3}[ \-]?\d{3}'
     # Other headings, for text with one cell to a line, or a scan where a
     # single space is left between columns.
     _HEADING = (r'(?:(?:sur|(?:first|given|last|family|student) )?names?|year(?: level)?|class|form'
-                r'|home ?group|d\.?o\.?b\.?|date of birth|gender|sex|address|phone|email|school|age)')
+                r'|home ?group|d\.?o\.?b\.?|date of birth|born|gender|sex|address|phone|email|school|age'
+                r'|teacher|room|notes?|comments?|reference|invoice|score|parents?|guardian)')
 
     # NDIS participant number (9 digits, requires keyword)
     # Printed as "430 123 456" as often as "430123456".
@@ -755,48 +756,74 @@ class PIIDetector:
         return matches
 
     def _student_numbers_under_heading(self, lines: list) -> List[Tuple[int, str]]:
-        """(line index, number) for each number in a column headed by its label."""
+        """
+        (line index, number) for every number shaped like a student number in
+        a table that has a heading for them.
+
+        No odd row ends the search, only the clear end of the table: another
+        row of headings, or an empty line and then ordinary prose. Too many
+        can be unticked on the review screen; one missed cannot be seen there.
+        """
         def is_(pattern, text):
-            return re.fullmatch(pattern, text.strip(), re.IGNORECASE)
+            return re.fullmatch(rf'(?:{pattern})\s*:?', text.strip(), re.IGNORECASE)
 
         def cells(line):
-            return self._COLUMN.split(line.strip().removeprefix('|').removesuffix('|').strip())
+            return [c for c in self._COLUMN.split(line.strip()) if c.strip(' |')]
 
-        found = []
+        known = rf'{self._HEADING}|{self._VSN_LABEL}'
+
+        def is_headings(line):
+            """A row of nothing but known headings, at least two."""
+            row = cells(line)
+            return (len(row) > 1 and all(is_(known, c) for c in row)
+                    or bool(is_(rf'(?:(?:{known}):?(?:\s+|$)){{2,}}', line)))
+
+        def could_be_headings(text):
+            """No digits, and every word with a capital or a known heading."""
+            words = re.findall(r'[^\W\d_]+', re.sub(
+                rf'(?<!\w)(?:{known})(?!\w)', 'X', text, flags=re.IGNORECASE))
+            return not re.search(r'\d', text) and bool(words) and all(w[0].isupper() for w in words)
+
+        def is_prose(line):
+            # "Jane Citizen 123456789 left early." is a row with a note.
+            before = re.split(NINE_DIGITS, line)[0].split() if re.search(NINE_DIGITS, line) else None
+            if before is not None and len(before) != 1 and all(
+                    w[0].isupper() or w in _SURNAME_PARTICLES for w in before):
+                return False
+            words = re.findall(r"[^\W\d_]+", line)
+            plain = [w for w in words if w.islower() and w not in _SURNAME_PARTICLES]
+            return len(plain) > 1 and line.rstrip()[-1] in '.?!' or len(plain) > 2 and len(words) > 5
+
+        found = set()
         for at, line in enumerate(lines):
             if re.search(r'\d', line) or not re.search(self._VSN_LABEL, line, re.IGNORECASE):
                 continue
-            columns = cells(line)
-            place = next((i for i, c in enumerate(columns) if is_(self._VSN_LABEL, c)), None)
-            first = at + 1
-            if first < len(lines) and not lines[first].strip():
-                first += 1
-            if place is not None and len(columns) == 1:
-                # One cell to a line: the headings, then the values in order.
-                start, end = at, at + 1
-                while start and is_(self._HEADING, lines[start - 1]):
-                    start -= 1
-                while end < len(lines) and is_(self._HEADING, lines[end]):
-                    end += 1
-                row = end + at - start
-                if end - start > 1 and row < len(lines) and is_(self._VSN_VALUE, lines[row]):
-                    found.append((row, lines[row].strip()))
+            row, first = cells(line), at + 1
+            if len(row) > 1:
+                headed = any(is_(self._VSN_LABEL, c) for c in row)
+            elif is_(self._VSN_LABEL, line):
+                # One cell to a line: a heading if there is another beside it.
+                while first < len(lines) and is_(known, lines[first]):
+                    first += 1
+                headed = first > at + 1 or any(
+                    could_be_headings(other) for other in lines[max(at - 1, 0):at] + lines[first:first + 1])
+            else:
+                headed = could_be_headings(line)   # a scan: single spaces
+            if not headed:
                 continue
-            if place is None and not is_(rf'(?:(?:{self._HEADING}|{self._VSN_LABEL})(?:\s+|$))+', line):
-                continue
-            for row in range(first, len(lines)):
-                if place is not None:
-                    values = cells(lines[row])
-                    if len(values) != len(columns):
-                        break
-                    values = [values[place]] if is_(self._VSN_VALUE, values[place]) else []
-                else:
-                    values = re.findall(
-                        rf'(?<![A-Za-z0-9])(?<!\d[ \-]){self._VSN_VALUE}(?![A-Za-z0-9])', lines[row])
-                    if len(values) != 1:
-                        break
-                found += [(row, value) for value in values]
-        return found
+            for index in range(first, len(lines)):
+                here = lines[index]
+                if not here.strip():
+                    continue
+                if (is_headings(here)
+                        or index + 1 < len(lines) and is_(known, here) and is_(known, lines[index + 1])
+                        or index > first and not lines[index - 1].strip() and is_prose(here)):
+                    break
+                # Overlapping, since "5 123 456 789" may start with a class.
+                found |= {(index, m.group(1)) for m in re.finditer(
+                    rf'(?<![A-Za-z0-9])(?<!\d[,./\-\u2010-\u2015])(?<!\+61[^\S\n])'
+                    rf'(?=({NINE_DIGITS})(?![A-Za-z0-9])(?![,./\-\u2010-\u2015]\d))', here)}
+        return sorted(found, key=lambda hit: (hit[0], lines[hit[0]].index(hit[1])))
 
     def _detect_dob(self, line: str, page_num: int, line_num: int, lines=None, line_idx=None) -> List[PIIMatch]:
         """Detect date of birth (only when preceded by label)"""

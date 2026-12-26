@@ -14,6 +14,10 @@ from typing import Optional
 
 # What may stand between two characters of a number.
 _SEP = "[\\s\\-\u2010-\u2015.()_\u200b]"
+# The shape of a student number, printed in threes or not: any space on the
+# line, or any hyphen or dash, between the groups.
+_GROUP_SEP = "(?:[^\\S\\n]|[\\-\u2010-\u2015])?"
+NINE_DIGITS = r"\d{3}" + _GROUP_SEP + r"\d{3}" + _GROUP_SEP + r"\d{3}"
 _NUMBER = re.compile(r"[A-Za-z]{0,3}\d+[A-Za-z]?")
 # "12-03-2015", "2015.03.12": a date is matched as it is written.
 _DATE = re.compile(r"\d{1,2}[\s\-.]+\d{1,2}[\s\-.]+(?:\d{2}|\d{4})|\d{4}[\s\-.]+\d{1,2}[\s\-.]+\d{1,2}")

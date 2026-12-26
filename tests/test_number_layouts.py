@@ -47,8 +47,6 @@ def test_every_row_of_a_class_list():
 
 
 @pytest.mark.parametrize("text", [
-    "Name | VSN | Invoice\nJane Citizen | | 123456789",
-    "Name | VSN | ABN\nJane Citizen | pending | 12 345 678 901",
     "Name | Phone | Year\nJane Citizen | 123456789 | 5",
     "The student number is on the form\nInvoice 123456789 was paid",
     "Bring your student number and name\n123456789 was the invoice",
@@ -58,3 +56,81 @@ def test_every_row_of_a_class_list():
 ])
 def test_something_else(text):
     assert _found(text) == []
+
+
+# ── Class lists: no odd row ends the search ─────────────────────────────
+
+def _numbers(text):
+    return [number for number, _ in _found(text)]
+
+
+FIVE = [("Jane Citizen", "111222333", "5"), ("Mei Li", "", "6"), ("", "222333444", "5"),
+        ("Zorro Quill", "333 444 555", ""), ("Jan van der Berg", "444-555-666", "6")]
+WANTED = ["111222333", "222333444", "333 444 555", "444-555-666"]
+
+
+@pytest.mark.parametrize("join", [" | ", "\t", "   ", "\u2028"])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+def test_blank_cells_and_a_missing_number(join, gap):
+    text = gap.join(join.join(row) for row in [("Name", "VSN", "Year level"), *FIVE])
+    assert _numbers(text) == WANTED
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+def test_single_spaces_as_a_scan_leaves_them(gap):
+    text = gap.join(" ".join(filter(None, row)) for row in [("Name", "VSN", "Year level"), *FIVE])
+    assert _numbers(text) == WANTED
+
+
+@pytest.mark.parametrize("headings", [
+    ("Name", "VSN", "Year level"), ("VSN", "Name", "Teacher"), ("Teacher", "VSN", "Room"),
+    ("Name:", "VSN:", "Year:")])
+def test_one_cell_to_a_line_with_several_records(headings):
+    cells = [cell for row in FIVE for cell in row if cell]
+    assert _numbers("\n".join([*headings, *cells])) == WANTED
+
+
+def test_a_row_with_two_candidates():
+    text = ("Name | VSN | Reference\nJane Citizen | 111222333 | 999888777\n"
+            "Mei Li | | 888777666\nZorro Quill | 333444555 | 5")
+    assert _numbers(text) == ["111222333", "999888777", "888777666", "333444555"]
+    single = "Name VSN Class\nJane 111222333 999888777\nMei Li 333444555 5"
+    assert _numbers(single) == ["111222333", "999888777", "333444555"]
+
+
+def test_a_number_before_it_does_not_hide_it():
+    text = "Year VSN Name\n5 123 456 789 Jane\n100 234 567 891 Mei"
+    assert {"123 456 789", "234 567 891"} <= set(_numbers(text))
+
+
+@pytest.mark.parametrize("name", ["Jan van der Berg", "Jane Citizen"])
+@pytest.mark.parametrize("note", ["left school early", "was away for most of the term."])
+def test_a_note_after_the_number_is_not_prose(name, note):
+    text = f"Name VSN Notes\n\n{name} 123456789 {note}\n\nMei Li 222333444"
+    assert _numbers(text) == ["123456789", "222333444"]
+
+
+@pytest.mark.parametrize("end", [
+    "\n\nThe invoice for the camp was 999888777.",
+    "\n\nPlease quote invoice 999888777 when you pay the school for the camp\nand excursion.",
+    "\nName | Invoice | Class\nMei Li | 999888777 | 5",
+])
+def test_the_end_of_the_table(end):
+    assert _numbers("Name | VSN | Year\nJane Citizen | 123456789 | 5" + end) == ["123456789"]
+
+
+def test_phones_dates_and_scores_in_a_table_are_not_student_numbers():
+    text = ("Name | VSN | Phone | Born | Score\n"
+            "Jane | 123456789 | 0412 345 678 | 12/03/2015 | 85\n"
+            "Mei | | +61 412 345 678 | 2015-03-12 | 100 98 87\n"
+            "Jo | | (03) 5721 1234 | 1/2/2014 | 123-456-789-0")
+    assert _numbers(text) == ["123456789"]
+
+
+@pytest.mark.parametrize("gap", ["\u00a0", "\u2011", "\u2013", "\u2010", " ", "-"])
+def test_every_separator_in_every_layout(gap):
+    from number_forms import number_core
+    number = f"123{gap}456{gap}789"
+    for text in (f"VSN: {number}", f"VSN\n{number}", f"Name | VSN\nJane | {number}",
+                 f"Name VSN Year\nJane {number} 5", f"Name\nVSN\nJane\n{number}"):
+        assert [number_core(n) for n in _numbers(text)] == ["123456789"], text
