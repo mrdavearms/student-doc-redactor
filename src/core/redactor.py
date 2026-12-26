@@ -1211,6 +1211,8 @@ class PDFRedactor:
 
         # The words as one text, for names whose parts OCR joins or divides
         # differently from the way they were selected.
+        covered: List[List[str]] = []   # the words under each item's boxes
+        missed: List[str] = []
         joined, owner = "", []   # owner[i]: which word character i belongs to
         for index, (word, _) in enumerate(ocr_words):
             joined += word + " "
@@ -1290,6 +1292,17 @@ class PDFRedactor:
                     drawn |= words
 
             if drawn:
+                self._found.append(pii_text)
+                covered.append(re.split(
+                    r"[^\w']+", _fold_text(" ".join(ocr_words[i][0] for i in sorted(drawn)))))
+            elif case_mode(pii_text) != EXACT:
+                missed.append(pii_text)
+
+        # Misread, but under another item's box: "Smith" in "Smlth-Jones".
+        for pii_text in missed:
+            parts = [p for p in re.split(_PII_SEP + "+", _fold_text(pii_text.lower())) if p]
+            if any(all(any(case_allows(pii_text, w) and self._fuzzy_word_match(w.lower(), p)
+                           for w in words) for p in parts) for words in covered):
                 self._found.append(pii_text)
 
         return redacted_count

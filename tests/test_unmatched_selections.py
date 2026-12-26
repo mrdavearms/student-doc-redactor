@@ -51,6 +51,32 @@ def _scan(path, text="Report for Zorro today."):
 
 
 @needs_tesseract
+def test_half_a_double_name_on_a_scan(tmp_path):
+    _, r = _run(_scan(tmp_path / "a.pdf", "Report for Anna Smith-Jones today."),
+                ["Anna Smith-Jones", "Smith-Jones", "Smith", "Jones"], ocr_pages=[1])
+    assert r.success and r.unmatched_selections == 0 and not r.not_fully_checked
+
+
+def _found_in(words, items):
+    from PIL import Image, ImageDraw
+    from redactor import PDFRedactor, RedactionItem
+    redactor = PDFRedactor()
+    boxes = [(w, (100 * i, 0, 100 * i + 80, 20)) for i, w in enumerate(words)]
+    redactor._match_and_redact_ocr_words(
+        ImageDraw.Draw(Image.new("RGB", (600, 40))), boxes, [RedactionItem(1, t) for t in items])
+    return set(redactor._found)
+
+
+def test_a_misread_name_under_another_items_box_was_removed():
+    assert _found_in(["Anna", "Smlth-Jones"], ["Jones", "Smith"]) == {"Jones", "Smith"}
+
+
+def test_a_misread_name_under_no_box_was_not():
+    assert _found_in(["Smlth-Jones", "Quill"], ["Quill", "Smith"]) == {"Quill"}
+    assert _found_in(["young-Quill"], ["Quill", "Young"]) == {"Quill"}
+
+
+@needs_tesseract
 class TestFoundNowhere:
 
     def test_on_a_text_page(self, tmp_path):
