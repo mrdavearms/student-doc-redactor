@@ -10,11 +10,12 @@ catches structured PII and user-provided names.
 import bisect
 import re
 import threading
+from dataclasses import replace
 from typing import List, Optional
 from pii_detector import (PIIDetector, PIIMatch, generate_name_variations,
                           MIN_NAME_LENGTH, name_hits)
 from case_rules import EXACT, case_allows, case_mode
-from document_text import for_detection
+from document_text import GAP, for_detection
 from role_labels import _is_form_label
 
 
@@ -236,11 +237,14 @@ class PIIOrchestrator:
         # 1. Regex detector (always runs) — user-entered names, structured PII
         regex_matches = self.regex_detector.detect_pii_in_text(text, page_num)
         all_matches.extend(regex_matches)
-        text = for_detection(text)[1]
+        with_gaps, text = for_detection(text)
 
         # 2. Presidio/spaCy NER (primary name discovery engine)
         if self.presidio_analyzer:
             ner_matches = self._run_presidio(text, page_num)
+            if with_gaps != text:   # see PIIDetector.detect_pii_in_text
+                ner_matches += [replace(m, text=m.text.replace(GAP, ''), context=m.context.replace(GAP, ''))
+                                for m in self._run_presidio(with_gaps, page_num)]
             # Filter very short NER hits
             ner_matches = [m for m in ner_matches if len(m.text) >= 3]
 
@@ -248,7 +252,7 @@ class PIIOrchestrator:
             # re-scanning text[:match.start()] for every occurrence of every
             # variation below — see _line_number_at's docstring for the
             # profiled cost of not doing this.
-            newline_offsets = newline_offsets_for(text)
+            newline_offsets = newline_offsets_for(with_gaps)
 
             # For each PERSON entity, generate name variations
             for m in ner_matches:
@@ -267,12 +271,12 @@ class PIIOrchestrator:
                             # A bare honorific is not a name (see _NAME_TITLES).
                             if var.lower() in _NAME_TITLES:
                                 continue
-                            for start, end, found in name_hits(var, text):
+                            for start, end, found in name_hits(var, with_gaps):
                                 line_num = _line_number_at(newline_offsets, start)
                                 all_matches.append(PIIMatch(
                                     text=found, category="Person name (NER variation)",
                                     confidence=0.85, page_num=page_num, line_num=line_num,
-                                    context=text[max(0, start-25):end+25],
+                                    context=with_gaps[max(0, start-25):end+25].replace(GAP, ''),
                                     source='presidio'
                                 ))
             all_matches.extend(ner_matches)

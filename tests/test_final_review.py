@@ -109,6 +109,8 @@ def test_an_at_sign_alone_is_not_an_email(text):
     ('Zoë', {'kind': fitz.LINK_URI, 'uri': 'https://x.example/Zo%C3%AB'}),
     ('Zoë', {'kind': fitz.LINK_URI, 'uri': 'mailto:Zo%C3%AB@x.example'}),
     ("O'Brien", {'kind': fitz.LINK_URI, 'uri': 'https://x.example/s/O%27Brien'}),
+    (NAME, {'kind': fitz.LINK_URI, 'uri': 'https://x.example/?q=Zachary+Quillfeather'}),
+    (NAME, {'kind': fitz.LINK_URI, 'uri': 'https://x.example/zachary_quillfeather.html'}),
     (NAME, {'kind': fitz.LINK_LAUNCH, 'file': 'C:/s/Zachary Quillfeather.pdf'}),
     (NAME, {'kind': fitz.LINK_GOTOR, 'file': 'Zachary Quillfeather 2.pdf', 'page': 0, 'to': fitz.Point(0, 0)}),
     (NAME, {'kind': fitz.LINK_NAMED, 'name': 'Zachary Quillfeather', 'nameddest': 'Zachary Quillfeather'}),
@@ -202,3 +204,63 @@ def test_a_long_run_of_spaced_letters_is_quick():
     started = time.monotonic()
     may_be_spelt_out(['Zorro'], 'Z  o  r  r  o  ' * 3300)
     assert time.monotonic() - started < 2
+
+
+# ── What the security check found in the fixes above ────────────────────
+
+@pytest.mark.parametrize('text, value', [
+    ('Medicare\u200b2123 45670 1 seen', '2123 45670 1'), ('CRN\u200b123 456 789A seen', '123 456 789A'),
+    ('Student ID\u200bABC1234 seen', 'ABC1234'), ('DOB\u200b12/03/2015 seen', '12/03/2015'),
+    ('Ph\u200b0412 345 678', '0412 345 678'), ('Ph 0412\u200b345\u200b678', '0412345678')])
+def test_an_unseen_character_beside_a_number_hides_nothing(text, value):
+    assert value in found(text)
+
+
+def test_a_name_only_the_language_model_found_is_offered_beside_an_unseen_character():
+    from types import SimpleNamespace
+    from src.core.pii_orchestrator import PIIOrchestrator
+    text = 'Seen with Mia Holt today.\nBrought by\u200bHolt again.'
+    orchestrator = PIIOrchestrator(NAME)
+    orchestrator.presidio_analyzer = SimpleNamespace(analyze=lambda text, **_: [
+        SimpleNamespace(entity_type='PERSON', start=10, end=18, score=0.85)])
+    assert ('Holt', 2) in [(m.text, m.line_num) for m in orchestrator.detect_pii_in_text(text, 1)]
+
+
+def test_nothing_offered_holds_an_unseen_character():
+    assert not any('\u200b' in t for t in found('Parent:\u200bJane\u200bHolt of Kew\u200bPrimary School\u200b2'))
+
+
+@pytest.mark.parametrize('key', ['Font', 'XObject'])
+def test_a_box_that_draws_words_still_flags_the_page(tmp_path, key):
+    with fitz.open() as doc:
+        page = doc.new_page()
+        for i in range(5):
+            page.insert_text((50, 80 + 20 * i), 'An ordinary line of a typed report about reading.')
+        note = page.add_rect_annot(fitz.Rect(50, 266, 200, 300))
+        drawn = doc.get_new_xref()
+        doc.update_object(drawn, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>')
+        form = int(doc.xref_get_key(note.xref, 'AP/N')[1].split()[0])
+        doc.xref_set_key(form, 'Resources', f'<</{key}<</F1 {drawn} 0 R>>>>')
+        doc.save(tmp_path / 'box.pdf')
+    result = TextExtractor().extract_text_from_pdf(tmp_path / 'box.pdf')
+    assert result['unread_image_pages'] + result['unread_pages'] == [1]
+
+
+def test_actions_behind_a_link_or_note_hold_no_name(tmp_path):
+    script = '<</S/JavaScript/JS(Quillfeather script)>>'
+
+    def build(doc):
+        page = doc.new_page()
+        page.insert_text((50, 80), 'See the report.')
+        note = page.add_text_annot((50, 50), 'Fine')
+        doc.xref_set_key(note.xref, 'AA', f'<</E {script}>>')
+        for y in (100, 200, 300):
+            page.insert_link({'from': fitz.Rect(50, y, 150, y + 30), 'kind': fitz.LINK_URI, 'uri': 'https://x.example/ok'})
+        a, b, c = [x for x, kind, *_ in page.annot_xrefs() if kind == fitz.PDF_ANNOT_LINK]
+        doc.xref_set_key(a, 'PA', '<</S/URI/URI(https://x.example/Quillfeather)>>')
+        doc.xref_set_key(b, 'A', f'<</S/URI/URI(https://x.example/ok)/Next {script}>>')
+        doc.xref_set_key(c, 'A', script)
+    _, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        assert [o for o in (doc.xref_object(x) for x in range(1, doc.xref_length())) if 'Quillfeather' in o] == []
+        assert [l['uri'] for l in doc[0].get_links() if l.get('uri')] == ['https://x.example/ok'] * 2

@@ -231,9 +231,10 @@ def touching_pictures(page: fitz.Page) -> List[fitz.Rect]:
 
 # These hold only the words stored with them: a highlight, a sticky note, a
 # text box, and a plain line or shape. A stamp or a pen stroke can draw words.
+_PLAIN_MARKS = (fitz.PDF_ANNOT_UNDERLINE, fitz.PDF_ANNOT_STRIKE_OUT, fitz.PDF_ANNOT_SQUIGGLY,
+                fitz.PDF_ANNOT_LINE, fitz.PDF_ANNOT_SQUARE, fitz.PDF_ANNOT_CIRCLE)
 _READ_NOTES = (fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_TEXT, fitz.PDF_ANNOT_FREE_TEXT,
-               fitz.PDF_ANNOT_UNDERLINE, fitz.PDF_ANNOT_STRIKE_OUT, fitz.PDF_ANNOT_SQUIGGLY,
-               fitz.PDF_ANNOT_LINE, fitz.PDF_ANNOT_SQUARE, fitz.PDF_ANNOT_CIRCLE)
+               *_PLAIN_MARKS)
 
 
 def note_texts(annot: fitz.Annot) -> List[str]:
@@ -682,10 +683,14 @@ class TextExtractor:
     @staticmethod
     def _has_other_notes(page: fitz.Page) -> bool:
         """Whether anything is added on top of the page but form fields, links
-        and the notes whose words _note_text gives."""
+        and the notes whose words _note_text gives. A line or box that brings
+        its own font or picture draws more than a line or box."""
         return any(kind not in (fitz.PDF_ANNOT_WIDGET, fitz.PDF_ANNOT_LINK,
                                 fitz.PDF_ANNOT_POPUP, *_READ_NOTES)
-                   for _, kind, *_ in page.annot_xrefs())
+                   or kind in _PLAIN_MARKS and any(
+                       page.parent.xref_get_key(xref, f"AP/N/Resources/{key}")[0] != "null"
+                       for key in ("Font", "XObject"))
+                   for xref, kind, *_ in page.annot_xrefs())
 
     @staticmethod
     def _note_text(page: fitz.Page) -> str:

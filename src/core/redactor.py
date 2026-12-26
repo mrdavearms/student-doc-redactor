@@ -478,10 +478,12 @@ def _kept_beside_the_page(pii_text: str, text: str) -> bool:
 
 
 def _link_targets(link: dict) -> List[str]:
-    """Where a link goes, as written and as read ("Zo%C3%AB" is "Zoë")."""
+    """Where a link goes: as written, as read ("Zo%C3%AB" is "Zoë"), and with
+    spaces for the signs an address has instead ("Ann+Zorro", "ann_zorro")."""
     written = [link[k] for k in ("uri", "file", "nameddest", "name", "to")
                if isinstance(link.get(k), str) and link[k]]
-    return list(dict.fromkeys([*written, *map(unquote, written)]))
+    read = [*written, *map(unquote, written)]
+    return list(dict.fromkeys([*read, *(re.sub(r"[+_./]+", " ", t) for t in read)]))
 
 
 def _ocr_words(img: Image.Image) -> list:
@@ -1930,6 +1932,16 @@ class PDFRedactor:
             for xref, kind, *_ in page.annot_xrefs():
                 # RC is a second copy of a note's words, NM a name for it that
                 # nobody sees. What a link's Contents says is not shown either.
+                # Actions that run on hover or after another one go, and so
+                # does any that is not a plain link.
+                if kind != fitz.PDF_ANNOT_WIDGET:
+                    action = doc.xref_get_key(xref, "A/S")
+                    extra = ["AA", "PA", "A/Next"]
+                    if action[0] != "null" and action[1] not in ("/URI", "/GoTo", "/GoToR", "/Launch"):
+                        extra.append("A")
+                    for key in extra:
+                        if doc.xref_get_key(xref, key)[0] != "null":
+                            doc.xref_set_key(xref, key, "null")
                 for key in ("RC", "NM", *(("Contents",) if kind == fitz.PDF_ANNOT_LINK else ())):
                     if doc.xref_get_key(xref, key)[0] != "null":
                         doc.xref_set_key(xref, key, "null")

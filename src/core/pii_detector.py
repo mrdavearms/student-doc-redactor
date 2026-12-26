@@ -6,7 +6,7 @@ Detects personally identifiable information using regex patterns and contextual 
 import re
 import unicodedata
 from typing import Dict, Iterator, List, Tuple
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from nickname_map import NICKNAME_MAP, REVERSE_NICKNAME_MAP
 from case_rules import EXACT, case_mode, name_pattern
 from common_words import COMMON_WORDS
@@ -540,11 +540,20 @@ class PIIDetector:
         Returns:
             List of PIIMatch objects
         """
-        matches = []
-
         # Normalise input text (handles smart quotes, ligatures, NFKC decomposition)
         from document_text import for_detection   # which imports this module
         with_gaps, text = map(_normalise_text, for_detection(text))
+
+        matches = self._detect_in_reading(text, page_num)
+        if GAP in with_gaps:
+            # Again with the unseen characters in, where each one ends a word:
+            # without them "Medicare<gap>2123" is one word and matches nothing.
+            matches += [replace(m, text=m.text.replace(GAP, ''), context=m.context.replace(GAP, ''))
+                        for m in self._detect_in_reading(with_gaps, page_num)]
+        return matches
+
+    def _detect_in_reading(self, text: str, page_num: int) -> List[PIIMatch]:
+        matches = []
 
         lines = text.split('\n')
         for line_idx, line in enumerate(lines):
@@ -593,7 +602,7 @@ class PIIDetector:
 
         # Whole text, not line by line: a name can be cut at a line end, and
         # the label and number can be split.
-        matches.extend(self._detect_cut_names(with_gaps, page_num))
+        matches.extend(self._detect_cut_names(text, page_num))
         matches.extend(self._detect_cut_details(text, page_num))
         matches.extend(self._detect_student_number(text, lines, page_num))
 
