@@ -758,8 +758,17 @@ def add_manual_pii(req: AddManualPIIRequest):
                 status_code=400,
                 detail=f"No cached detection data for {req.doc_path}. Run detection first.",
             )
-        cached["matches"].append(match)
-        index = len(cached["matches"]) - 1
+        # Typed for this document after being added to every one: the teacher
+        # now says it is in here. The same item, at its own place (rule 31).
+        index = None if req.added_everywhere else next(
+            (i for i, m in enumerate(cached["matches"])
+             if m.source == "manual" and m.added_everywhere and m.text == text), None)
+        if index is None:
+            cached["matches"].append(match)
+            index = len(cached["matches"]) - 1
+        else:
+            match = cached["matches"][index]
+            match.added_everywhere = False
 
     return AddManualPIIResponse(
         match=PIIMatchResponse(
@@ -777,6 +786,7 @@ def add_manual_pii(req: AddManualPIIRequest):
             # would be untrue for it.
             common_word=(is_common_word_name(match.text)
                          and not is_lowercase_manual_word(match.text, match.source)),
+            added_everywhere=match.added_everywhere,
         ),
         index=index,
     )

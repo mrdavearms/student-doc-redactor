@@ -221,3 +221,39 @@ def test_the_count_reaches_the_screens(tmp_path, monkeypatch):
         "documents": [str(doc)], "selected_keys": [f"{doc}_0"]}).json()
     assert body["document_results"][0]["unmatched_selections"] == 1
     assert body["document_results"][0]["not_fully_checked"] is True
+
+
+@needs_tesseract
+def test_typed_for_this_document_after_being_added_to_every_one(tmp_path, monkeypatch):
+    """The teacher now says it IS here. The item stays where it is in the list
+    (rule 31) and there is still one of it."""
+    from fastapi.testclient import TestClient
+    from backend import main
+    doc = str(_pdf(tmp_path / "b.pdf", [(300, "Nothing here.")]))
+    monkeypatch.setitem(main._detection_cache, doc, {
+        "matches": [PIIMatch(text="Zorro", category="Manual", confidence=1.0, page_num=1,
+                             line_num=0, context="", source="manual")],
+        "text_data": {"pages": {}, "ocr_pages": []}})
+    client = TestClient(main.app)
+
+    def add(text, **extra):
+        return client.post("/api/pii/manual", json={
+            "doc_path": doc, "text": text, "page_num": 1, **extra}).json()
+
+    def run():
+        return client.post("/api/redact", json={
+            "folder_path": str(tmp_path), "student_name": "Nobody Here", "documents": [doc],
+            "detected_pii": {}, "selected_keys": [f"{doc}_1"], "folder_action": "overwrite",
+        }).json()["document_results"][0]
+
+    first = add("Wilhelmina", added_everywhere=True)
+    assert first["index"] == 1 and first["match"]["added_everywhere"] is True
+    assert run()["not_fully_checked"] is False
+    # Another spelling can be another item (rule 7a), so it gets its own.
+    assert add("wilhelmina")["index"] == 2
+    main._detection_cache[doc]["matches"].pop()
+    second = add("Wilhelmina")
+    assert second["index"] == 1 and second["match"]["added_everywhere"] is False
+    assert [m.text for m in main._detection_cache[doc]["matches"]] == ["Zorro", "Wilhelmina"]
+    result = run()
+    assert result["not_fully_checked"] is True and result["unmatched_selections"] == 1

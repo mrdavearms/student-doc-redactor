@@ -112,6 +112,8 @@ interface AppState {
   selectAll: (docPath: string, count: number) => void;
   deselectAll: (docPath: string, count: number) => void;
   addManualMatch: (docPath: string, match: import('./types').PIIMatch, index: number) => void;
+  /** An item added to every document is now said to be in this one. */
+  confirmManualMatch: (docPath: string, index: number) => void;
   /** Tick or untick exactly these `"<docPath>_<index>"` keys. */
   setSelections: (keys: string[], selected: boolean) => void;
   /** Paths of documents the user has moved on from in the review. */
@@ -399,6 +401,16 @@ export const useStore = create<AppState>((set) => ({
         ...CLEARED_PEOPLE_STATE,
       };
     }),
+
+  confirmManualMatch: (docPath, index) =>
+    set((state) => (state.detectionResults ? {
+      detectionResults: {
+        ...state.detectionResults,
+        documents: state.detectionResults.documents.map((doc) => (doc.path === docPath
+          ? { ...doc, matches: doc.matches.map((m, i) => (i === index ? { ...m, added_everywhere: false } : m)) }
+          : doc)),
+      },
+    } : {})),
 
   setSelections: (keys, selected) =>
     set((state) => {

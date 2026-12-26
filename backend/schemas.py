@@ -170,6 +170,8 @@ class PIIMatchResponse(BaseModel):
     # A name that is also an ordinary word ("Young"): matched only when not
     # all lowercase (case_rules). The review screen badges it.
     common_word: bool = False
+    # Typed in for another document and added to this one as well.
+    added_everywhere: bool = False
 
 
 class DocumentPIIResponse(BaseModel):

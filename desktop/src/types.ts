@@ -112,6 +112,8 @@ export interface PIIMatch {
   bbox: number[] | null;
   /** A name that is also an ordinary word: matched only when not all lowercase. */
   common_word?: boolean;
+  /** Typed in for another document and added to this one as well. */
+  added_everywhere?: boolean;
 }
 
 export interface DocumentPII {

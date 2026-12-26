@@ -279,6 +279,21 @@ describe('DocumentReview: adding by hand', () => {
     expect(done).toHaveTextContent('c.pdf: Already in the list, found on 1 line.');
   });
 
+  it('tells the engine when an item added everywhere is typed for this document', async () => {
+    const everywhere = { source: 'manual', category: 'Manual', line_num: 0, added_everywhere: true };
+    open([doc('b.pdf', [match('Ana'), match('Vo', everywhere)])]);
+    const add = vi.spyOn(api, 'addManualPII').mockResolvedValue({
+      match: match('Vo', { ...everywhere, added_everywhere: false }), index: 1 });
+    await userEvent.type(field(), 'Vo{Enter}');
+    expect((await screen.findAllByText(/It is ticked, so it will be removed/)).length).toBeGreaterThan(0);
+    expect(add).toHaveBeenCalledWith({ doc_path: '/tmp/b.pdf', text: 'Vo', page_num: 1 });
+    const matches = state().detectionResults!.documents[0].matches;
+    expect(matches.map((m) => [m.text, m.added_everywhere ?? false])).toEqual([['Ana', false], ['Vo', false]]);
+    // Said once is enough.
+    await userEvent.type(field(), 'Vo{Enter}');
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a failure per document, keeps the text, and can be retried', async () => {
     open([report(), doc('b.pdf', [])]);
     const add = engine();

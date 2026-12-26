@@ -48,6 +48,17 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
 
     const covering = findCoveringGroup(groupMatches(target.matches), typed);
     if (covering) {
+      // Added here only because it was added to every document. Typed for this
+      // one, it is an item the teacher says is in it, and the engine must
+      // know, or it stays silent when it cannot find it.
+      const items = covering.indices.map((i) => ({ index: i, match: target.matches[i] }));
+      if (path === doc.path && items.every(({ match: m }) => m.added_everywhere)) {
+        const { index, match: m } = items[0];
+        const told = await api.addManualPII({ doc_path: path, text: m.text, page_num: pageNum });
+        const now = useStore.getState();
+        if (now.detectionMadeFor !== detectionMadeFor || told.index !== index) throw new Error('no cached detection data');
+        now.confirmManualMatch(path, index);
+      }
       setSelections(groupSelectionKeys([covering], path), true);
       const found = detectedLines(covering).length;
       return found > 0
