@@ -144,12 +144,14 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true", help="keep the temp folder even when every check passes")
     ap.add_argument("--leak", action="store_true",
                     help="self-test: untick every student-name item so the checks MUST fail")
+    ap.add_argument("--no-word", action="store_true",
+                    help="leave out the Word file: macOS may bring LibreOffice to the front while it converts")
     args = ap.parse_args()
 
     if not shutil.which("tesseract"):
         log("STOPPED: Tesseract is not installed, so the scanned page cannot be checked.")
         return 2
-    with_word = bool(shutil.which("soffice") or Path("/Applications/LibreOffice.app").exists())
+    with_word = not args.no_word and bool(shutil.which("soffice") or Path("/Applications/LibreOffice.app").exists())
 
     work = Path(tempfile.mkdtemp(prefix="redaction-verify-"))
     folder = work / "documents"
