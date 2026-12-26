@@ -384,7 +384,7 @@ class TestRedactOcrPageMatching:
             RedactionItem(page_num=1, text="joe@test.com"),
         ]
         count = self.redactor._redact_ocr_page(page, items)
-        assert count == 3
+        assert count == 4   # "Joe" is in the address too, as the check reads it
         doc.close()
 
     @patch('redactor.pytesseract')

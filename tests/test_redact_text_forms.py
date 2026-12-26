@@ -136,7 +136,7 @@ class TestVisibleInText:
         ("Quillfeather", "Quill\u00adfeather"), ("Quillfeather", "Quill\u200bfeather"),
         ("Quillfeather", "Quill\u00ad\nfeather"), ("Li", "Mei\u200bLi"),
         ("Smith", "Smith\u00adJones"), ("Smith Jones", "Smith\u00adJones"),
-        ("Li", "Li\u00b2"), ("Zorro", "\uff3a\uff4f\uff52\uff52\uff4f"),
+        ("Li", "Li\u00b2"), ("Zo\u00eb", "Zo\u00eb1"), ("Zorro", "\uff3a\uff4f\uff52\uff52\uff4f"),
         ('Joseph "Joe" Bloggs', "Joseph \u201cJoe\u201d Bloggs"),
     ])
     def test_seen(self, pii, text):
@@ -144,7 +144,7 @@ class TestVisibleInText:
 
     @pytest.mark.parametrize("pii,text", [
         ("Ann", "\ufb01nal Annual"), ("Li", "\ufb01ne li\u00adteracy Lily"),
-        ("Young", "young \ufb01sh"), ("Sofia", "So\ufb01an"), ("Zo\u00eb", "Zo\u00eb1"),
+        ("Young", "young \ufb01sh"), ("Sofia", "So\ufb01an"), ("Li", "Li1"),
     ])
     def test_not_seen(self, pii, text):
         assert not _pii_visible_in_text(pii, text)

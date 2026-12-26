@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import pytesseract
 
-from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode
+from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode, name_pattern
 import form_fields
 from number_forms import holds_number, number_core, number_pattern
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
@@ -317,14 +317,10 @@ def _name_spans(pii_text: str, haystack: Union[str, _Readings],
     """Where _pii_visible_in_text finds the name: (start, end) in the text as given."""
     pii = _fold_text(pii_text.strip())
     exact = _is_case_sensitive_pii(pii) and not any_case
-    tokens = [re.escape(t) for t in re.split(_PII_SEP + r"+", pii) if t]
+    tokens = tuple(t for t in re.split(_PII_SEP + r"+", pii) if t)
     if not tokens:
         return
-    pattern = (
-        r"(?<![A-Za-z0-9])"
-        + (_PII_SEP + r"*").join(tokens)
-        + r"(?:['’]s)?(?![A-Za-z0-9])"
-    )
+    pattern = name_pattern(tokens, _PII_SEP + "*", tail="(?:['’]s)?")
     # A number in any spacing, and always exactly as it was selected.
     number = number_pattern(pii)
     if number:
@@ -1283,17 +1279,15 @@ class PDFRedactor:
                         redacted_count += 1
                         drawn.update(indexes)
 
-            # "Smith-Jones" for "Smith Jones" and the reverse, and a comma
-            # inside an address: the verifiers read these as the same text.
-            if number_core(pii_text) or len(
-                    [t for t in re.split(_PII_SEP + r"+", _fold_text(pii_text)) if t]) > 1:
-                for start, end in _name_spans(pii_text, readings):
-                    words = set(owner[start:end])
-                    if not words <= drawn:
-                        self._cover_words(
-                            draw, [ocr_words[i][1] for i in sorted(words)], padding)
-                        redacted_count += 1
-                        drawn |= words
+            # Whatever else the verifiers read as this text: "Smith-Jones" for
+            # "Smith Jones", "Jones" inside it, a name cut at a line end.
+            for start, end in _name_spans(pii_text, readings):
+                words = set(owner[start:end])
+                if not words <= drawn:
+                    self._cover_words(
+                        draw, [ocr_words[i][1] for i in sorted(words)], padding)
+                    redacted_count += 1
+                    drawn |= words
 
             if drawn:
                 self._found.append(pii_text)

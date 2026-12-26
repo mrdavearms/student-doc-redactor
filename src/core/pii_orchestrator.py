@@ -12,7 +12,7 @@ import re
 import threading
 from typing import List, Optional
 from pii_detector import (PIIDetector, PIIMatch, generate_name_variations,
-                          MIN_NAME_LENGTH, match_flags)
+                          MIN_NAME_LENGTH, name_hits)
 from case_rules import EXACT, case_allows, case_mode
 
 
@@ -264,17 +264,12 @@ class PIIOrchestrator:
                             # A bare honorific is not a name (see _NAME_TITLES).
                             if var.lower() in _NAME_TITLES:
                                 continue
-                            # Lookaround boundaries: "Ann" must not match inside
-                            # "Annual". (\b fails for variations that start or end
-                            # with punctuation, like "J. Smith" or "S.W.")
-                            var_pattern = (r'(?<![A-Za-z0-9])' + re.escape(var)
-                                           + r'(?![A-Za-z0-9])')
-                            for match in re.finditer(var_pattern, text, match_flags(var)):
-                                line_num = _line_number_at(newline_offsets, match.start())
+                            for start, end, found in name_hits(var, text):
+                                line_num = _line_number_at(newline_offsets, start)
                                 all_matches.append(PIIMatch(
-                                    text=match.group(), category="Person name (NER variation)",
+                                    text=found, category="Person name (NER variation)",
                                     confidence=0.85, page_num=page_num, line_num=line_num,
-                                    context=text[max(0, match.start()-25):match.end()+25],
+                                    context=text[max(0, start-25):end+25],
                                     source='presidio'
                                 ))
             all_matches.extend(ner_matches)

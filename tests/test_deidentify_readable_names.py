@@ -219,7 +219,8 @@ def test_the_text_reads_as_one_whole_would():
 
 
 def _forget_boundaries(monkeypatch):
-    """The first reported fault, put back: joined text with no gap kept."""
+    """The first reported fault, put back: joined text with no gap kept. A
+    two-letter name shows it: a digit does not hide a longer one (name_pattern)."""
     import document_text
     monkeypatch.setattr(document_text, "_stands_apart", lambda c: False)
 
@@ -227,8 +228,8 @@ def _forget_boundaries(monkeypatch):
 @needs_font
 def test_a_fault_in_reading_the_text_does_not_blind_the_check(tmp_path, monkeypatch):
     _forget_boundaries(monkeypatch)
-    doc = pdf(tmp_path / "report.pdf", ["Report for Quill\u00b2 today.", PAD], font=UNICODE_FONT)
-    r = run(tmp_path, {doc: [person("Quill")]}, student="Zorro Quill").document_results[0]
+    doc = pdf(tmp_path / "report.pdf", ["Report for Li\u00b2 today.", PAD], font=UNICODE_FONT)
+    r = run(tmp_path, {doc: [person("Li")]}, student="Mei Li").document_results[0]
     assert r.success is False and r.quarantine_path
 
 
@@ -236,12 +237,12 @@ def test_a_fault_in_reading_the_text_does_not_blind_the_check(tmp_path, monkeypa
 def test_the_paste_check_is_not_blinded_either(monkeypatch, mode):
     from src.core.pseudonym_map import PseudonymMap as ServiceMap
     from src.services.text_cleanup_service import blackout, deidentify_paste
-    chosen = [SimpleNamespace(text="Quill", category="Student name")]
+    chosen = [SimpleNamespace(text="Li", category="Student name")]
 
     def leftovers():
         if mode == "blackout":
-            return blackout("Quill\u00b2 came.", chosen)[2]
-        return deidentify_paste("Quill\u00b2 came.", chosen, ServiceMap("Zorro Quill"))[2]
+            return blackout("Li\u00b2 came.", chosen)[2]
+        return deidentify_paste("Li\u00b2 came.", chosen, ServiceMap("Mei Li"))[2]
     assert leftovers() == []
     _forget_boundaries(monkeypatch)
-    assert leftovers() == ["Quill"]
+    assert leftovers() == ["Li"]

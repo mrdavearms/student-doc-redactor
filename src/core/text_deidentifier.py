@@ -13,25 +13,19 @@ import unicodedata
 from itertools import product
 from typing import Dict, List, Tuple
 
-from case_rules import EXACT, NOT_LOWERCASE, case_mode
+from case_rules import EXACT, NOT_LOWERCASE, case_mode, name_pattern
 from document_text import GAP, normalise, normalise_mapped
 from number_forms import number_pattern
 from redactor import _PII_SEP, _is_case_sensitive_pii, _pii_visible_in_text, fuzzy_word_match
 
 
-# A match must not start or end inside a longer alphanumeric run. Plain \b
-# fails for variations that begin or end with punctuation ("J. Smith", "S.W."),
-# which is why the orchestrator uses lookarounds too.
-_LEFT_BOUNDARY = r'(?<![A-Za-z0-9])'
-_RIGHT_BOUNDARY = r'(?![A-Za-z0-9])'
-
-
 def _pattern_for(pii_text: str) -> str:
     """
     Pattern matching one PII string, tolerating the separator variations OCR
-    introduces ("Smith - Jones", "smithjones").
+    introduces ("Smith - Jones", "smithjones"). An apostrophe matches either
+    form, and a GAP may stand anywhere: a reader does not see it.
 
-    Deliberately mirrors the token handling in redactor._pii_visible_in_text so
+    Built by case_rules.name_pattern, as redactor._pii_visible_in_text is, so
     that anything verification would flag as still visible is something this
     pattern would have replaced. If the two drifted apart, correctly processed
     files would start quarantining themselves.
@@ -41,29 +35,26 @@ def _pattern_for(pii_text: str) -> str:
     # Two-letter PII is matched as written even though the combined pattern is
     # compiled IGNORECASE: "(?-i:Do)" replaces the surname Do, not every "do".
     if _is_case_sensitive_pii(plain):
-        return '(?-i:' + _spelt(plain) + ')'
+        return '(?-i:' + _spelt((plain,)) + ')'
     # A name that is also an ordinary word matches in any case except all
     # lowercase: "Young" and "YOUNG" are the name, "young" is the word. The
     # lookahead refuses the exact lowercase spelling; the rest matches as usual.
     if case_mode(plain) == NOT_LOWERCASE:
-        word = _spelt(plain.lower())
+        word = _spelt((plain.lower(),))
         return '(?!(?-i:' + word + '))' + word
-    tokens = [_spelt(t) for t in re.split(f"(?:{_PII_SEP}|{GAP})+", pii_text.lower()) if t]
-    if not tokens:
-        return ''
-    return f"(?:{_PII_SEP}|{GAP})*".join(tokens)
+    tokens = tuple(t for t in re.split(f"(?:{_PII_SEP}|{GAP})+", pii_text.lower()) if t)
+    return _spelt(tokens) if tokens else ''
 
 
 _APOSTROPHES = "['’‘]"
 
 
-def _spelt(token: str) -> str:
-    """
-    One word letter for letter. An apostrophe matches either form, and a
-    GAP may stand anywhere: a reader does not see it.
-    """
-    return f"{GAP}*".join(
-        _APOSTROPHES if c in "'’‘" else re.escape(c) for c in token)
+def _letter(c: str) -> str:
+    return _APOSTROPHES if c in "'’‘" else re.escape(c)
+
+
+def _spelt(words: Tuple[str, ...]) -> str:
+    return name_pattern(words, f"(?:{_PII_SEP}|{GAP})*", unseen=GAP, letter=_letter)
 
 
 def _find(text: str, selected_matches: List, pmap) -> List[Tuple[int, int, str]]:
@@ -99,7 +90,6 @@ def _find(text: str, selected_matches: List, pmap) -> List[Tuple[int, int, str]]
         pattern = _pattern_for(raw)
         if not pattern:
             continue
-        pattern = f'{_LEFT_BOUNDARY}(?:{pattern}){_RIGHT_BOUNDARY}'
         # A number has its own rule for what may touch it.
         number = number_pattern(raw.replace(GAP, ''))
         if number:

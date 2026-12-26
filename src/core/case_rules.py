@@ -23,8 +23,11 @@ is IGNORE. The redact, de-identify and paste-clean endpoints set it with
 any_case_for(); it lasts for that request only.
 """
 
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
+from typing import Callable, Tuple
 
 from common_words import COMMON_WORDS
 
@@ -76,6 +79,38 @@ def case_allows(pii_text: str, found: str) -> bool:
     a comma, quotes — none of which changes whether it is all lowercase.
     """
     return not (case_mode(pii_text) == NOT_LOWERCASE and found.islower())
+
+
+@lru_cache(maxsize=4096)
+def name_pattern(words: Tuple[str, ...], between: str, tail: str = '', unseen: str = '',
+                 letter: Callable[[str], str] = re.escape) -> str:
+    """
+    A regular expression for one PII string wherever a reader would see it.
+    Detection, removal, replacement and every check build theirs here, so none
+    of them can miss, or report, what another does not.
+
+    A name of three letters or more is also found with a digit touching it
+    ("Quill7B"), cut by a hyphen at a line end ("Quill-" / "feather"; re-flowed
+    text has a space there instead), and with its letters spaced out
+    ("Q u i l l"). Shorter ones, and anything with a digit or an @, only as
+    written and standing apart from letters and digits.
+
+    `between` joins the words, `tail` may follow the last, `unseen` is a
+    character that may stand anywhere, and `letter` spells one character.
+    """
+    whole = ''.join(words)
+    skip = f"{unseen}*" if unseen else ''
+    if (sum(c.isalpha() for c in whole) < 3 or '@' in whole
+            or any(c.isdigit() for c in whole)):
+        body = between.join(skip.join(map(letter, w)) for w in words)
+        return f"(?<![A-Za-z0-9]){body}{tail}(?![A-Za-z0-9])"
+    cut = f"{skip}(?:[-\u2010\u2011][\\s{unseen}]+)?"
+    body = between.join(cut.join(map(letter, w)) for w in words)
+    spaced = f"[\\s{unseen}]{{1,3}}".join(map(letter, whole))
+    # The neighbours: "A N N U A L" does not hold Ann, "a Z o r r o" holds Zorro.
+    return (f"(?<![A-Za-z])(?:{body}{tail}"
+            f"|(?<![^A-Za-z0-9][B-HJ-Zb-hj-z]\\s){spaced}(?!\\s[A-Za-z](?![A-Za-z0-9])))"
+            "(?![A-Za-z])")
 
 
 # Appended to the scanned-page warning in both pathways when a selected name
