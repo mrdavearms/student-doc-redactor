@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { ArrowRight, ArrowLeft, FolderOpen, Eye, ShieldCheck } from 'lucide-react';
 import { WALKTHROUGH_STORAGE_KEY as STORAGE_KEY } from '../lib/walkthrough';
 import { Button, Dialog, LiveRegion, RedactionBar } from './ui';
@@ -128,6 +128,13 @@ export default function Walkthrough({ forceOpen, onClose }: WalkthroughProps) {
     () => Boolean(forceOpen) || !localStorage.getItem(STORAGE_KEY),
   );
   const [step, setStep] = useState(0);
+  const mainButton = useRef<HTMLButtonElement>(null);
+
+  // Back disappears on the first page, which would drop keyboard focus.
+  const goBack = () => {
+    if (step === 1) mainButton.current?.focus();
+    setStep(step - 1);
+  };
 
   // Every way of closing (Skip, Start, the close button, Escape) counts as
   // "I have seen this". "About" can show it again.
@@ -161,22 +168,19 @@ export default function Walkthrough({ forceOpen, onClose }: WalkthroughProps) {
       </div>
       <div className="flex items-center gap-2">
         {step > 0 && (
-          <Button variant="quiet" size="sm" onClick={() => setStep(step - 1)}>
+          <Button variant="quiet" size="sm" onClick={goBack}>
             <ArrowLeft size={14} aria-hidden="true" /> Back
           </Button>
         )}
-        {step < LAST ? (
-          <>
-            <Button variant="quiet" size="sm" onClick={close}>
-              Skip
-            </Button>
-            <Button onClick={() => setStep(step + 1)}>
-              Next <ArrowRight size={14} aria-hidden="true" />
-            </Button>
-          </>
-        ) : (
-          <Button onClick={close}>Start</Button>
+        {step < LAST && (
+          <Button variant="quiet" size="sm" onClick={close}>
+            Skip
+          </Button>
         )}
+        {/* One button for Next and Start, so it keeps keyboard focus. */}
+        <Button ref={mainButton} onClick={step < LAST ? () => setStep(step + 1) : close}>
+          {step < LAST ? <>Next <ArrowRight size={14} aria-hidden="true" /></> : 'Start'}
+        </Button>
       </div>
     </div>
   );

@@ -69,7 +69,7 @@ export default function ModeSelection() {
             aria-describedby={`${option.mode}-about`}
             className={cn(
               'btn-press group flex flex-col gap-3 rounded-card border bg-surface p-5 text-left hover:border-accent',
-              workflowMode === option.mode ? 'border-accent' : 'border-control-line',
+              canGoBack && workflowMode === option.mode ? 'border-accent' : 'border-control-line',
             )}
           >
             <span className="flex items-center gap-2.5">
@@ -80,6 +80,9 @@ export default function ModeSelection() {
             </span>
 
             <span id={`${option.mode}-about`} className="flex flex-1 flex-col gap-3">
+              {canGoBack && workflowMode === option.mode && (
+                <span className="text-sm text-muted">Your current choice</span>
+              )}
               <span className="text-sm font-semibold text-ink">{option.blurb}</span>
               <span className="flex-1 text-sm text-muted">{option.detail}</span>
               {/* Two lines on purpose: on one line it wraps mid-sentence at
