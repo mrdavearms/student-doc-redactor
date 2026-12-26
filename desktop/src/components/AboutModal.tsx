@@ -12,12 +12,13 @@ interface AboutModalProps {
   onCheckForUpdates: () => void;
 }
 
-type Tab = 'about' | 'how-to-use' | 'features';
+type Tab = 'about' | 'how-to-use' | 'features' | 'privacy';
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'about', label: 'About' },
   { key: 'how-to-use', label: 'How to use' },
   { key: 'features', label: 'What it looks for' },
+  { key: 'privacy', label: 'Privacy' },
 ];
 
 export default function AboutModal({ open, onClose, onShowWalkthrough, updateState, onCheckForUpdates }: AboutModalProps) {
@@ -82,6 +83,7 @@ export default function AboutModal({ open, onClose, onShowWalkthrough, updateSta
         )}
         {activeTab === 'how-to-use' && <TabHowToUse onShowWalkthrough={handleShowWalkthrough} />}
         {activeTab === 'features' && <TabFeatures />}
+        {activeTab === 'privacy' && <TabPrivacy />}
       </div>
     </Dialog>
   );
@@ -231,6 +233,40 @@ function TabFeatures() {
             </div>
           ))}
         </dl>
+      </div>
+    </div>
+  );
+}
+
+function TabPrivacy() {
+  return (
+    <div className="space-y-4 text-sm">
+      <p>
+        Your documents are read and changed on this computer. They are not uploaded, and no account
+        is needed. The app uses the internet only to look for a new version of itself and download it.
+      </p>
+      <div>
+        <h3 className="mb-1.5 font-semibold">Files that hold real names</h3>
+        <p>These are saved beside your originals. Keep them private.</p>
+        <ul className="mt-1.5 list-disc space-y-1 pl-5">
+          <li><span className="font-mono">redaction_log.txt</span> lists every item that was blacked out.</li>
+          <li><span className="font-mono">DO-NOT-UPLOAD-name-key</span> files turn labels back into names.</li>
+        </ul>
+      </div>
+      <div>
+        <h3 className="mb-1.5 font-semibold">What the app keeps</h3>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>Word files are turned into PDFs in a temporary folder. It is cleared when you start again or close the app.</li>
+          <li>If the app has a fault, it writes a short note on this computer, with file names and folders taken out.</li>
+          <li>&quot;Report this problem&quot; opens an email for you to read first. Nothing is sent unless you send it.</li>
+        </ul>
+      </div>
+      <div>
+        <h3 className="mb-1.5 font-semibold">If you share folders online</h3>
+        <p>
+          If your documents are in a folder that OneDrive or Google Drive copies to the internet, the
+          new files and the private files above are copied too. That is done by that service, not this app.
+        </p>
       </div>
     </div>
   );

@@ -129,6 +129,17 @@ describe('Walkthrough', () => {
 });
 
 describe('AboutModal', () => {
+  it('says what is kept, where, and when the internet is used', async () => {
+    render(<AboutModal open onClose={noop} onShowWalkthrough={noop} updateState={{ status: 'idle' }} onCheckForUpdates={noop} />);
+    await userEvent.click(screen.getByRole('tab', { name: 'Privacy' }));
+    const panel = screen.getByRole('tabpanel');
+    expect(panel).toHaveTextContent('not uploaded');
+    expect(panel).toHaveTextContent('only to look for a new version');
+    // The two files that hold real names must both be named.
+    expect(panel).toHaveTextContent('redaction_log.txt');
+    expect(panel).toHaveTextContent('DO-NOT-UPLOAD-name-key');
+  });
+
   const about = (onClose = noop) => (
     <AboutModal open onClose={onClose} onShowWalkthrough={noop} updateState={{ status: 'idle' }} onCheckForUpdates={noop} />
   );
@@ -144,7 +155,7 @@ describe('AboutModal', () => {
     render(about());
     screen.getByRole('tab', { name: 'About' }).focus();
     expect(await axeViolations(screen.getByRole('dialog'))).toEqual([]);
-    for (const name of ['How to use', 'What it looks for']) {
+    for (const name of ['How to use', 'What it looks for', 'Privacy']) {
       await userEvent.keyboard('{ArrowRight}');
       expect(screen.getByRole('tab', { name })).toHaveFocus();
       expect(screen.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true');
