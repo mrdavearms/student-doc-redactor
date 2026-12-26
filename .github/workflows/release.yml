@@ -41,10 +41,14 @@ jobs:
           fi
 
   # No release is created, and so nothing is published, unless every test passes.
-  # The Python steps match the macOS leg of ci.yml.
+  # The Python steps match ci.yml. The desktop steps run once, on macOS.
   test:
-    name: Tests
-    runs-on: macos-latest
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -62,8 +66,16 @@ jobs:
 
       # Without Tesseract the OCR safety tests skip silently, so a missing
       # install must fail the job rather than pass with fewer tests.
-      - name: Install Tesseract
+      - name: Install Tesseract (macOS)
+        if: runner.os == 'macOS'
         run: brew install tesseract
+
+      - name: Install Tesseract (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install tesseract -y --no-progress
+          "C:\Program Files\Tesseract-OCR" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Check Tesseract runs
         run: tesseract --version
@@ -78,6 +90,7 @@ jobs:
         run: python -m pytest tests/ -q -rs
 
       - name: Set up Node.js
+        if: runner.os == 'macOS'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '22'
@@ -85,16 +98,25 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
 
       - name: Install desktop dependencies
+        if: runner.os == 'macOS'
         working-directory: desktop
         run: npm ci
 
       - name: Run desktop tests
+        if: runner.os == 'macOS'
         working-directory: desktop
         run: npm test
 
       - name: Lint
+        if: runner.os == 'macOS'
         working-directory: desktop
         run: npm run lint
+
+      # A build error must stop the release before it is published, not after.
+      - name: Build the desktop screens
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: npm run build
 
   # build-mac and build-windows both run `electron-builder --publish always`, and
   # electron-builder creates the release itself when it can't find one for the tag.
@@ -220,8 +242,9 @@ jobs:
 
       - name: Generate changelog from commits
         id: changelog
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
           PREV_TAG=$(git tag --sort=-v:refname | grep '^v' | sed -n '2p')
 
           CHANGELOG=""
@@ -302,8 +325,8 @@ jobs:
       - name: Update release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
           CHANGELOG=$(cat /tmp/changelog.md)
 
           cat > /tmp/release-notes.md << 'NOTES_EOF'
@@ -355,7 +378,7 @@ jobs:
           # Strip heredoc indentation, then substitute placeholders
           sed -i 's/^          //' /tmp/release-notes.md
           sed -i "s|VERSION|${VERSION}|g" /tmp/release-notes.md
-          sed -i "s|REPO|${{ github.repository }}|g" /tmp/release-notes.md
+          sed -i "s|REPO|${GITHUB_REPOSITORY}|g" /tmp/release-notes.md
           sed -i "/CHANGELOG_PLACEHOLDER/{
             r /tmp/changelog.md
             d

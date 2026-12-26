@@ -8,6 +8,9 @@ import {
   at, conversion, goTo, mockEngine, press, readyFolder, renderApp, settle, type,
 } from '../helpers/app';
 
+// Each test walks through several screens; on a busy machine that passes 5 s.
+vi.setConfig({ testTimeout: 20_000 });
+
 let engine: ReturnType<typeof mockEngine>;
 beforeEach(() => { engine = mockEngine(); });
 afterEach(() => vi.restoreAllMocks());

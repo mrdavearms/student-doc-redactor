@@ -31,6 +31,16 @@ describe('ModeSelection screen', () => {
     expect(useStore.getState().currentScreen).toBe('folder_selection');
   });
 
+  it('says in words which pathway the current work uses, and nothing before there is any', () => {
+    const { unmount } = render(<ModeSelection />);
+    expect(screen.queryByText('Your current choice')).not.toBeInTheDocument();
+    unmount();
+    useStore.getState().setDetectionResults(detection());
+    render(<ModeSelection />);
+    expect(screen.getAllByText('Your current choice')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /redact documents/i })).toHaveAccessibleDescription(/your current choice/i);
+  });
+
   it('offers a way back only once there is work to go back to', async () => {
     const { unmount } = render(<ModeSelection />);
     expect(screen.queryByRole('button', { name: /go back/i })).not.toBeInTheDocument();

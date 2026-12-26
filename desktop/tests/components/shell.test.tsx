@@ -101,6 +101,17 @@ describe('Walkthrough', () => {
     expect(dialog).not.toHaveTextContent('three detection engines');
   });
 
+  it('keeps keyboard focus on a button at the first and last page', async () => {
+    render(<Walkthrough forceOpen />);
+    screen.getByRole('button', { name: /next/i }).focus();
+    await userEvent.keyboard('{Enter}{Enter}{Enter}');
+    expect(screen.getByRole('button', { name: 'Start' })).toHaveFocus();
+    screen.getByRole('button', { name: 'Back' }).focus();
+    await userEvent.keyboard('{Enter}{Enter}{Enter}');
+    expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /next/i })).toHaveFocus();
+  });
+
   it('mentions every way of giving it work', async () => {
     render(<Walkthrough forceOpen />);
     await userEvent.click(screen.getByRole('button', { name: /next/i }));
