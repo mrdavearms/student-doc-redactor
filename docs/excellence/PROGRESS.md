@@ -7,6 +7,8 @@ Status words: TODO, DOING, DONE (with commit), BLOCKED (with evidence).
 - **No local app launches are needed any more.** `.github/workflows/app-drive.yml` builds the packaged app on GitHub for Mac and Windows, uses it on made-up documents (`scripts/app_drive.mjs`), checks the outputs and keeps screenshots (`gh run download <id>`). This replaces the planned background mode.
 - First Mac drive (cff1580): every flow finished, outputs showed no names, signature right, engine gone 0.7 s after a force-kill. Not covered there: updating itself, a screen reader, real scans.
 - Seen in the drive and fixed: the confirm screen's total (381 against 76). Seen and NOT fixed yet: the form label "Parent/Guardian" is blacked out as an organisation (language model guess, ticked by default); do it in `pii_orchestrator.py` after the redact agent's work is merged.
+- 443ec63: every GitHub check passed, and the drive passed on BOTH systems (runs 51882940487 and 51882940428). Windows ran without LibreOffice: PDFs worked, the Word file was reported as not checked, engine gone 0.2 s after a force-kill (rule 92 now seen on both).
+- After the redact agent's merge: warn about letter-spaced names in pasted text too (`may_be_spelt_out`, `text_cleanup_service.py`), then the "Parent/Guardian" label.
 - "Couldn't update automatically" in the screenshots comes from the test build having no update file. A release build has one.
 
 ## Foundations (coordinator)
