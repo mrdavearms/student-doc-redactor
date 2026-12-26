@@ -91,9 +91,9 @@ jobs:
       # The AGPL asks for the licence to travel with the app.
       - name: Check the licence is inside the app
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then inside="mac-arm64/Redaction Tool.app/Contents/Resources"; else inside="win-unpacked/resources"; fi
           for file in LICENSE THIRD_PARTY_LICENSES.md; do
-            found=$(find desktop/release -path "*esources/$file" | head -1)
-            [ -n "$found" ] && cmp "$file" "$found"
+            cmp "$file" "desktop/release/$inside/$file"
           done
 
       # Outside the app's own Python, so nothing is added to what was built.
