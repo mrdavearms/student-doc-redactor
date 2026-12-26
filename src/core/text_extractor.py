@@ -159,17 +159,17 @@ def _normalise_text(text: str) -> str:
 
 def _is_ruled(item: tuple) -> bool:
     """A rectangle, or a line straight across or down: what tables are drawn
-    with. Not a line under 8 points: that is a stroke of something."""
+    with. Not one under 8 points both ways: that is a stroke of something."""
     if item[0] == 're':
-        return True
+        return max(item[1].width, item[1].height) >= 8
     if item[0] != 'l':
         return False
     dx, dy = abs(item[1].x - item[2].x), abs(item[1].y - item[2].y)
     return min(dx, dy) < 0.5 and max(dx, dy) >= 8
 
 
-# The share of a page below which a picture or drawing is taken for a logo.
-# A crest 5 cm square is 4% of an A4 page.
+# The share of a page below which its small pictures and drawings, together,
+# are taken for logos. A crest 5 cm square is 4% of an A4 page.
 MIN_REGION = 0.05
 
 # Shades out of 255 that may lie between the lightest and darkest of plain paper.
@@ -226,6 +226,7 @@ class TextExtractor:
         # The words OCR read in each region, by the pixels of the region. None
         # means it was not read.
         self._region_words: Dict[bytes, Optional[List[Word]]] = {}
+        self._region_text: Dict[bytes, str] = {}
 
     def _check_tesseract(self) -> bool:
         """Check if Tesseract is installed and accessible"""
@@ -273,7 +274,7 @@ class TextExtractor:
             'ocr_empty_pages': []
         }
         self._image_ocr_cache = {}
-        self._region_words = {}
+        self._region_words, self._region_text = {}, {}
 
         try:
             with fitz.open(str(pdf_path)) as doc:
@@ -293,7 +294,7 @@ class TextExtractor:
                         if kind == 'page':
                             read_pages[number] = (text, confidence, words)
                         elif kind == 'region':
-                            self._region_words[number] = words
+                            self._region_words[number], self._region_text[number] = words, text
                         else:
                             self._image_ocr_cache[number] = text.strip()
 
@@ -370,6 +371,8 @@ class TextExtractor:
         try:
             draft['own_words'] = self._visible_words(page)
             regions = self._regions(page)
+            if len(regions) > 40 and not whole:
+                raise ValueError("too many parts")   # reported, not read one by one
             if not regions:
                 return
             image = whole or render_page(page, 300)
@@ -395,14 +398,30 @@ class TextExtractor:
 
     @staticmethod
     def _regions(page: fitz.Page) -> List[fitz.Rect]:
-        """Where the page, as displayed, shows pictures and drawings."""
-        boxes = [fitz.Rect(box) for kind, box in page.get_bboxlog() if 'im' in kind]
-        boxes += [d['rect'] for d in page.get_drawings()
-                  if not all(_is_ruled(item) for item in d['items'])]
-        # One point more on each side: a stroke has no width of its own.
-        boxes = [((box + (-1, -1, 1, 1)) * page.rotation_matrix) & page.rect for box in boxes]
-        return [group for group in _groups([b for b in boxes if b.is_valid and not b.is_empty])
-                if abs(group) >= MIN_REGION * abs(page.rect)]
+        """Where the page, as displayed, shows pictures, each by itself, and
+        drawings, in groups."""
+        def shown(boxes):
+            # One point more on each side: a stroke has no width of its own.
+            boxes = [((box + (-1, -1, 1, 1)) * page.rotation_matrix) & page.rect for box in boxes]
+            return [box for box in boxes if box.is_valid and not box.is_empty]
+
+        ruled, strokes = [], []
+        for drawing in page.get_drawings():
+            (ruled if all(_is_ruled(item) for item in drawing['items']) else strokes).append(
+                drawing['rect'])
+        # Word marks where a table's lines meet with a dot.
+        strokes = [s for s in strokes if max(s.width, s.height) > 2 or not any(
+            (s + (-1, -1, 1, 1)).intersects(line + (-1, -1, 1, 1)) for line in ruled)]
+        # The lines of a table share their positions.
+        if max(len({round(r.x0) for r in ruled}), len({round(r.y0) for r in ruled})) > 100:
+            strokes += ruled
+        regions = shown(fitz.Rect(box) for kind, box in page.get_bboxlog() if 'im' in kind)
+        regions += _groups(shown(strokes))
+        least = MIN_REGION * abs(page.rect)
+        small = [region for region in regions if abs(region) < least]
+        if len(page.get_text().strip()) > 50 and sum(abs(region) for region in small) < least:
+            regions = [region for region in regions if region not in small]
+        return regions
 
     @staticmethod
     def _visible_words(page: fitz.Page) -> List[fitz.Rect]:
@@ -493,7 +512,11 @@ class TextExtractor:
         """The result for one page. `ocr` is _ocr_image's answer if it was OCR'd."""
         if draft['native']:
             image_text, images_read = self._image_text(draft)
-            image_text = self._with_own_text(image_text, self._regions_text(draft))
+            # All that OCR read, less the lines that are already there.
+            known = f"{draft['text'].rstrip()}\n{image_text}".rstrip()
+            for key, _ in draft['regions']:
+                known = self._with_own_text(known, self._region_text.get(key, ''))
+            image_text = known[len(draft['text'].rstrip()):].strip()
             return {
                 'text': draft['text'],
                 'method': 'native',
@@ -525,21 +548,6 @@ class TextExtractor:
             'confidence': 0.0 if unread else 0.5,  # Low confidence
             'blocks': self._format_blocks(draft['blocks'], page_num)
         }
-
-    def _regions_text(self, draft: Dict) -> str:
-        """The lines OCR read in the regions, where they say more than the
-        page's own words there."""
-        lines = []
-        for key, spot in draft['regions']:
-            line = None
-            for text, _, box in self._words_not_own(draft, key, spot, []):
-                # Tesseract gives words line by line.
-                if line and box.x0 > line[-1][1].x0 and box.y0 < line[-1][1].y1 and box.y1 > line[-1][1].y0:
-                    line.append((text, box))
-                else:
-                    line = [(text, box)]
-                    lines.append(line)
-        return _normalise_text("\n".join(" ".join(text for text, _ in line) for line in lines))
 
     @staticmethod
     def _with_own_text(own: str, ocr_text: str) -> str:

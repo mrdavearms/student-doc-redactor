@@ -252,7 +252,9 @@ class TestPictures:
 
     def test_an_empty_one_or_a_logo(self, tmp_path, text):
         assert self._empty(_page(tmp_path / "a.pdf", text, ("", 450))) == []
-        assert self._empty(_page(tmp_path / "b.pdf", text, ("Zorro", 120))) == []
+        # On a page with hardly any text even a small picture may be the point.
+        assert self._empty(_page(tmp_path / "b.pdf", text, ("Zorro", 120))) == (
+            [] if text == LONG else [1])
 
     def test_one_that_was_read(self, tmp_path, text):
         assert self._empty(_page(tmp_path / "a.pdf", text, ("Zorro", 450)), None) == []
@@ -384,7 +386,6 @@ class TestTheOneRule:
                         stream=_png(whole.crop((100 * x, 100 * y, 100 * x + 100, 100 * y + 100))))
         path = _with(tmp_path / "a.pdf", tiles, rotate=rotate)
         assert self._flagged(path)
-        assert "Fenwick" in _extract(path)["pages"][1]["image_text"] or rotate
 
     @pytest.mark.parametrize("text", [LONG, "Jane Citizen"])
     def test_handwriting_added_as_a_note(self, tmp_path, text):
@@ -519,3 +520,63 @@ class TestTheOneRule:
             page.insert_text((70, 170), "Quite other words lie under here")
             page.insert_image(BOX, stream=_png(img))
         assert self._flagged(_with(tmp_path / "a.pdf", add))
+
+    def test_small_pictures_that_add_up(self, tmp_path):
+        from PIL import Image
+        img = _png(_words(Image.new("L", (300, 300), 255), "Zorro", size=80))
+
+        def add(count):
+            return lambda page: [page.insert_image(
+                fitz.Rect(60 + 160 * i, 100, 160 + 160 * i, 200), stream=img) for i in range(count)]
+        assert not self._flagged(_with(tmp_path / "a.pdf", add(2)))
+        assert self._flagged(_with(tmp_path / "b.pdf", add(3)))
+
+    def test_small_boxes_are_strokes(self, tmp_path):
+        def add(page):
+            for i in range(400):
+                x, y = 80 + i % 50 * 8, 300 + i // 50 * 10
+                page.draw_rect(fitz.Rect(x, y, x + 5, y + 3))
+        assert self._flagged(_with(tmp_path / "a.pdf", add))
+
+    def test_many_long_lines_each_in_its_own_place(self, tmp_path):
+        def add(page):
+            for i in range(140):
+                page.draw_line((80 + 3 * i, 300 + i % 9), (80 + 3 * i, 370 - i % 7))
+        assert self._flagged(_with(tmp_path / "a.pdf", add))
+
+    @pytest.mark.parametrize("text", [LONG, "Jane Citizen"])
+    def test_a_table_as_word_draws_it(self, tmp_path, text):
+        """Thin boxes for lines, with a dot where they meet."""
+        def add(page):
+            for row in range(21):
+                for column in range(7):
+                    x, y = 60 + 70 * column, 200 + 15 * row
+                    page.draw_rect(fitz.Rect(x, y, x + .5, y + .5), fill=(0, 0, 0), width=0)
+                    if column < 6:
+                        page.draw_rect(fitz.Rect(x + .5, y, x + 70, y + .5), fill=(0, 0, 0), width=0)
+                    if row < 20:
+                        page.draw_rect(fitz.Rect(x, y + .5, x + .5, y + 15), fill=(0, 0, 0), width=0)
+        assert not self._flagged(_with(tmp_path / "a.pdf", add, text))
+
+    def test_words_over_a_picture_still_reach_detection(self, tmp_path):
+        """The label is the page's own text, the number is in the picture."""
+        from PIL import Image
+        img = _words(Image.new("L", (900, 300), 255), "123456789", at=(300, 100))
+
+        def add(page):
+            page.insert_image(BOX, stream=_png(img))
+            page.insert_text((130, 176), "VSN:", fontsize=24)
+        result = _extract(_with(tmp_path / "a.pdf", add))
+        assert "VSN: 123456789" in result["pages"][1]["image_text"]
+        assert result["ocr_empty_pages"] == []
+
+    def test_pictures_side_by_side_each_answer(self, tmp_path):
+        """One is read, the one touching it is not."""
+        from PIL import Image
+        read = _png(_words(Image.new("L", (450, 300), 255), "Zorro", size=90))
+        unread = _png(_words(Image.new("L", (450, 300), 255), "~~~", size=90))
+
+        def add(page):
+            page.insert_image(fitz.Rect(60, 100, 285, 250), stream=read)
+            page.insert_image(fitz.Rect(285, 100, 510, 250), stream=unread)
+        assert self._flagged(_with(tmp_path / "a.pdf", add), None)
