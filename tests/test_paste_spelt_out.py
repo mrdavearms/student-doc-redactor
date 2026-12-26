@@ -63,3 +63,26 @@ def test_an_entered_organisation_made_of_label_words_is_still_offered():
     found = PIIOrchestrator('Ann Zorro', organisation_names=['Parent Contact']) \
         .detect_pii_in_text('Run by Parent Contact today', 1)
     assert 'Parent Contact' in [m.text for m in found]
+
+
+def test_a_person_whose_surname_is_a_label_word_is_still_offered():
+    text = 'Seen with John Parent today. Parent agreed.'
+    orchestrator = PIIOrchestrator('Ann Zorro')
+    start = text.index('John Parent')
+    orchestrator.presidio_analyzer = SimpleNamespace(analyze=lambda **_: [SimpleNamespace(
+        entity_type='PERSON', start=start, end=start + len('John Parent'), score=0.85)])
+    assert 'Parent' in [m.text for m in orchestrator.detect_pii_in_text(text, 1)]
+
+
+@pytest.mark.parametrize('mode', ['redact', 'deidentify'])
+def test_a_name_added_by_hand_in_lowercase_is_looked_for_too(mode):
+    client.post('/api/text/detect', json={
+        'text': 'grace came.\ng r a c e b was late.', 'student_name': 'Ann Zorro',
+        'parent_names': [], 'family_names': [], 'organisation_names': []})
+    added = client.post('/api/pii/manual', json={
+        'doc_path': PASTE_KEY, 'page_num': 1, 'text': 'grace', 'category': 'Manual'})
+    assert added.status_code == 200, added.text
+    reply = client.post('/api/text/clean', json={
+        'mode': mode, 'student_name': 'Ann Zorro', 'parent_names': [], 'family_names': [],
+        'organisation_names': [], 'selected_keys': [f"{PASTE_KEY}_{added.json()['index']}"]})
+    assert reply.json()['check_by_eye'] is True

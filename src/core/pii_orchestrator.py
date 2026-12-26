@@ -288,7 +288,8 @@ class PIIOrchestrator:
         all_matches = [m for m in all_matches
                        if not (m.source == 'presidio'
                                and (m.text.lower().rstrip('.:') in ('vsn', 'v.s.n')
-                                    or _is_form_label(m.text.replace('/', ' '))))]
+                                    or (m.category == 'ORGANIZATION (NER)'
+                                        and _is_form_label(m.text.replace('/', ' ')))))]
 
         # Deduplicate and return
         return self._deduplicate(all_matches)

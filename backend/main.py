@@ -1180,6 +1180,8 @@ def clean_text(req: CleanTextRequest):
                 cleaned, count, leftovers = blackout(text, selected)
             labels = [BLOCK]
             key_entries, notes = [], []
+        with any_case_for(typed_lowercase):
+            check_by_eye = may_be_spelt_out([m.text for m in selected], text)
     except HTTPException:
         raise
     except Exception as e:
@@ -1208,7 +1210,7 @@ def clean_text(req: CleanTextRequest):
         key_entries=key_entries,
         ambiguity_notes=notes,
         leftover_name_warnings=warnings,
-        check_by_eye=may_be_spelt_out([m.text for m in selected], text),
+        check_by_eye=check_by_eye,
     )
 
 
