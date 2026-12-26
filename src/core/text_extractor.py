@@ -4,6 +4,7 @@ Extracts text from PDFs using native text layer and OCR fallback.
 """
 
 import os
+import re
 import threading
 import unicodedata
 from collections import deque
@@ -203,7 +204,11 @@ class TextExtractor:
                 'unread_pages': List[int],
                 # The subset whose own text WAS read, but holding a picture
                 # that was not.
-                'unread_image_pages': List[int]
+                'unread_image_pages': List[int],
+                # Pages with something to see where OCR answered but found no
+                # words: handwriting, say, or a very poor scan. Not checked
+                # either (services/unchecked.py counts them as unread).
+                'ocr_empty_pages': List[int]
             }
         """
         result = {
@@ -211,7 +216,8 @@ class TextExtractor:
             'total_pages': 0,
             'ocr_pages': [],
             'unread_pages': [],
-            'unread_image_pages': []
+            'unread_image_pages': [],
+            'ocr_empty_pages': []
         }
         self._image_ocr_cache = {}
 
@@ -240,6 +246,9 @@ class TextExtractor:
 
                     if page_data['method'] == 'ocr':
                         result['ocr_pages'].append(page_num)
+                        if not read_pages[page_num][0].strip() and (
+                                draft['text'].strip() or not self._looks_blank(doc[page_num - 1])):
+                            result['ocr_empty_pages'].append(page_num)
                     if page_data['method'] == 'unread':
                         result['unread_pages'].append(page_num)
                     elif page_data.get('image_unread'):
@@ -305,6 +314,9 @@ class TextExtractor:
 
         # Check if page has meaningful text
         native = len(text.strip()) > 50  # Arbitrary threshold - adjust as needed
+        # A title page or a small table is short, but it is all there.
+        if text.strip() and not native:
+            native = self._is_all_text(page, text)
         draft = {'text': text, 'blocks': blocks, 'native': native,
                  'needs_ocr': not native and self.tesseract_available,
                  'image_xrefs': [], 'images_listed': True, 'unread': False}
@@ -341,6 +353,7 @@ class TextExtractor:
 
         if ocr is not None:
             ocr_text, confidence = ocr
+            ocr_text = self._with_own_text(draft['text'], ocr_text)
             return {
                 'text': ocr_text,
                 'method': 'ocr',
@@ -355,6 +368,61 @@ class TextExtractor:
             'confidence': 0.0 if unread else 0.5,  # Low confidence
             'blocks': self._format_blocks(draft['blocks'], page_num)
         }
+
+    @staticmethod
+    def _with_own_text(own: str, ocr_text: str) -> str:
+        """
+        A page's own text, then the lines only OCR saw. The page's own words
+        are exact and OCR can miss them altogether, so they are never dropped.
+        A line OCR read from them is left out, or each item would be offered
+        twice.
+        """
+        if not own.strip():
+            return ocr_text
+
+        def words(text):
+            return f" {' '.join(re.findall(r'\w+', text))} "
+
+        known = words(own)
+        extra = [line for line in ocr_text.split("\n")
+                 if line.strip() and words(line) not in known]
+        return "\n".join([own.rstrip(), *extra])
+
+    @staticmethod
+    def _is_all_text(page: fitz.Page, text: str) -> bool:
+        """
+        Whether nothing on the page but its text could hold words: no picture,
+        no note, no letter without a character behind it, and no drawing except
+        the straight lines and boxes of a table.
+        """
+        try:
+            if any(unicodedata.category(c) in ('Co', 'Cn') or c == '\ufffd' for c in text):
+                return False
+            if page.get_image_info() or any(
+                    a[1] != fitz.PDF_ANNOT_WIDGET for a in page.annot_xrefs()):
+                return False
+            drawn = [item for d in page.get_drawings() for item in d['items']]
+            return len(drawn) <= 100 and all(
+                item[0] == 're' or item[0] == 'l' and (
+                    abs(item[1].x - item[2].x) < 0.5 or abs(item[1].y - item[2].y) < 0.5)
+                for item in drawn)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _looks_blank(page: fitz.Page) -> bool:
+        """Whether a scanned page is empty paper, give or take a few specks."""
+        try:
+            shades = render_page(page, 72).convert("L").histogram()
+        except Exception:
+            return False
+        total, seen, paper = sum(shades), 0, 0
+        for paper, count in enumerate(shades):
+            seen += count
+            if seen * 2 >= total:
+                break   # the middle shade is the paper's
+        marked = sum(n for shade, n in enumerate(shades) if abs(shade - paper) > 48)
+        return marked <= total * 0.0002
 
     @staticmethod
     def _has_graphics(page: fitz.Page) -> bool:

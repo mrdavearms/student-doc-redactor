@@ -16,8 +16,12 @@ UNPROCESSED_UNKNOWN_REASON = (
 
 
 def unread_pages(text_data: Dict) -> List[int]:
-    """Pages (1-based) holding anything nobody could read, pictures included."""
+    """
+    Pages (1-based) holding anything nobody could read: pictures, and pages
+    with something on them where OCR found no words.
+    """
     return sorted(set(text_data.get('unread_pages') or [])
+                  | set(text_data.get('ocr_empty_pages') or [])
                   | set(text_data.get('unread_image_pages') or []))
 
 

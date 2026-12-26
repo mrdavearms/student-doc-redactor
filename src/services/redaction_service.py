@@ -25,7 +25,9 @@ from src.core.redactor import (
 )
 from src.core.logger import RedactionLogger, LogEntry
 from src.services.earlier_outputs import EarlierOutputs, stale_warning
-from src.services.unchecked import UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON
+from src.services.unchecked import (
+    UNPROCESSED_UNKNOWN_NAME, UNPROCESSED_UNKNOWN_REASON, unread_pages,
+)
 from case_rules import SCANNED_PAGE_NOTE, has_common_word_name  # bare: one copy of its per-request state
 
 # The longest endings a generated stem and a finished name can be given.
@@ -412,8 +414,7 @@ class RedactionService:
         )
 
         # A page nobody could read may hold a name nobody was shown.
-        result.unread_pages = list(
-            doc_data.get('text_data', {}).get('unread_pages', []))
+        result.unread_pages = unread_pages(doc_data.get('text_data', {}))
         if result.unread_pages:
             result.not_fully_checked = True
             numbers = ", ".join(str(n) for n in result.unread_pages)
