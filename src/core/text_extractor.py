@@ -239,27 +239,6 @@ def note_texts(annot: fitz.Annot) -> List[str]:
     return [t for t in (info.get("content"), info.get("title"), info.get("subject")) if t]
 
 
-def read_either_way_up(image: Image.Image, read: Callable[[Image.Image], Dict]) -> Dict:
-    """
-    What read() (Tesseract's words and their places) gives for a picture, or
-    for the picture upside down when only that way it is sure of a word. The
-    places are always those in the picture as given.
-    """
-    def sure(data):
-        return any(float(conf) >= SURE_WORD and re.search(r'[^\W\d_]{3}', str(word))
-                   for word, conf in zip(data['text'], data.get('conf', ())))
-
-    data = read(image)
-    if 'conf' not in data or sure(data):
-        return data
-    turned = read(image.transpose(Image.Transpose.ROTATE_180))
-    if not sure(turned):
-        return data
-    return {**turned,
-            'left': [image.width - x - w for x, w in zip(turned['left'], turned['width'])],
-            'top': [image.height - y - h for y, h in zip(turned['top'], turned['height'])]}
-
-
 class TextExtractor:
     """Extracts text from PDF documents with OCR support"""
 
@@ -540,6 +519,12 @@ class TextExtractor:
         if page_words is not None and not page_words and not (
                 draft['text'].strip() or draft['page_plain']):
             return False
+        # A scan the wrong way up gives a page of odd letters, and now and
+        # then a short word it is sure of. Most of what it read must be sure.
+        if page_words and not draft['text'].strip():
+            read = [(len(re.findall(r'\w', text)), sure) for text, sure, _ in page_words]
+            if 2 * sum(n for n, sure in read if sure >= SURE_WORD) < sum(n for n, _ in read):
+                return False
         return all(
             any(sure >= SURE_WORD and re.search(r'\w', text)
                 for text, sure, _ in self._words_not_own(draft, key, spot, page_words or []))
@@ -748,8 +733,9 @@ class TextExtractor:
         Raises when Tesseract fails or times out: returning "" made an unread
         page look like an empty one. Runs on a worker thread (ocr_in_order).
         """
-        ocr_data = read_either_way_up(img, lambda picture: pytesseract.image_to_data(
-            picture, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS))
+        ocr_data = pytesseract.image_to_data(
+            img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
+        )
 
         # Extract text with line structure preserved
         confidences = []

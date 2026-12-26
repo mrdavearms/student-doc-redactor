@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from security_fixtures import make_image_only_pdf, text_png
+from src.core.redactor import PDFRedactor, RedactionItem
 from src.services.deidentification_service import DeidentificationService, DeidentifyRequest
 from src.services.detection_service import DetectionService
 from src.services.redaction_service import RedactionRequest, RedactionService
@@ -136,18 +137,28 @@ class TestPictures:
         r, _, _ = _run(path, mode)
         assert not _about(r, self.START)
 
-    def test_an_upside_down_picture_is_read(self, tmp_path, mode):
+    def test_an_upside_down_picture_beside_text_is_pointed_to(self, tmp_path, mode):
         path = _pdf(tmp_path / "a.pdf", lambda p: p.insert_image(
             fitz.Rect(60, 100, 510, 250), stream=_picture("Dear Mrs Wilhelmina Fenwick", 180)))
-        r, pii, _ = _run(path, mode)
-        assert any("Fenwick" in m.text for m in pii.matches)
-        assert r.success and not r.not_fully_checked
-        if mode == "redact":
-            with fitz.open(str(r.output_path)) as doc:
-                pix = doc[0].get_pixmap(dpi=200)
-            shown = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).rotate(180)
-            import pytesseract
-            assert "Fenwick" not in pytesseract.image_to_string(shown)
+        r, _, _ = _run(path, mode)
+        assert len(_about(r, self.START)) == 1
+
+    @pytest.mark.parametrize("lines", [1, 12], ids=["one line", "a full page"])
+    def test_an_upside_down_scan_is_not_fully_checked(self, tmp_path, mode, lines):
+        with fitz.open() as doc:
+            page = doc.new_page()
+            for i in range(lines):
+                page.insert_text((60, 80 + 40 * i), "Zorro Quill is enjoying reading in class.", fontsize=16)
+            pix = page.get_pixmap(dpi=200)
+            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).rotate(180)
+        out = io.BytesIO()
+        image.save(out, format="PNG")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_image(page.rect, stream=out.getvalue())
+            doc.save(str(tmp_path / "a.pdf"))
+        r, _, _ = _run(tmp_path / "a.pdf", mode)
+        assert r.not_fully_checked and _about(r, "Not fully checked")
 
 
 NOTES = {
@@ -187,3 +198,25 @@ class TestNotesThatWereRead:
     def test_anything_else_added_still_is(self, tmp_path, mode, add):
         r, _, _ = _run(_pdf(tmp_path / "a.pdf", add), mode)
         assert r.not_fully_checked
+
+
+@needs_tesseract
+def test_a_note_is_no_sign_that_a_picture_was_cleaned(tmp_path):
+    """Detection read "Fenwick" in the picture, removal did not: say so, note or no note."""
+    def add(page):
+        page.insert_image(fitz.Rect(60, 100, 510, 250), stream=_picture("Weekly timetable"))
+        page.add_text_annot((300, 300), "Ask Fenwickson first, or Fenwick")
+    path = _pdf(tmp_path / "a.pdf", add)
+    redactor = PDFRedactor()
+    ok, _ = redactor.redact_pdf(path, tmp_path / "out.pdf", [RedactionItem(1, "Fenwick")])
+    assert ok and redactor.unmatched_texts == ["Fenwick"]
+    with fitz.open(str(tmp_path / "out.pdf")) as doc:
+        assert not list(doc[0].annots())
+
+
+@pytest.mark.parametrize("note, found", [("Ask Fenwick first", True), ("Ask Fenwickson first", False)])
+def test_a_name_only_a_note_holds_is_found_there(tmp_path, note, found):
+    path = _pdf(tmp_path / "a.pdf", lambda p: p.add_text_annot((300, 300), note))
+    redactor = PDFRedactor()
+    ok, _ = redactor.redact_pdf(path, tmp_path / "out.pdf", [RedactionItem(1, "Fenwick")])
+    assert ok and redactor.unmatched_texts == ([] if found else ["Fenwick"])

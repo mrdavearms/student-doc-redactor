@@ -24,7 +24,7 @@ import form_fields
 from number_forms import number_core, number_pattern
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
 from text_extractor import (OCR_TIMEOUT_SECONDS, note_texts, ocr_in_order, ocr_workers,
-                            read_either_way_up, render_page, tesseract_answers, touching_pictures)
+                            render_page, tesseract_answers, touching_pictures)
 
 
 def is_same_file(a: Path, b: Path) -> bool:
@@ -471,8 +471,8 @@ def _kept_beside_the_page(pii_text: str, text: str) -> bool:
 
 def _ocr_words(img: Image.Image) -> list:
     """Every word Tesseract reads, as (text, (x0, y0, x1, y1)) in pixels."""
-    ocr_data = read_either_way_up(img, lambda picture: pytesseract.image_to_data(
-        picture, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS))
+    ocr_data = pytesseract.image_to_data(
+        img, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
     ocr_words = []
     for i in range(len(ocr_data['text'])):
         word = ocr_data['text'][i].strip()
@@ -856,7 +856,7 @@ class PDFRedactor:
 
         Everything counts that took the item off its page: the page's text, a
         picture, a form field, or a header or footer blanked before the search
-        began. `source` is the untouched original.
+        began, or a note when the name can be nowhere else. `source` is the untouched original.
         """
         places = {(i.page_num, match_key(i.text)): i.text.strip()
                   for i in items if len(i.text.strip()) >= 2}
@@ -873,10 +873,8 @@ class PDFRedactor:
             left = missing(page_num)
             if not left:
                 continue
-            notes = [t for a in page.annots() for t in note_texts(a)]
-            for text in left:
-                if any(_kept_beside_the_page(text, note) for note in notes):
-                    self._note_match(text, page_num)
+            for text in self._only_in_notes(left, source, page):
+                self._note_match(text, page_num)
             fields = {owner for a in page.annot_xrefs() if a[1] == fitz.PDF_ANNOT_WIDGET
                       for owner in (a[0], *form[a[0]].parents)}
             for text in left:
@@ -895,6 +893,24 @@ class PDFRedactor:
         self.unmatched_texts = [
             text for key, text in texts.items() if key not in self._matched
             and not any(_field_holds([text], [*f.values, *f.labels]) for f in form.values())]
+
+    @staticmethod
+    def _only_in_notes(texts: List[str], source: fitz.Document, page: fitz.Page) -> List[str]:
+        """
+        The texts a note of this page holds, when the page without its notes
+        is nothing but text that does not hold them. A picture or a drawing
+        might, so there the warning stays.
+        """
+        texts = _visible_names(texts, "\n".join(t for a in page.annots() for t in note_texts(a)))
+        if not texts:
+            return []
+        with fitz.open() as bare:
+            bare.insert_pdf(source, from_page=page.number, to_page=page.number,
+                            annots=False, widgets=False)
+            if any(not kind.endswith("text") for kind, _ in bare[0].get_bboxlog()):
+                return []
+            held = _visible_names(texts, bare[0].get_text(flags=_TEXT_FLAGS))
+        return [t for t in texts if t not in held]
 
     def _note_zones(self, page: fitz.Page, texts: List[str], still_missing) -> None:
         """Note the texts the blanked header and footer of an original page held."""
