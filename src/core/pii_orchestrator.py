@@ -237,14 +237,15 @@ class PIIOrchestrator:
         # 1. Regex detector (always runs) — user-entered names, structured PII
         regex_matches = self.regex_detector.detect_pii_in_text(text, page_num)
         all_matches.extend(regex_matches)
-        with_gaps, text = for_detection(text)
+        readings = for_detection(text)
+        with_gaps, text = readings[0], readings[-1]
 
         # 2. Presidio/spaCy NER (primary name discovery engine)
         if self.presidio_analyzer:
             ner_matches = self._run_presidio(text, page_num)
-            if with_gaps != text:   # see PIIDetector.detect_pii_in_text
+            for reading in readings[:-1]:   # see PIIDetector.detect_pii_in_text
                 ner_matches += [replace(m, text=m.text.replace(GAP, ''), context=m.context.replace(GAP, ''))
-                                for m in self._run_presidio(with_gaps, page_num)]
+                                for m in self._run_presidio(reading, page_num)]
             # Filter very short NER hits
             ner_matches = [m for m in ner_matches if len(m.text) >= 3]
 

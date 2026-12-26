@@ -370,3 +370,35 @@ def test_what_a_link_says_on_hover_holds_no_name(tmp_path):
     _, target = redact(tmp_path, build, ['Quillfeather'])
     with fitz.open(target) as doc:
         assert not any('Quillfeather' in doc.xref_object(x) for x in range(1, doc.xref_length()))
+
+
+# ── What the security check found in those ──────────────────────────────
+
+def test_nothing_keeps_the_hidden_description_of_the_text(tmp_path):
+    def build(doc):
+        page = doc.new_page()
+        page.insert_text((50, 80), 'See the report.')
+        doc.set_toc([[1, 'One', 1], [1, 'Two', 1]])
+        page.insert_link({'from': fitz.Rect(50, 60, 150, 90), 'kind': fitz.LINK_URI, 'uri': 'https://x.example/ok'})
+        described = doc.get_new_xref()
+        doc.update_object(described, '<</Type/StructElem/S/P/ActualText(Quillfeather)>>')
+        one, two = doc.get_outline_xrefs()
+        doc.xref_set_key(one, 'SE', f'{described} 0 R')
+        doc.xref_set_key(two, 'Dest', 'null')
+        go = f'<</S/GoTo/D[{page.xref} 0 R/Fit]/SD[{described} 0 R/Fit]>>'
+        doc.xref_set_key(two, 'A', go)
+        doc.xref_set_key(page.annot_xrefs()[0][0], 'A', go)
+    _, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        assert not any('Quillfeather' in doc.xref_object(x) for x in range(1, doc.xref_length()))
+        assert len(doc.get_toc()) == 2 and len(doc[0].get_links()) == 1
+
+
+@pytest.mark.parametrize('text, value', [
+    ('Medicare 2123 45670 1\u00b2 seen', '2123 45670 1'), ('Medicare 5\u200b2123 45670 1 seen', '2123 45670 1'),
+    ('Mail zq.home@\nschool.academy today', 'zq.home@school.academy'),
+    ('Mail zq.home@exam-\nple.school today', 'zq.home@exam-ple.school'),
+    ('Home/work 1/0412 345\n678', '0412 345 678'), ('Ext 5-0412 345\n678', '0412 345 678'),
+    ('Phone: 03 2012\n3456', '03 2012 3456')])
+def test_these_details_are_still_offered(text, value):
+    assert value in found(text)

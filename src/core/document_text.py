@@ -109,19 +109,20 @@ _HYPHEN_AT_LINE_END = re.compile(f"\u00ad(?:(?:[^\\S\u2028]|[\u00ad{_UNSEEN}])*)
 _GAP_IN_NUMBER = re.compile(f"(?<=[\\d\\s-]){GAP}+(?=\\d)|(?<=\\d){GAP}+(?=[\\s-])")
 
 
-def for_detection(text: str) -> Tuple[str, str]:
+def for_detection(text: str) -> Tuple[str, ...]:
     """
-    The text to look for names in, twice: with GAP, and without anything
-    unseen. A soft hyphen at a line end becomes a plain one, so every line
+    The text to look for names in, once for each way to read it: with GAP,
+    with GAP except inside a number ("2123<gap>45670" is one, but the "2" of a
+    footnote is not part of the number before it), and without. The last is
+    always the one without. A soft hyphen at a line end becomes a plain one, so every line
     keeps its number.
     """
-    if text.isascii() or not any(map(is_unseen, text)):
-        return text, text
+    if text.isascii():
+        return (text,)
     with_gaps = normalise(_HYPHEN_AT_LINE_END.sub(
         lambda m: "-" + "\n" * m.group().count("\n") if "\n" in m.group() else m.group(), text))
-    # Nothing unseen ends a number: "2123<gap>45670" is one.
-    with_gaps = _GAP_IN_NUMBER.sub("", with_gaps)
-    return with_gaps, with_gaps.replace(GAP, "")
+    return tuple(dict.fromkeys(
+        [with_gaps, _GAP_IN_NUMBER.sub("", with_gaps), with_gaps.replace(GAP, "")]))
 
 
 def is_unseen(char: str) -> bool:

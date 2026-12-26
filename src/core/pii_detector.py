@@ -312,8 +312,9 @@ class PIIDetector:
 
     # The two sides of an @ whose address is cut over a line end: "zq.home@" /
     # "example.com", "exam-" / "ple.com". A space before the @ counts only
-    # after something no ordinary word has ("zq.home @", not "you @"). The end
-    # must be one that addresses have: "4 @ the.library" is a place to meet.
+    # after something no ordinary word has ("zq.home @", not "you @"). With
+    # a space beside the @, or the @ first on its line, the end must be one
+    # that addresses have (_EMAIL_END): "4 @ the.library" is a place to meet.
     # A capitalised word and a hyphen above it ("Parent-") are not part of it.
     _EMAIL_BEFORE = re.compile(
         r'(?:(?<![A-Za-z0-9._%+-])(?![A-Z][a-z]*-)[A-Za-z0-9._%+-]*-\n[^\S\n]*)?'
@@ -323,8 +324,8 @@ class PIIDetector:
     _DOT = (r'(?:\.(?:\n[^\S\n]*(?=(?:com|org|net|edu|gov|asn|id|au)\b))?'
             r'|\n[^\S\n]*\.(?=[a-z]))')
     _EMAIL_AFTER = re.compile(
-        rf'[^\S\n]*(?:\n[^\S\n]*)?{_LABEL}(?:{_DOT}{_LABEL})*{_DOT}'
-        r'(?i:com|org|net|edu|gov|asn|id|info|biz|io|co|au|nz|uk)\b(?!\.?[A-Za-z0-9])')
+        rf'[^\S\n]*(?:\n[^\S\n]*)?{_LABEL}(?:{_DOT}{_LABEL})*{_DOT}[A-Za-z]{{2,}}\b')
+    _EMAIL_END = re.compile(r'\.\s*(?:com|org|net|edu|gov|asn|id|info|biz|io|co|au|nz|uk)$', re.I)
 
     # Street-type suffixes for the FULL address pattern (anchored by state+postcode,
     # so ambiguity is not a risk there).
@@ -551,14 +552,14 @@ class PIIDetector:
         """
         # Normalise input text (handles smart quotes, ligatures, NFKC decomposition)
         from document_text import for_detection   # which imports this module
-        with_gaps, text = map(_normalise_text, for_detection(text))
+        *with_gaps, text = map(_normalise_text, for_detection(text))
 
         matches = self._detect_in_reading(text, page_num)
-        if GAP in with_gaps:
-            # Again with the unseen characters in, where each one ends a word:
-            # without them "Medicare<gap>2123" is one word and matches nothing.
+        # Again with the unseen characters in, where each one ends a word:
+        # without them "Medicare<gap>2123" is one word and matches nothing.
+        for reading in with_gaps:
             matches += [replace(m, text=m.text.replace(GAP, ''), context=m.context.replace(GAP, ''))
-                        for m in self._detect_in_reading(with_gaps, page_num)]
+                        for m in self._detect_in_reading(reading, page_num)]
         return matches
 
     def _detect_in_reading(self, text: str, page_num: int) -> List[PIIMatch]:
@@ -670,7 +671,8 @@ class PIIDetector:
             after = self._EMAIL_AFTER.match(text, at.end(), at.end() + 120)
             if before and after:
                 hit = text[before.start():after.end()]
-                if re.search(r'\s', hit):
+                if re.search(r'\s', hit) and (
+                        self._EMAIL_END.search(hit) or not re.search(r'\s@|@[^\S\n]+\S', hit)):
                     found.append(('Email address', before.start(), after.end(), re.sub(r'\s', '', hit)))
         for pattern in self.PHONE_PATTERNS:
             for hit in re.finditer(rf'(?<![\d.])(?:{pattern})(?!\d)', text):
@@ -681,8 +683,9 @@ class PIIDetector:
                 # that ends in its year, and rows of figures.
                 if head[0] in '+(' or (
                         sum(c.isdigit() for c in head) >= 4
-                        and not re.search(r'(?<!\d)(?:19|20)\d\d\s*$', head)
-                        and not re.search(r'\d[-/]$', text[max(0, hit.start() - 2):hit.start()])
+                        and (not re.search(r'(?<!\d)(?:19|20)\d\d\s*$', head)
+                             or re.search(r'\b(?:phone|ph|tel|telephone|mobile|mob|fax|call)\b[:.\s]*$',
+                                          text[max(0, hit.start() - 20):hit.start()], re.I))
                         and not (re.fullmatch(r'\d\d \d{4}\s*', head)
                                  and re.match(r'[^\S\n]+\d{4}\b', text[hit.end():hit.end() + 12]))):
                     found.append(('Phone number', *hit.span(), re.sub(r'\s+', ' ', hit.group())))

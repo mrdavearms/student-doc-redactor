@@ -1944,7 +1944,8 @@ class PDFRedactor:
         document, whose targets are checked. Scripts, other files on the
         computer, and whatever runs on hover or afterwards can hold anything.
         """
-        keys = ["AA", "PA", "A/Next"]
+        # SE and SD lead to the hidden description of the text, words and all.
+        keys = ["AA", "PA", "SE", "A/Next", "A/SD"]
         if not may_act or doc.xref_get_key(xref, "A/S")[1] not in ("/URI", "/GoTo"):
             keys.append("A")
         for key in keys:
