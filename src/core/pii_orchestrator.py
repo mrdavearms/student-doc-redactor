@@ -244,6 +244,8 @@ class PIIOrchestrator:
         if self.presidio_analyzer:
             ner_matches = self._run_presidio(text, page_num)
             for reading in readings[:-1]:   # see PIIDetector.detect_pii_in_text
+                # Only the lines that read differently: this is the slow step.
+                reading = '\n'.join(line if GAP in line else '' for line in reading.split('\n'))
                 ner_matches += [replace(m, text=m.text.replace(GAP, ''), context=m.context.replace(GAP, ''))
                                 for m in self._run_presidio(reading, page_num)]
             # Filter very short NER hits

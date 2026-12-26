@@ -402,3 +402,70 @@ def test_nothing_keeps_the_hidden_description_of_the_text(tmp_path):
     ('Phone: 03 2012\n3456', '03 2012 3456')])
 def test_these_details_are_still_offered(text, value):
     assert value in found(text)
+
+
+# ── What the second look found ─────────────────────────────────────────
+
+@pytest.mark.parametrize('settings, shown', [
+    ('/ON[{0} 0 R {2} 0 R]/OFF[{1} 0 R]', [True, False, True]),
+    ('/BaseState/OFF/ON[{0} 0 R]', [True, False, False])])
+def test_each_layer_stays_on_or_off(tmp_path, settings, shown):
+    words = ['Apple', 'Banana', 'Cherry']
+
+    def build(doc):
+        page = doc.new_page()
+        layers = [doc.add_ocg('Same name', on=True) for _ in words]
+        for y, (word, layer) in enumerate(zip(words, layers)):
+            page.insert_text((50, 80 + 60 * y), word, fontsize=30, oc=layer)
+        doc.xref_set_key(doc.pdf_catalog(), 'OCProperties',
+                         f"<</OCGs[{' '.join(f'{x} 0 R' for x in layers)}]/D<<{settings.format(*layers)}>>>>")
+    _, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        dark = [any(b < 128 for b in doc[0].get_pixmap(
+            clip=fitz.Rect(40, 45 + 60 * y, 250, 95 + 60 * y), colorspace=fitz.csGRAY).samples) for y in range(3)]
+    assert dark == shown
+
+
+@pytest.mark.parametrize('text, value', [
+    ('Home 03 9123\n4567 0412 345 678', '03 9123 4567'), ('Ring 03 2012\n3456', '03 2012 3456'),
+    ('Lives at 45 Brown\nPlace Kew VIC 3101', '45 Brown Place Kew VIC 3101'),
+    ('DOB: 15\u201104\u20112012', '15-04-2012'), ('DOB: 15\u00ad04\u00ad2012', '15-04-2012')])
+def test_these_too_are_offered(text, value):
+    assert value in found(text)
+
+
+@pytest.mark.parametrize('hyphen', ['\u2011', '\u00ad', '\u2010'])
+def test_a_date_with_an_unusual_hyphen_is_removed(hyphen):
+    out, _ = clean(f'DOB: 15{hyphen}04{hyphen}2012 today')
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_a_date_with_soft_hyphens_is_not_a_phone_number():
+    assert not PIIDetector(NAME)._detect_cut_details('Assessed 15-04-2023\n2024 on', 1)
+    assert not any(m.category == 'Phone number' for m in
+                   PIIDetector(NAME).detect_pii_in_text('Assessed 15\u00ad04\u00ad2023\n2024 on', 1))
+
+
+def test_an_action_kept_apart_from_its_link_is_cleaned_properly(tmp_path):
+    def build(doc):
+        page = doc.new_page()
+        page.insert_text((50, 80), 'See the report.')
+        page.insert_link({'from': fitz.Rect(50, 60, 150, 90), 'kind': fitz.LINK_URI, 'uri': 'https://x.example/ok'})
+        action = doc.get_new_xref()
+        doc.update_object(action, '<</S/URI/URI(https://x.example/ok)/Next<</S/JavaScript/JS(Quillfeather)>>>>')
+        doc.xref_set_key(page.annot_xrefs()[0][0], 'A', f'{action} 0 R')
+    _, target = redact(tmp_path, build, ['Quillfeather'])
+    with fitz.open(target) as doc:
+        everything = ' '.join(doc.xref_object(x) for x in range(1, doc.xref_length()))
+        assert 'Quillfeather' not in everything and 'replace me' not in everything
+        assert doc[0].get_links()[0]['uri'] == 'https://x.example/ok'
+
+
+def test_the_language_model_reads_only_the_lines_that_need_it_again():
+    from types import SimpleNamespace
+    from src.core.pii_orchestrator import PIIOrchestrator
+    read = []
+    orchestrator = PIIOrchestrator(NAME)
+    orchestrator.presidio_analyzer = SimpleNamespace(analyze=lambda text, **_: read.append(text) or [])
+    orchestrator.detect_pii_in_text('A plain line.\n' * 50 + 'The room is 45 m\u00b2 in all.', 1)
+    assert sum(t.count('A plain line.') for t in read) == 50

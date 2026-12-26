@@ -1945,12 +1945,19 @@ class PDFRedactor:
         computer, and whatever runs on hover or afterwards can hold anything.
         """
         # SE and SD lead to the hidden description of the text, words and all.
-        keys = ["AA", "PA", "SE", "A/Next", "A/SD"]
+        def clear(xref, *keys):
+            for key in keys:
+                if doc.xref_get_key(xref, key)[0] != "null":
+                    doc.xref_set_key(xref, key, "null")
+
+        clear(xref, "AA", "PA", "SE")
+        kind, action = doc.xref_get_key(xref, "A")
         if not may_act or doc.xref_get_key(xref, "A/S")[1] not in ("/URI", "/GoTo"):
-            keys.append("A")
-        for key in keys:
-            if doc.xref_get_key(xref, key)[0] != "null":
-                doc.xref_set_key(xref, key, "null")
+            clear(xref, "A")
+        elif kind == "xref":   # xref_set_key writes nonsense past a reference
+            clear(int(action.split()[0]), "Next", "SD")
+        else:
+            clear(xref, "A/Next", "A/SD")
 
     def _strip_hidden_carriers(self, doc: fitz.Document) -> None:
         """Null page thumbnails, page/image XMP and PieceInfo, the catalog's PieceInfo,
@@ -1990,8 +1997,10 @@ class PDFRedactor:
                 doc.xref_set_key(doc.pdf_catalog(), key, "null")
             except Exception:
                 pass
-        for xref in doc.get_ocgs():
-            doc.xref_set_key(xref, "Name", "(Layer)")
+        # Each its own name: saving merges objects that are alike, and a layer
+        # that is off with one that is on.
+        for number, xref in enumerate(doc.get_ocgs(), 1):
+            doc.xref_set_key(xref, "Name", f"(Layer {number})")
         # The list of layers can hold headings of its own, so it becomes a plain
         # one. Through MuPDF: xref_set_key writes nonsense past a reference.
         m = fitz.mupdf

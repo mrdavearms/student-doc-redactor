@@ -352,18 +352,17 @@ class PIIDetector:
         + r'Australian Capital Territory)\s+\d{4}'
     )
 
-    _PLAIN_STREET_TYPES = '|'.join(
-        t for t in STREET_TYPES.split('|')
-        if t not in ('Court', 'Place', 'Way', 'Close', 'Grove', 'Loop', 'Rise', 'Vale', 'Dr'))
+    # "Year 9 English" above "Court Report" above "ACT 2024": a street word that
+    # is also an ordinary one starts the line, and the postcode is a year.
+    _HEADINGS = re.compile(
+        r'\n\s*(?:Court|Place|Way|Close|Grove|Loop|Rise|Vale|Dr)\b(?!,|[^\S\n]*\n)[\s\S]*(?:19|20)\d\d$')
+
     # The same over two or three lines. Case matters here, and the number and
     # the street's name stay on one line: "Year 4" above "Brown Street School"
-    # is not number 4. A street word that is also an ordinary one ("Court",
-    # "Place") is on that line too, or ends its own ("Court Report" does not).
+    # is not number 4.
     _CUT_ADDRESS = re.compile(
-        r'(?<![\w/])' + UNIT_PREFIX + r"\d+[A-Za-z]?[^\S\n]+"
-        r"(?:(?:[A-Z][\w']*\s+){1,3}(?:" + STREET_TYPES + r")(?=,|[^\S\n]*\n)"
-        r"|(?:[A-Z][\w']*\s+){1,3}(?:" + _PLAIN_STREET_TYPES + r")\b"
-        r"|(?:[A-Z][\w']*[^\S\n]+){1,3}(?:" + STREET_TYPES + r")\b),?\s+(?:[A-Z][\w']*,?\s+){1,3}"
+        r'(?<![\w/])' + UNIT_PREFIX + r"\d+[A-Za-z]?[^\S\n]+(?:[A-Z][\w']*\s+){1,3}"
+        r'(?:' + STREET_TYPES + r")\b,?\s+(?:[A-Z][\w']*,?\s+){1,3}"
         r'(?:VIC|Vic|NSW|Nsw|QLD|Qld|SA|WA|TAS|Tas|NT|ACT|Victoria|New South Wales|Queensland|'
         r'South Australia|Western Australia|Tasmania|Northern Territory|'
         r'Australian Capital Territory)\s+\d{4}\b')
@@ -684,13 +683,13 @@ class PIIDetector:
                 if head[0] in '+(' or (
                         sum(c.isdigit() for c in head) >= 4
                         and (not re.search(r'(?<!\d)(?:19|20)\d\d\s*$', head)
-                             or re.search(r'\b(?:phone|ph|tel|telephone|mobile|mob|fax|call)\b[:.\s]*$',
+                             or re.search(r'\b(?:phone|ph|tel|telephone|mobile|mob|fax|call|ring|home|work|contact)\b[:.\s]*$',
                                           text[max(0, hit.start() - 20):hit.start()], re.I))
                         and not (re.fullmatch(r'\d\d \d{4}\s*', head)
-                                 and re.match(r'[^\S\n]+\d{4}\b', text[hit.end():hit.end() + 12]))):
+                                 and re.match(r'[^\S\n]+(?!0)\d{4}\b', text[hit.end():hit.end() + 12]))):
                     found.append(('Phone number', *hit.span(), re.sub(r'\s+', ' ', hit.group())))
         for hit in self._CUT_ADDRESS.finditer(text):
-            if 1 <= hit.group().count('\n') <= 2:
+            if 1 <= hit.group().count('\n') <= 2 and not self._HEADINGS.search(hit.group()):
                 found.append(('Address', *hit.span(), re.sub(r'\s+', ' ', hit.group())))
         return [
             PIIMatch(text=offered, category=category, confidence=0.95, page_num=page_num,
