@@ -1209,10 +1209,12 @@ class PDFRedactor:
         """
         redacted_count = 0
 
+        # Each item as its words: "Smith" on the page is no sign of "Smyth"
+        # when both are selected, though it is near enough to cover.
+        selected = {tuple(_fold_text(i.text.strip().lower()).split()) for i in items}
+
         # The words as one text, for names whose parts OCR joins or divides
         # differently from the way they were selected.
-        covered: List[List[str]] = []   # the words under each item's boxes
-        missed: List[str] = []
         joined, owner = "", []   # owner[i]: which word character i belongs to
         for index, (word, _) in enumerate(ocr_words):
             joined += word + " "
@@ -1224,6 +1226,7 @@ class PDFRedactor:
             if len(pii_text) < 2:
                 continue
             drawn = set()   # indexes of the words covered for this item
+            counted = False   # whether any of them can be this item
 
             # Two-letter PII keeps its case ("Do" the surname, not "do"), so
             # the OCR word is compared as written too — see _is_case_sensitive_pii.
@@ -1261,13 +1264,15 @@ class PDFRedactor:
                         )
                         redacted_count += 1
                         drawn.add(index)
+                        counted |= ocr_clean == pii_lower or (ocr_clean.lower(),) not in selected
             else:
                 # Multi-word PII (e.g. "Joe Bloggs"): find consecutive OCR words
                 for start_idx in range(len(ocr_words) - len(pii_words) + 1):
-                    match = True
+                    match, read = True, []
                     for wi, pii_w in enumerate(pii_words):
                         ocr_w = ocr_words[start_idx + wi][0]
                         ocr_clean = re.sub(r"[^\w']", '', _fold_text(ocr_w.lower()))
+                        read.append(ocr_clean)
                         if (
                             ocr_clean != pii_w
                             and ocr_clean.rstrip(".,;:!?") != pii_w
@@ -1280,29 +1285,20 @@ class PDFRedactor:
                         self._cover_words(draw, [ocr_words[i][1] for i in indexes], padding)
                         redacted_count += 1
                         drawn.update(indexes)
+                        counted |= read == pii_words or tuple(read) not in selected
 
             # Whatever else the verifiers read as this text: "Smith-Jones" for
             # "Smith Jones", "Jones" inside it, a name cut at a line end.
             for start, end in _name_spans(pii_text, readings):
                 words = set(owner[start:end])
+                counted = True
                 if not words <= drawn:
                     self._cover_words(
                         draw, [ocr_words[i][1] for i in sorted(words)], padding)
                     redacted_count += 1
                     drawn |= words
 
-            if drawn:
-                self._found.append(pii_text)
-                covered.append(re.split(
-                    r"[^\w']+", _fold_text(" ".join(ocr_words[i][0] for i in sorted(drawn)))))
-            elif case_mode(pii_text) != EXACT:
-                missed.append(pii_text)
-
-        # Misread, but under another item's box: "Smith" in "Smlth-Jones".
-        for pii_text in missed:
-            parts = [p for p in re.split(_PII_SEP + "+", _fold_text(pii_text.lower())) if p]
-            if any(all(any(case_allows(pii_text, w) and self._fuzzy_word_match(w.lower(), p)
-                           for w in words) for p in parts) for words in covered):
+            if counted:
                 self._found.append(pii_text)
 
         return redacted_count

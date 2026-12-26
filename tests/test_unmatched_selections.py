@@ -67,13 +67,22 @@ def _found_in(words, items):
     return set(redactor._found)
 
 
-def test_a_misread_name_under_another_items_box_was_removed():
-    assert _found_in(["Anna", "Smlth-Jones"], ["Jones", "Smith"]) == {"Jones", "Smith"}
-
-
-def test_a_misread_name_under_no_box_was_not():
-    assert _found_in(["Smlth-Jones", "Quill"], ["Quill", "Smith"]) == {"Quill"}
-    assert _found_in(["young-Quill"], ["Quill", "Young"]) == {"Quill"}
+@pytest.mark.parametrize("words, items, found", [
+    # Read exactly, inside the word another item covers.
+    (["Anna", "Smith-Jones"], ["Anna Smith-Jones", "Smith", "Jones"], {"Anna Smith-Jones", "Smith", "Jones"}),
+    # Another selected name, one letter away, is not this one.
+    (["Smith"], ["Smith", "Smyth"], {"Smith"}),
+    (["Smith-Jones"], ["Smith-Jones", "Smyth"], {"Smith-Jones"}),
+    (["Anna", "Smith"], ["Anna Smith", "Anna Smyth"], {"Anna Smith"}),
+    # A misread name on its own still counts.
+    (["Smyth", "left"], ["Smith"], {"Smith"}),
+    # Never put together from different places.
+    (["Quill", "met", "Zorro"], ["Zorro", "Quill", "Zorro Quill"], {"Zorro", "Quill"}),
+    (["Quill-Zorro"], ["Quill-Zorro", "Zorro Quill"], {"Quill-Zorro"}),
+    (["young-Quill"], ["Quill", "Young"], {"Quill"}),
+])
+def test_what_counts_as_found_in_a_picture(words, items, found):
+    assert _found_in(words, items) == found
 
 
 @needs_tesseract
