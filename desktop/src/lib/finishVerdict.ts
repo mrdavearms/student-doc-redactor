@@ -30,9 +30,13 @@ export interface VerdictDocument {
   /** An older, unchecked file is still in the folder under a trusted name.
    *  `undefined` means a redaction result did not say. */
   staleOutput: boolean | undefined;
-  /** An earlier copy, not made by this run, is beside the new one.
+  /** Another file for this document, not made by this run, is beside the new one.
    *  `undefined` means the engine did not say. */
   earlierOutput: boolean | undefined;
+  /** Ticked items nothing was removed for. */
+  unmatched: number;
+  /** The new file's own name may still name somebody. */
+  nameInFileName: boolean;
   /** Part of the engine's answer was missing or unreadable. */
   incomplete: boolean;
 }
@@ -51,6 +55,8 @@ export interface VerdictFacts {
   outputHoldsOriginals: boolean;
   /** The run as a whole reported scanned pages. */
   scannedPagesReported: boolean;
+  /** Copies an earlier run left half checked in the output folder. */
+  leftoverFiles: number;
   /** Part of the engine's answer about the run was missing or unreadable. */
   incomplete: boolean;
 }
@@ -105,7 +111,9 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   if (missing < 0) gaps.push('the counts from this run do not agree, so check the files yourself');
   for (const d of docs) {
     if (d.unreadPages?.length) gaps.push(`${d.name}: ${pagesText(d.unreadPages)} could not be read`);
-    else if (d.notFullyChecked === true) gaps.push(`${d.name} was not fully checked`);
+    if (d.unmatched > 0) gaps.push(`${plural(d.unmatched, 'ticked item')} could not be found in ${d.name}`);
+    if (d.unreadPages?.length || d.unmatched > 0) continue;
+    if (d.notFullyChecked === true) gaps.push(`${d.name} was not fully checked`);
     else if (d.notFullyChecked === undefined || d.unreadPages === undefined) {
       gaps.push(`${d.name}: the app cannot confirm every page was read`);
     }
@@ -120,11 +128,11 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
   }
   const earlier = docs.filter((d) => d.earlierOutput === true);
   if (earlier.length) {
-    gaps.push(`an earlier copy that this run did not make is also in the folder (${listed(earlier.map((d) => d.name))})`);
+    gaps.push(`another file with a similar name, not made by this run, is also in the folder (${listed(earlier.map((d) => d.name))})`);
   }
   const earlierUnsure = docs.filter((d) => d.earlierOutput === undefined);
   if (earlierUnsure.length) {
-    gaps.push(`the app could not confirm that no earlier copy is in the folder (${listed(earlierUnsure.map((d) => d.name))})`);
+    gaps.push(`the app could not confirm that no other file with a similar name is in the folder (${listed(earlierUnsure.map((d) => d.name))})`);
   }
   const partial = docs.filter((d) => d.incomplete);
   if (partial.length) gaps.push(`the app could not confirm the whole result for ${listed(partial.map((d) => d.name))}`);
@@ -139,6 +147,11 @@ export function finishVerdict(facts: VerdictFacts): Verdict {
 
   // 3. Everything was read, but there is something to look at.
   const look: string[] = [];
+  const named = docs.filter((d) => d.nameInFileName);
+  if (named.length) look.push(`the new file's own name may still show a name (${listed(named.map((d) => d.name))})`);
+  if (facts.leftoverFiles > 0) {
+    look.push(`${plural(facts.leftoverFiles, 'unfinished file')} from an earlier run ${facts.leftoverFiles === 1 ? 'is' : 'are'} in the folder`);
+  }
   const names = docs.filter((d) => d.possibleNames);
   if (names.length) look.push(`something that looks like a name is still in ${listed(names.map((d) => d.name))}`);
   const untouched = docs.filter((d) => d.itemCount === 0);

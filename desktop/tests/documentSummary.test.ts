@@ -48,4 +48,14 @@ describe('selectedCountsByPath', () => {
     const meta = selectedCountsByPath(results, { 'C:\\reports\\a.pdf_0': true, 'C:\\reports\\a.pdf_1': false });
     expect(meta.get('C:\\reports\\a.pdf')).toEqual({ counts: { 'Student name': 1 }, hasMedium: false });
   });
+
+  it('counts a name once, as the review screen does, not once for each line', () => {
+    const results: DetectionResults = {
+      documents: [{ path: '/a.pdf', filename: 'a.pdf', ocr_pages: [],
+        matches: [match(), match({ line_num: 2 }), match({ text: 'BILLY  BOB', page_num: 3 }), match({ text: 'Billy' })] }],
+      total_matches: 4,
+    };
+    const all = Object.fromEntries([0, 1, 2, 3].map((i) => [`/a.pdf_${i}`, true]));
+    expect(selectedCountsByPath(results, all).get('/a.pdf')?.counts).toEqual({ 'Student name': 2 });
+  });
 });

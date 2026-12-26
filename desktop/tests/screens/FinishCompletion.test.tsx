@@ -197,3 +197,45 @@ describe('DeidentifyCompletion', () => {
     expect(await navigator.clipboard.readText()).toBe('[Student] reads well.');
   });
 });
+
+describe('what else the engine says about a black-out run', () => {
+  const item = (title: RegExp) => within(share()!).getByText(title).closest('[data-level]');
+
+  it('a ticked item that was not found is not called an unread page', () => {
+    showRedact(redactResults([redactDoc({
+      not_fully_checked: true, unmatched_selections: 1,
+      ocr_warnings: ['Not fully checked: 1 selected item could not be found when redacting, so nothing was removed for it. Check by eye before sharing.'],
+    })]));
+    expect(verdict()).toHaveTextContent('1 ticked item could not be found in report.pdf');
+    expect(item(/Some documents were not fully checked/)).toHaveTextContent('nothing was removed for it');
+    expect(share()).not.toHaveTextContent('Some pages could not be read');
+  });
+
+  it('a file name that may hold a name is said first, on the card too', async () => {
+    const { container } = showRedact(redactResults([redactDoc({ name_may_be_in_file_name: true })]));
+    expect(verdict()).toHaveAttribute('data-tone', 'warning');
+    expect(item(/A file name may still show a name/)).toHaveTextContent('report.pdf');
+    expect(screen.getByText('Check the file name')).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it('files an earlier run left unfinished', () => {
+    showRedact(redactResults([redactDoc()], { leftover_unverified_files: ['old.CHECKING.UNVERIFIED.pdf'] }));
+    expect(verdict()).toHaveAttribute('data-tone', 'warning');
+    expect(item(/An earlier run left an unfinished file/)).toHaveTextContent('old.CHECKING.UNVERIFIED.pdf');
+  });
+
+  it('a log that was not saved, without the engine\'s error name', () => {
+    showRedact(redactResults([redactDoc()], { log_path: null, log_warning: 'The log could not be saved (PermissionError).' }));
+    expect(item(/The log was not saved/)).toHaveAttribute('data-level', 'info');
+    expect(share()).not.toHaveTextContent('PermissionError');
+  });
+
+  it('says why a file has another name, and never that names were taken out when they were not', async () => {
+    const note = 'Saved as report_redacted_2.pdf, because a file named report_redacted.pdf appeared in the output folder during the run.';
+    showRedact(redactResults([redactDoc({ output_path: '/s/redacted/report_redacted_2.pdf', output_name_note: note })]));
+    await userEvent.click(screen.getByRole('button', { name: /report\.pdf.*Checked/ }));
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.queryByText(/changed to take names out/)).not.toBeInTheDocument();
+  });
+});

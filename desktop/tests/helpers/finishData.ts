@@ -29,7 +29,8 @@ export const redactDoc = (over: Partial<DocumentResult> = {}): DocumentResult =>
     success: true, items_redacted: 2, verification_failures: [], ocr_warnings: [],
     error_message: null, quarantine_path: null, not_fully_checked: false, unread_pages: [],
     stale_output_exists: false, stale_output_warning: null,
-    earlier_output_exists: false, earlier_output_name: null, earlier_output_names: [], ...over,
+    earlier_output_exists: false, earlier_output_name: null, earlier_output_names: [],
+    unmatched_selections: 0, name_may_be_in_file_name: false, output_name_note: null, ...over,
   };
 };
 
@@ -41,7 +42,8 @@ export const redactResults = (
   successfully_redacted: docs.filter((d) => d.success && !d.not_fully_checked).length,
   verification_failures: docs.flatMap((d) =>
     d.verification_failures.map((message) => ({ filename: d.document_name, message }))),
-  ocr_warnings: [], cancelled: false, output_folder_holds_originals: false, ...over,
+  ocr_warnings: [], cancelled: false, output_folder_holds_originals: false,
+  log_warning: null, leftover_unverified_files: [], ...over,
 });
 
 export const deidDoc = (over: Partial<DeidentifyDocumentResult> = {}): DeidentifyDocumentResult => {

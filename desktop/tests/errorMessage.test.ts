@@ -176,3 +176,8 @@ describe('verification failures', () => {
     expect(verificationCouldNotRun("Page 1: 'Billy' still visible after redaction")).toBe(false);
   });
 });
+
+it('explains files prepared twice at once', () => {
+  expect(friendlyError(new Error('A newer preparation has started, or this one was discarded. These results are out of date.')))
+    .toMatch(/prepared again/);
+});

@@ -101,8 +101,8 @@ describe('plain wording', () => {
   });
 });
 
-describe('earlier copies', () => {
-  const text = 'An earlier copy, report_redacted.pdf, is also in this folder. It was not made by this run and may hide less. Send the new file.';
+describe('other files with a similar name', () => {
+  const text = 'Another file, report_redacted.pdf, with a similar name is also in this folder. This run did not make it, and it may hide less. Send the new file.';
   const earlier = {
     earlier_output_exists: true, earlier_output_name: 'report_redacted.pdf', earlier_output_names: ['report_redacted.pdf'],
   };
@@ -121,7 +121,7 @@ describe('earlier copies', () => {
     const item = within(share).getByText(text, { exact: false }).closest('[data-level]');
     expect(item).toHaveAttribute('data-level', 'warning');
     expect(screen.getAllByText(text, { exact: false })).toHaveLength(2);
-    expect(screen.getByText('Earlier copy present')).toBeInTheDocument();
+    expect(screen.getByText('Similar file present')).toBeInTheDocument();
   });
 
   it('names every one of them', async () => {
@@ -131,7 +131,7 @@ describe('earlier copies', () => {
       currentScreen: 'completion',
     });
     renderApp();
-    expect(await screen.findAllByText(/Earlier copies, one\.pdf and two\.pdf, are also in this folder/)).toHaveLength(2);
+    expect(await screen.findAllByText(/Other files, one\.pdf and two\.pdf, with similar names are also in this folder/)).toHaveLength(2);
   });
 });
 

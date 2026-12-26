@@ -73,7 +73,7 @@ export default function DeidentifyCompletion() {
   const badge = (d: DeidentifyDocumentResult) => {
     if (hasStaleOutput(d)) return <Badge tone="danger">Older file present</Badge>;
     if (!d.success) return <Badge tone="danger">Needs review</Badge>;
-    if (earlierOutput(d) && !isUnchecked(d)) return <Badge tone="warning">Earlier copy present</Badge>;
+    if (earlierOutput(d) && !isUnchecked(d)) return <Badge tone="warning">Similar file present</Badge>;
     const clean = isConfirmedChecked(d) && scanMessages(d).length === 0
       && d.items_replaced > 0 && (d.leftover_name_warnings?.length ?? 0) === 0;
     return clean

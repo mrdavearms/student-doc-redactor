@@ -76,7 +76,13 @@ export function tidyDocument<T extends AnyDocument>(d: T): Tidy<T> {
           image_warnings: r.list<string>('image_warnings', isText),
           leftover_name_warnings: r.list<string>('leftover_name_warnings', isText),
         }
-      : { items_redacted: r.count('items_redacted'), source_path: isText(r.raw.source_path) ? r.raw.source_path : '' }),
+      : {
+          items_redacted: r.count('items_redacted'),
+          unmatched_selections: r.count('unmatched_selections'),
+          name_may_be_in_file_name: r.flag('name_may_be_in_file_name', false),
+          output_name_note: isText(r.raw.output_name_note) ? r.raw.output_name_note : null,
+          source_path: isText(r.raw.source_path) ? r.raw.source_path : '',
+        }),
   };
   return { ...tidy, ...(r.incomplete() ? { reply_incomplete: true } : {}) } as unknown as Tidy<T>;
 }
@@ -98,7 +104,11 @@ export function tidyRun<T extends AnyRun>(run: T): Tidy<T> {
     log_content: isText(r.raw.log_content) ? r.raw.log_content : '',
     log_path: isText(r.raw.log_path) ? r.raw.log_path : null,
     ...('output_folder' in r.raw
-      ? { key_file_path: isText(r.raw.key_file_path) ? r.raw.key_file_path : null } : {}),
+      ? { key_file_path: isText(r.raw.key_file_path) ? r.raw.key_file_path : null }
+      : {
+          log_warning: isText(r.raw.log_warning) ? r.raw.log_warning : null,
+          leftover_unverified_files: r.list<string>('leftover_unverified_files', isText),
+        }),
   };
   return { ...tidy, ...(r.incomplete() ? { reply_incomplete: true } : {}) } as unknown as Tidy<T>;
 }

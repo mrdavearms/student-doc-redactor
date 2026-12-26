@@ -27,8 +27,8 @@ export function staleOutput(d: Result): boolean | undefined {
 }
 
 /**
- * Whether an earlier copy of a finished document, not made by this run, is in
- * the same folder. `undefined` = the engine did not say.
+ * Whether another file for a finished document, not made by this run, is in the
+ * same folder. It may be an earlier copy or somebody's own file. `undefined` = the engine did not say.
  */
 export function earlierOutput(d: Result): boolean | undefined {
   if (d.earlier_output_exists === true || d.earlier_output_name || earlierNames(d).length > 0) return true;
@@ -45,9 +45,9 @@ export function earlierWarning(d: Result): string {
   const names = earlierNames(d);
   if (names.length > 1) {
     const list = `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-    return `Earlier copies, ${list}, are also in this folder. They were not made by this run and may hide less. Send the new file.`;
+    return `Other files, ${list}, with similar names are also in this folder. This run did not make them, and they may hide less. Send the new file.`;
   }
-  return `An earlier copy${names.length ? `, ${names[0]},` : ''} is also in this folder. It was not made by this run and may hide less. Send the new file.`;
+  return `Another file${names.length ? `, ${names[0]},` : ''} with a similar name is also in this folder. This run did not make it, and it may hide less. Send the new file.`;
 }
 
 export function hasStaleOutput(d: Result): boolean {
@@ -84,6 +84,8 @@ export function verdictDocument(raw: Result): VerdictDocument {
     possibleNames: 'leftover_name_warnings' in d && d.leftover_name_warnings.length > 0,
     staleOutput: staleOutput(d),
     earlierOutput: d.success ? earlierOutput(d) : false,
+    unmatched: ('unmatched_selections' in d && d.unmatched_selections) || 0,
+    nameInFileName: d.success && 'name_may_be_in_file_name' in d && d.name_may_be_in_file_name === true,
     incomplete: d.reply_incomplete === true,
   };
 }
@@ -101,6 +103,7 @@ export function runVerdict(
     cancelled: cancelled ?? r.cancelled,
     notLookedAt,
     scannedPagesReported: r.ocr_warnings.length > 0,
+    leftoverFiles: ('leftover_unverified_files' in r && r.leftover_unverified_files?.length) || 0,
     incomplete: r.reply_incomplete === true,
     verificationFailureCount: r.verification_failures.length,
     outputHoldsOriginals: showFolderHoldsOriginals(r.output_folder_holds_originals),
@@ -116,6 +119,6 @@ export function documentVerdict(d: Result): Verdict {
     cancelled: false,
     notLookedAt: 0,
     verificationFailureCount: 0,
-    outputHoldsOriginals: false, scannedPagesReported: false, incomplete: false,
+    outputHoldsOriginals: false, scannedPagesReported: false, leftoverFiles: 0, incomplete: false,
   });
 }

@@ -21,7 +21,7 @@ function earlierCopiesItem(docs: (DocumentResult | DeidentifyDocumentResult)[]):
   return [{
     id: 'earlier',
     level: 'warning',
-    title: 'An earlier copy is in the same folder',
+    title: 'Another file with a similar name is in the folder',
     children: (
       <ul>
         {earlier.map((d, i) => <li key={i}>{d.document_name}: {earlierWarning(d)}</li>)}
@@ -121,6 +121,25 @@ export function redactShareItems(
     });
   }
 
+  const named = r.document_results.filter((d) => d.success && d.name_may_be_in_file_name);
+  if (named.length > 0) {
+    items.push({
+      id: 'file-name',
+      level: 'warning',
+      title: 'A file name may still show a name',
+      children: (
+        <>
+          <p>The inside of the file was checked. Rename the file before you share it.</p>
+          <ul>
+            {named.map((d, i) => (
+              <li key={i} className="break-all">{d.output_path ? basename(d.output_path) : d.document_name}</li>
+            ))}
+          </ul>
+        </>
+      ),
+    });
+  }
+
   items.push(...earlierCopiesItem(r.document_results));
 
   const unchecked = r.document_results.filter(isUnchecked);
@@ -128,7 +147,8 @@ export function redactShareItems(
     items.push({
       id: 'unread',
       level: 'warning',
-      title: 'Some pages could not be read',
+      title: unchecked.some((d) => (d.unmatched_selections ?? 0) > 0)
+        ? 'Some documents were not fully checked' : 'Some pages could not be read',
       children: (
         <ul>
           {unchecked.map((d, i) => (
@@ -175,6 +195,24 @@ export function redactShareItems(
     });
   }
 
+  const leftovers = r.leftover_unverified_files ?? [];
+  if (leftovers.length > 0) {
+    items.push({
+      id: 'leftovers',
+      level: 'warning',
+      title: `An earlier run left ${leftovers.length === 1 ? 'an unfinished file' : 'unfinished files'} in the folder`,
+      children: (
+        <>
+          <p>
+            Names may still be readable in {leftovers.length === 1 ? 'it' : 'them'}. Do not
+            share {leftovers.length === 1 ? 'it' : 'them'}. The new files are not affected.
+          </p>
+          <ul>{leftovers.map((name) => <li key={name} className="break-all">{name}</li>)}</ul>
+        </>
+      ),
+    });
+  }
+
   const untouched = r.document_results.filter((d) => d.success && d.items_redacted === 0);
   if (untouched.length > 0) {
     items.push({
@@ -182,6 +220,20 @@ export function redactShareItems(
       level: 'warning',
       title: 'Nothing was removed from some documents',
       children: <p>{untouched.map((d) => d.document_name).join(', ')}: read before sharing.</p>,
+    });
+  }
+
+  if (r.log_warning) {
+    items.push({
+      id: 'log',
+      level: 'info',
+      title: 'The log was not saved',
+      children: (
+        <p>
+          The app could not write redaction_log.txt beside your originals. The log is at
+          the bottom of this screen only, so copy it now if you need to keep it.
+        </p>
+      ),
     });
   }
 

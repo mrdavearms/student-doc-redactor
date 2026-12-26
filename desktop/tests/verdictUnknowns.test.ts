@@ -12,20 +12,21 @@ const pathways = [['redact', redactDoc, redactResults], ['deidentify', deidDoc, 
 const SHARED = ['success', 'not_fully_checked', 'unread_pages', 'stale_output_exists', 'earlier_output_exists',
   'verification_failures', 'ocr_warnings', 'document_name', 'output_path'];
 const DOC_FIELDS: Record<string, string[]> = {
-  redact: [...SHARED, 'items_redacted'],
+  redact: [...SHARED, 'items_redacted', 'unmatched_selections', 'name_may_be_in_file_name'],
   deidentify: [...SHARED, 'items_replaced', 'image_warnings', 'leftover_name_warnings'],
 };
 const RUN_FIELDS: Record<string, string[]> = {
-  redact: ['document_results', 'total_documents', 'successfully_redacted', 'verification_failures', 'ocr_warnings', 'cancelled', 'output_folder_holds_originals'],
+  redact: ['document_results', 'total_documents', 'successfully_redacted', 'verification_failures', 'ocr_warnings', 'cancelled', 'output_folder_holds_originals', 'leftover_unverified_files'],
   deidentify: ['document_results', 'total_documents', 'successfully_deidentified', 'verification_failures', 'ocr_warnings', 'cancelled', 'output_folder_holds_originals'],
 };
 /** The values that are a proper, harmless answer for a field. */
 const fine = (field: string, v: unknown) => {
-  if (['unread_pages', 'verification_failures', 'ocr_warnings', 'image_warnings', 'leftover_name_warnings'].includes(field)) {
+  if (['unread_pages', 'verification_failures', 'ocr_warnings', 'image_warnings', 'leftover_name_warnings', 'leftover_unverified_files'].includes(field)) {
     return Array.isArray(v) && v.length === 0;
   }
   if (field === 'document_name' || field === 'output_path') return typeof v === 'string' && v !== '';
   if (/^(items|total|successfully)_/.test(field)) return v === 1;
+  if (field === 'unmatched_selections') return v === 0;
   return false;
 };
 

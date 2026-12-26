@@ -33,7 +33,8 @@ function statusOf(d: DocumentResult): Status {
   if (hasStaleOutput(d)) return { tone: 'danger', label: 'Older file present', Icon: OctagonAlert, ink: 'text-danger' };
   if (isUnchecked(d)) return { tone: 'warning', label: 'Not fully checked', Icon: TriangleAlert, ink: 'text-warning' };
   if (!isConfirmedChecked(d)) return { tone: 'warning', label: 'Not confirmed', Icon: CircleHelp, ink: 'text-warning' };
-  if (earlierOutput(d)) return { tone: 'warning', label: 'Earlier copy present', Icon: TriangleAlert, ink: 'text-warning' };
+  if (d.name_may_be_in_file_name) return { tone: 'warning', label: 'Check the file name', Icon: TriangleAlert, ink: 'text-warning' };
+  if (earlierOutput(d)) return { tone: 'warning', label: 'Similar file present', Icon: TriangleAlert, ink: 'text-warning' };
   if (scanMessages(d).length > 0) return { tone: 'warning', label: 'Read the scanned pages', Icon: TriangleAlert, ink: 'text-warning' };
   if (d.items_redacted === 0) return { tone: 'warning', label: 'Nothing removed', Icon: TriangleAlert, ink: 'text-warning' };
   return { tone: 'success', label: 'Checked', Icon: CircleCheck, ink: 'text-success' };
@@ -90,22 +91,19 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
 
       {expanded && (
         <div id={panelId} className="space-y-2 border-t border-line px-4 py-3 text-sm text-ink">
-          <p className="font-medium">
-            {result.items_redacted} item{result.items_redacted === 1 ? '' : 's'} blacked out
-          </p>
-
           {/* Category and count only, never the text that was removed. */}
+          {categoryEntries.length > 0 && <p className="font-medium">Ticked to be blacked out</p>}
           {categoryEntries.length > 0 ? (
             <ul>
               {categoryEntries.map(([cat, count]) => (
                 <li key={cat} className="flex justify-between gap-3">
                   <span>{cat}</span>
-                  <span className="text-muted">{count} removed</span>
+                  <span className="text-muted">{count} {count === 1 ? 'item' : 'items'}</span>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-muted">Nothing was blacked out in this document.</p>
+            <p className="text-muted">Nothing was ticked in this document.</p>
           )}
 
           {hasMediumConfidence && (
@@ -135,7 +133,7 @@ export default function DocumentCard({ result, categoryCounts, hasMediumConfiden
           {!failed && scans.length > 0 && (
             <p className="text-warning">It has scanned pages. Read them before sharing.</p>
           )}
-          {renamed && <p className="text-muted">The file name was changed to take names out of it.</p>}
+          {result.output_name_note && <p className="text-muted">{result.output_name_note}</p>}
         </div>
       )}
     </div>

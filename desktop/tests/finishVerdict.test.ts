@@ -4,7 +4,8 @@ import { finishVerdict, pasteVerdict, type VerdictDocument, type VerdictFacts } 
 const doc = (over: Partial<VerdictDocument> = {}): VerdictDocument => ({
   name: 'report.pdf', success: true, quarantined: false, verificationFailed: false,
   notFullyChecked: false, unreadPages: [], itemCount: 3, scanned: false,
-  possibleNames: false, staleOutput: false, earlierOutput: false, incomplete: false, ...over,
+  possibleNames: false, staleOutput: false, earlierOutput: false, incomplete: false,
+  unmatched: 0, nameInFileName: false, ...over,
 });
 
 const facts = (documents: VerdictDocument[] = [doc()], over: Partial<VerdictFacts> = {}): VerdictFacts => ({
@@ -17,6 +18,7 @@ const facts = (documents: VerdictDocument[] = [doc()], over: Partial<VerdictFact
   outputHoldsOriginals: false,
   scannedPagesReported: false,
   incomplete: false,
+  leftoverFiles: 0,
   ...over,
 });
 
@@ -60,6 +62,7 @@ describe('finishVerdict: gaps', () => {
   it.each<[string, VerdictFacts, RegExp]>([
     ['unread pages', facts([doc({ notFullyChecked: true, unreadPages: [2, 3] })]), /report\.pdf: pages 2, 3 could not be read/],
     ['not fully checked', facts([doc({ notFullyChecked: true })]), /not fully checked/],
+    ['ticked items not found', facts([doc({ notFullyChecked: true, unmatched: 2 })]), /2 ticked items could not be found in report\.pdf/],
     ['no not_fully_checked field', facts([doc({ notFullyChecked: undefined })]), /cannot confirm/],
     ['no unread_pages field', facts([doc({ unreadPages: undefined })]), /cannot confirm/],
     ['files not looked at', facts([doc()], { notLookedAt: 2 }), /2 files were not looked at/],
