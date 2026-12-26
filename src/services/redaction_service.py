@@ -528,14 +528,8 @@ class RedactionService:
             result.error_message = message
             return result
 
-        # An item typed in by hand can go to every document at once, so nobody
-        # has said it is in this one. On a page OCR had to read it still
-        # counts: it may be handwriting only the teacher can see.
-        hard_to_read = {*ocr_pages, *result.unread_pages}
-        nowhere = {match_key(t) for t in self._redactor.unmatched_texts}
-        result.unmatched_selections = len(nowhere & {
-            match_key(m.text) for m in selected_matches
-            if m.source != "manual" or m.page_num in hard_to_read})
+        result.unmatched_selections = self._count_unmatched(
+            doc, selected_matches, bool(ocr_pages or result.unread_pages))
         if result.unmatched_selections:
             result.not_fully_checked = True
             n = result.unmatched_selections
@@ -600,6 +594,30 @@ class RedactionService:
         result.output_path = final_path
         result.success = True
         return result
+
+    def _count_unmatched(self, doc: Path, selected: List[PIIMatch],
+                         hard_to_read: bool) -> int:
+        """
+        How many selected items nothing was removed for. A detected one must
+        have been found on the page it was detected on. A typed one can be
+        anywhere: its page number is only what the teacher put in the box.
+        """
+        nowhere = {match_key(t) for t in self._redactor.unmatched_texts}
+        places = self._redactor.unmatched_places
+        unmatched, only_added = set(), set()
+        for m in selected:
+            key = match_key(m.text)
+            if m.source != "manual":
+                if (m.page_num, key) in places:
+                    unmatched.add(key)
+            elif key in nowhere:
+                (only_added if m.added_everywhere else unmatched).add(key)
+        # Added to every document at once, so nobody has said it is in this
+        # one. It counts only if something here had to be read by OCR, or was
+        # not read: it may be handwriting only the teacher can see.
+        if only_added - unmatched and (hard_to_read or self._redactor.has_pictures(doc)):
+            unmatched |= only_added
+        return len(unmatched)
 
     def _unexpected_failure(self, doc: Path, error: Exception, written: List[Path],
                             logger: RedactionLogger) -> DocumentResult:

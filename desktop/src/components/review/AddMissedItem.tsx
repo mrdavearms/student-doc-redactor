@@ -55,7 +55,9 @@ export function AddMissedItem({ doc, documents, onBusyChange }: AddMissedItemPro
         : `Already added. It is ticked, so it will be ${removed} wherever it appears.`;
     }
 
-    const { match, index } = await api.addManualPII({ doc_path: path, text: typed, page_num: pageNum });
+    const { match, index } = await api.addManualPII({
+      doc_path: path, text: typed, page_num: pageNum, ...(path !== doc.path && { added_everywhere: true }),
+    });
     const later = useStore.getState();
     const now = later.detectionResults?.documents.find((d) => d.path === path);
     // The engine finds a ticked item by its position in ITS list. If the two

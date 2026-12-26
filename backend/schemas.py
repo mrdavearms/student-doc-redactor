@@ -208,6 +208,8 @@ class AddManualPIIRequest(BaseModel):
     text: str
     page_num: int  # 1-indexed, matches PIIMatch.page_num convention
     category: str = "Manual"
+    # The item was typed in for another document and added to this one as well.
+    added_everywhere: bool = False
 
 
 class AddManualPIIResponse(BaseModel):

@@ -32,12 +32,15 @@ def _pdf(path, lines, extra=None):
     return path
 
 
-def _run(path, texts, ocr_pages=(), source="regex", **kw):
-    matches = [PIIMatch(text=t, category="Student name", confidence=0.95, page_num=1,
-                        line_num=1, context="", source=source) for t in texts]
+def _run(path, texts, ocr_pages=(), source="regex", everywhere=False, page=1, **kw):
+    """An item is a text, on `page`, or a (text, page) pair."""
+    matches = [PIIMatch(text=t, category="Student name", confidence=0.95, page_num=n,
+                        line_num=1, context="", source=source, added_everywhere=everywhere)
+               for t, n in (i if isinstance(i, tuple) else (i, page) for i in texts)]
     results = RedactionService().execute(RedactionRequest(
         folder_path=path.parent, student_name="Nobody Here", documents=[path],
-        detected_pii={path: {"matches": matches, "text_data": {"ocr_pages": list(ocr_pages)}}},
+        detected_pii={path: {"matches": matches, "text_data": {
+            "ocr_pages": list(ocr_pages), "unread_pages": list(kw.pop("unread_pages", ()))}}},
         user_selections={f"{path}_{i}": True for i in range(len(matches))}, **kw))
     return results, results.document_results[0]
 
@@ -73,11 +76,54 @@ class TestFoundNowhere:
         _, r = _run(_scan(tmp_path / "a.pdf"), ["Wilhelmina"], ocr_pages=[1], source="manual")
         assert r.unmatched_selections == 1
 
-    def test_an_item_typed_in_for_every_document(self, tmp_path):
-        """Nobody said it was in this one, and its text can be read in full."""
+    def test_an_item_typed_in_for_this_document(self, tmp_path):
+        """The teacher says it is here, so finding it nowhere is worth saying."""
         _, r = _run(_pdf(tmp_path / "a.pdf", [(300, "Report for Zorro today.")]),
                     ["Wilhelmina"], source="manual")
+        assert r.unmatched_selections == 1 and r.not_fully_checked
+
+    def test_an_item_added_to_every_document(self, tmp_path):
+        """Nobody said it was in this one, and its text can be read in full."""
+        _, r = _run(_pdf(tmp_path / "a.pdf", [(300, "Report for Zorro today.")]),
+                    ["Wilhelmina"], source="manual", everywhere=True)
         assert r.unmatched_selections == 0 and not r.not_fully_checked
+
+    @pytest.mark.parametrize("make,ocr_pages,unread", [
+        (lambda p: _pages(p, ["Zorro came."], "scan"), [2], []),
+        (lambda p: _pages(p, ["Zorro came.", "Page two."]), [], [2]),
+        (lambda p: _pdf(p, [(300, "A picture.")], lambda page: page.insert_image(
+            fitz.Rect(60, 320, 400, 420), stream=text_png("plain", width=700, height=200,
+                                                          at=(60, 60)))), [], []),
+    ], ids=["a scanned page", "an unread page", "a picture"])
+    def test_but_it_counts_where_something_had_to_be_read(self, tmp_path, make, ocr_pages, unread):
+        """Whatever page number came with it: that one is only a stand-in."""
+        path = make(tmp_path / "a.pdf") or tmp_path / "a.pdf"
+        _, r = _run(path, ["Wilhelmina"], source="manual", everywhere=True,
+                    ocr_pages=ocr_pages, unread_pages=unread)
+        assert r.unmatched_selections == 1 and r.not_fully_checked
+
+    def test_a_match_on_one_page_does_not_hide_a_miss_on_another(self, tmp_path):
+        path = _pages(tmp_path / "a.pdf", ["Report for Zorro.", "Nobody is named here."])
+        _, r = _run(path, [("Zorro", 1), ("Zorro", 2)])
+        assert r.success and r.unmatched_selections == 1 and r.not_fully_checked
+
+    def test_the_same_with_a_scan(self, tmp_path):
+        path = _pages(tmp_path / "a.pdf", ["Report for Zorro."], "scan")
+        _, r = _run(path, [("Zorro", 1), ("Zorro", 2)], ocr_pages=[2])
+        assert r.unmatched_selections == 1
+
+
+def _pages(path, lines, last=None):
+    """A page for each line, and a scanned page about nobody after them."""
+    doc = fitz.open()
+    for line in lines:
+        doc.new_page().insert_text((60, 300), line, fontsize=12)
+    if last:
+        page = doc.new_page()
+        page.insert_image(page.rect, stream=text_png("A page about nobody."))
+    doc.save(str(path))
+    doc.close()
+    return path
 
 
 def _field(page):
@@ -110,6 +156,55 @@ class TestFoundSomewhere:
         assert r.success, (r.error_message, r.verification_failures)
         assert r.unmatched_selections == 0
         assert not r.not_fully_checked
+
+
+@needs_tesseract
+@pytest.mark.parametrize("zones", [False, True])
+def test_one_name_on_three_pages_all_found(tmp_path, zones):
+    """In the text, in a form field and in a picture: nothing to warn about."""
+    path = tmp_path / "a.pdf"
+    doc = fitz.open()
+    doc.new_page().insert_text((60, 300), "Report for Zorro Fenwick.")
+    _field(doc.new_page())
+    page = doc.new_page()
+    page.insert_image(page.rect, stream=text_png("Zorro Fenwick"))
+    doc.save(str(path))
+    doc.close()
+    _, r = _run(path, [("Zorro Fenwick", 1), ("Zorro Fenwick", 2), ("Zorro Fenwick", 3),
+                       ("Zorro", 3)], ocr_pages=[3], redact_header_footer=zones)
+    assert r.success, r.verification_failures
+    assert r.unmatched_selections == 0 and not r.not_fully_checked
+
+
+@needs_tesseract
+def test_one_picture_used_on_two_pages(tmp_path):
+    """It is stored once and changed once, and gone from both."""
+    path = tmp_path / "a.pdf"
+    doc = fitz.open()
+    xref = 0
+    for line in ("Page one.", "Page two."):
+        page = doc.new_page()
+        page.insert_text((60, 300), line)
+        xref = page.insert_image(fitz.Rect(60, 320, 400, 420), xref=xref, stream=None if xref else
+                                 text_png("Zorro Fenwick", width=700, height=200, at=(60, 60)))
+    doc.save(str(path))
+    doc.close()
+    _, r = _run(path, [("Zorro Fenwick", 1), ("Zorro Fenwick", 2)])
+    assert r.success, r.verification_failures
+    assert r.unmatched_selections == 0
+
+
+def test_the_every_document_mark_is_kept(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import main
+    doc = str(_pdf(tmp_path / "a.pdf", [(300, "Nothing here.")]))
+    monkeypatch.setitem(main._detection_cache, doc, {
+        "matches": [], "text_data": {"pages": {}, "ocr_pages": []}})
+    client = TestClient(main.app)
+    for extra in ({}, {"added_everywhere": True}):
+        assert client.post("/api/pii/manual", json={
+            "doc_path": doc, "text": "Wilhelmina", "page_num": 1, **extra}).status_code == 200
+    assert [m.added_everywhere for m in main._detection_cache[doc]["matches"]] == [False, True]
 
 
 def test_the_count_reaches_the_screens(tmp_path, monkeypatch):

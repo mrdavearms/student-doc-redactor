@@ -288,6 +288,8 @@ export const api = {
     text: string;
     page_num: number;
     category?: string;
+    /** Typed in for another document and added to this one as well. */
+    added_everywhere?: boolean;
   }) =>
     request<{ match: import('./types').PIIMatch; index: number }>('/api/pii/manual', {
       method: 'POST',

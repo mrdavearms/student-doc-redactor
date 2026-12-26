@@ -273,6 +273,8 @@ describe('DocumentReview: adding by hand', () => {
     await userEvent.type(field(), 'Vo{Enter}');
     const done = await screen.findByRole('group', { name: 'What was added' });
     expect(add.mock.calls.map(([c]) => [c.doc_path, c.page_num])).toEqual([['/tmp/report.pdf', 4], ['/tmp/b.pdf', 1]]);
+    // Only the document it was typed in for is one somebody says it is in.
+    expect(add.mock.calls.map(([c]) => c.added_everywhere ?? false)).toEqual([false, true]);
     expect(done).toHaveTextContent('b.pdf: Added.');
     expect(done).toHaveTextContent('c.pdf: Already in the list, found on 1 line.');
   });

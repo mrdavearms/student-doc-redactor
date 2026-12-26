@@ -744,6 +744,7 @@ def add_manual_pii(req: AddManualPIIRequest):
         context=text,
         source="manual",
         bbox=None,
+        added_everywhere=req.added_everywhere,
     )
     # An item added now would miss the run and still look accepted.
     with _not_during_a_run(), _detection_lock:

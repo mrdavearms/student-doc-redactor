@@ -29,6 +29,9 @@ class PIIMatch:
     context: str  # Surrounding text for display
     source: str = 'regex'  # Detection source: 'regex', 'presidio'
     bbox: Tuple[float, float, float, float] = None  # Bounding box coordinates (x0, y0, x1, y1)
+    # Typed in by hand while looking at ANOTHER document and added to this one
+    # too, so nobody has said it is in here.
+    added_everywhere: bool = False
 
     @property
     def confidence_label(self) -> str:
