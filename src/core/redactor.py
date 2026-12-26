@@ -20,7 +20,7 @@ import pytesseract
 
 from case_rules import EXACT, NOT_LOWERCASE, case_allows, case_mode, name_pattern
 import form_fields
-from number_forms import holds_number, number_core, number_pattern
+from number_forms import number_core, number_pattern
 from filename_pii import strip_pii_from_filename  # noqa: F401 (de-identify service imports it from here)
 from text_extractor import (OCR_TIMEOUT_SECONDS, ocr_in_order, ocr_workers, render_page,
                             tesseract_answers, touching_pictures)
@@ -415,6 +415,22 @@ def _field_holds(texts: List[str], strings: List[str]) -> bool:
             if any(words <= held for words in several):
                 return True
     return False
+
+
+def _kept_beside_the_page(pii_text: str, text: str) -> bool:
+    """
+    Whether a link, note or bookmark holds the text. In any case, and inside a
+    longer word too: over-removal is accepted there (rule 7a). Then every form
+    the checks know, such as "Quill7B" or "Q u i l l".
+    """
+    return (_fold_text(pii_text).lower() in _fold_text(text).lower()
+            or len(pii_text.strip()) >= 2 and _pii_visible_in_text(pii_text, text, any_case=True))
+
+
+def _note_texts(annot: fitz.Annot) -> List[str]:
+    """What a note says, who wrote it and its subject."""
+    info = annot.info
+    return [t for t in (info.get("content"), info.get("title"), info.get("subject")) if t]
 
 
 def _ocr_words(img: Image.Image) -> list:
@@ -1653,11 +1669,8 @@ class PDFRedactor:
         for link in links:
             uri = link.get("uri", "")
             if uri:
-                uri_lower = _fold_text(uri).lower()
-                for pii_text in redacted_texts:
-                    if _fold_text(pii_text).lower() in uri_lower or holds_number(pii_text, uri_lower):
-                        page.delete_link(link)
-                        break
+                if any(_kept_beside_the_page(t, uri) for t in redacted_texts):
+                    page.delete_link(link)
 
     def _delete_pii_annotations(self, page: fitz.Page, redacted_texts: list):
         """Remove non-widget annotations whose text fields contain PII."""
@@ -1668,22 +1681,9 @@ class PDFRedactor:
             if annot.type[0] in _EMBEDDING_ANNOT_TYPES:
                 page.delete_annot(annot)
                 continue
-            info = annot.info
-            text_fields = [
-                info.get("content", ""),
-                info.get("title", ""),
-            ]
-            for field_text in text_fields:
-                if field_text:
-                    field_lower = _fold_text(field_text).lower()
-                    for pii_text in redacted_texts:
-                        if (_fold_text(pii_text).lower() in field_lower
-                                or holds_number(pii_text, field_lower)):
-                            page.delete_annot(annot)
-                            break
-                    else:
-                        continue
-                    break
+            if any(_kept_beside_the_page(pii_text, field_text)
+                   for field_text in _note_texts(annot) for pii_text in redacted_texts):
+                page.delete_annot(annot)
 
     def _redact_bookmarks(self, doc: fitz.Document, redacted_texts: list):
         """Replace PII in bookmark/outline titles with [REDACTED]."""
@@ -1692,14 +1692,19 @@ class PDFRedactor:
             return
         modified = False
         for entry in toc:
-            title = _fold_text(entry[1])
             for pii_text in redacted_texts:
-                pii_text = _fold_text(pii_text)
-                if pii_text.lower() in title.lower() or holds_number(pii_text, title):
-                    pattern = re.compile("|".join(filter(None, (
-                        number_pattern(pii_text), re.escape(pii_text)))), re.IGNORECASE)
-                    entry[1] = pattern.sub("[REDACTED]", _fold_text(entry[1]))
-                    modified = True
+                title = entry[1]
+                if not _kept_beside_the_page(pii_text, title):
+                    continue
+                if len(pii_text.strip()) >= 2:
+                    done = len(title)
+                    for start, end in sorted(set(_name_spans(pii_text, title, any_case=True)),
+                                             reverse=True):
+                        if end <= done:
+                            title, done = title[:start] + "[REDACTED]" + title[end:], start
+                entry[1] = re.sub(re.escape(_fold_text(pii_text)), "[REDACTED]",
+                                  _fold_text(title), flags=re.IGNORECASE)
+                modified = True
         if modified:
             doc.set_toc(toc)
 
@@ -1746,8 +1751,8 @@ class PDFRedactor:
     def verify_text_layer(self, pdf_path: Path,
                           redacted_texts: List[str]) -> Tuple[bool, List[str]]:
         """
-        Read the finished file's own text again and look for every selected
-        text. Same contract as verify_redaction_ocr.
+        Read the finished file's own text again, notes and bookmarks included,
+        and look for every selected text. Same contract as verify_redaction_ocr.
 
         OCR reads the page as a picture, so it misses a name printed sideways,
         in small pale type or behind something else, which copy and paste
@@ -1762,6 +1767,14 @@ class PDFRedactor:
                 for text in _visible_names(redacted_texts, page_text):
                     failures.append(
                         f"Page {page.number + 1}: '{text}' still in the page's text")
+                notes = "\n\n".join(
+                    t for a in page.annots() if a.type[0] != fitz.PDF_ANNOT_WIDGET
+                    for t in _note_texts(a))
+                for text in _visible_names(redacted_texts, notes):
+                    failures.append(f"Page {page.number + 1}: '{text}' still in a note")
+            titles = "\n\n".join(entry[1] for entry in doc.get_toc())
+            for text in _visible_names(redacted_texts, titles):
+                failures.append(f"'{text}' still in a bookmark")
         except Exception as e:
             failures.append(f"Text-layer verification error: {str(e)}")
         finally:

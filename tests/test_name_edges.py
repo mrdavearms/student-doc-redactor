@@ -126,3 +126,44 @@ def test_the_whole_way_in_a_picture(text):
     left = " ".join(w for w, (x0, y0, x1, y1) in words if img.getpixel((x0 + 5, y0 + 5)) != (0, 0, 0))
     assert not _pii_visible_in_text(name, left)
     assert redactor._found == [name]
+
+
+@pytest.mark.parametrize("held", ["Quill7B", "Q u i l l", "Quill-\nfeather's plan", "7quill"])
+@pytest.mark.parametrize("where", ["bookmark", "note", "author", "subject"])
+def test_bookmarks_and_notes(tmp_path, held, where):
+    name = "Quillfeather" if "feather" in held else "Quill"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((60, 90), "Reading is steady.", fontsize=11)
+    if where == "bookmark":
+        doc.set_toc([[1, f"Plan {held.replace(chr(10), ' ')} here", 1]])
+    else:
+        note = page.add_text_annot((300, 300), "A note" if where != "note" else held)
+        note.set_info(**{"note": {}, "author": {"title": held}, "subject": {"subject": held}}[where])
+        note.update()
+    doc.save(str(tmp_path / "in.pdf"))
+    redactor = PDFRedactor()
+    clean, failures = redactor.verify_text_layer(tmp_path / "in.pdf", [name])
+    assert not clean and failures
+    out = tmp_path / "out.pdf"
+    assert redactor.redact_pdf(tmp_path / "in.pdf", out, [RedactionItem(1, name)])[0]
+    assert redactor.verify_text_layer(out, [name]) == (True, [])
+    with fitz.open(str(out)) as doc:
+        if where == "bookmark":
+            title = doc.get_toc()[0][1]
+            assert "[REDACTED]" in title and "uill" not in title and "feather" not in title
+        else:
+            assert not list(doc[0].annots())
+
+
+@pytest.mark.parametrize("text, found", [
+    ("Seen at Wattle Grove Cli-\nnic today.", {"wattle grove clinic", "wattle", "grove"}),
+    ("Seen at Wat-\ntle today.", {"wattle"}),
+    ("Login Wattle7 today.", {"wattle"}),
+    ("Login wattlegroveclinic7 today.", {"wattle grove clinic"}),
+    ("The Wattles are out.", set()),
+])
+def test_organisations_are_found_the_same_way(text, found):
+    detector = PIIDetector("Zorro Quill", organisation_names=["Wattle Grove Clinic"])
+    assert {m.text.lower() for m in detector.detect_pii_in_text(text, 1)
+            if m.category == "Organisation name"} == found

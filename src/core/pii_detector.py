@@ -601,6 +601,8 @@ class PIIDetector:
                     for n in self.parent_names]
         entered += [(self._entered_name_variations(n), 'Family member (user-provided)', 0.95)
                     for n in self.family_names]
+        entered += [(self._organisation_variations(n), 'Organisation name', 0.95)
+                    for n in self.organisation_names]
         return [
             PIIMatch(text=found, category=category, confidence=confidence,
                      page_num=page_num, line_num=text.count('\n', 0, start) + 1,
@@ -1079,53 +1081,36 @@ class PIIDetector:
         ]
         return list(dict.fromkeys(out))
 
-    def _detect_organisation_names(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
-        """Detect user-provided organisation names and their significant words."""
-        matches = []
-
+    @staticmethod
+    def _organisation_variations(org_name: str) -> List[str]:
+        """The full name, and each word of it that is not a common or generic one."""
         # Generic words that should NOT become standalone variations
-        _ORG_GENERIC_WORDS = {
+        generic = {
             'school', 'primary', 'secondary', 'college', 'clinic',
             'centre', 'center', 'hospital', 'practice', 'academy',
             'institute', 'university', 'department', 'service',
             'services', 'psychology', 'medical', 'health', 'group',
             'the', 'and', 'for', 'inc', 'ltd', 'pty',
         }
+        words = (w.strip("''\u2019") for w in org_name.split())
+        return [org_name] + [w for w in words if len(w) >= 3
+                             and w.lower() not in _CONTEXTUAL_NAME_EXCLUDE
+                             and w.lower() not in generic]
+
+    def _detect_organisation_names(self, line: str, page_num: int, line_num: int) -> List[PIIMatch]:
+        """Detect user-provided organisation names and their significant words."""
+        matches = []
 
         for org_name in self.organisation_names:
-            # Full org name match
-            pattern = re.compile(r'\b' + re.escape(org_name) + r'\b', match_flags(org_name))
-            for match in pattern.finditer(line):
-                context = self._get_context(line, match.start(), match.end())
-                matches.append(PIIMatch(
-                    text=match.group(),
-                    category='Organisation name',
-                    confidence=0.95,
-                    page_num=page_num,
-                    line_num=line_num,
-                    context=context,
-                    source='regex',
-                ))
-
-            # Individual word variations (3+ chars, skip common/generic words)
-            for word in org_name.split():
-                clean_word = word.strip("''\u2019")
-                if len(clean_word) < 3:
-                    continue
-                if clean_word.lower() in _CONTEXTUAL_NAME_EXCLUDE:
-                    continue
-                if clean_word.lower() in _ORG_GENERIC_WORDS:
-                    continue
-                word_pattern = re.compile(r'\b' + re.escape(clean_word) + r'\b', match_flags(clean_word))
-                for match in word_pattern.finditer(line):
-                    context = self._get_context(line, match.start(), match.end())
+            for name in self._organisation_variations(org_name):
+                for start, end, found in name_hits(name, line):
                     matches.append(PIIMatch(
-                        text=match.group(),
+                        text=found,
                         category='Organisation name',
                         confidence=0.95,
                         page_num=page_num,
                         line_num=line_num,
-                        context=context,
+                        context=self._get_context(line, start, end),
                         source='regex',
                     ))
 
