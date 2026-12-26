@@ -848,7 +848,11 @@ If you are a teacher, school psychologist, or support staff and would like to sh
 
 ## Licence
 
-This project is currently unlicensed (private development). A licence will be added when the public release is made. Until then, please do not redistribute.
+Copyright © 2026 David Armstrong.
+
+This app is free software under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0-only). You may use, change and share it. If you share it, or a changed version of it, you must share the source code under the same licence. It comes with no warranty.
+
+The other software inside the app is listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ---
 

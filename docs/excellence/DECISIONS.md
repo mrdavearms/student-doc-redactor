@@ -27,13 +27,13 @@ Reversible choices the coordinator made for Dave. Newest last.
 - **Diagnostics export: not built.** "Report this problem" already opens an email with file names and folders taken out, and faults go to a size-limited log on the computer. A second way to do the same thing adds a chance to leak a name.
 - **One import style across Python: not done.** Teachers would see no difference, it touches nearly every engine file, and rule 7a depends on which style is used.
 - **LibreOffice batch conversion: not done.** LibreOffice cannot run on Dave's Mac during this work, and "produced no PDF" was seen three times without a known cause. One file at a time keeps a failure to one file.
-- **Licence notices: waiting.** They depend on the licence Dave chooses, because PyMuPDF is under the AGPL.
+- **Licence: AGPL version 3, chosen by Dave on 26 Dec 2026.** PyMuPDF is under the same licence. The licence and the list of other software now ship inside the app.
 
 ## Final engine review, 26 Dec 2026
 
 - **Email addresses, phone numbers and street addresses cut over a line end are offered whole.** Some were missed in every earlier version. Cost: now and then two unrelated lines look like one number, and the teacher can untick it.
 - **"Could not be read in full"** replaces "could not be read" for pages, because a stamp or pen stroke does not stop the rest of a page being read. Plain lines, boxes, underlines and strikeouts no longer raise it.
-- **"Will Continue" misread from "will continue" still sets a correct file aside.** The fix would make a safety check ignore something it read, which needs Dave's yes. Seen on one page of a 200,000-character document.
+- **"Will Continue" misread from "will continue" still sets a correct file aside.** Dave chose to leave it: the fix would make a safety check ignore something it read. Seen on one page of a 200,000-character document.
 - **Text placed outside the edge of a page is not removed.** Nobody sees it and it is rare. Not fixed.
 - **A stamp that has a name drawn in it sets the file aside.** The teacher has to delete the stamp in the original first.
 - **A redacted PDF keeps links to web addresses and to places in the same document, and nothing else.** Links that open a file, run a script or act on hover are cleared, because any of them can hold a name nobody sees. Layers keep working, but are called "Layer 1", "Layer 2" and so on. Old-style named places inside a document (rare) no longer work as links.

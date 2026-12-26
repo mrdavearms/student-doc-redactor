@@ -138,6 +138,10 @@ function TabAbout({ openLink, updateState, onCheckForUpdates }: {
         <p>
           Developed by <span className="font-semibold">David Armstrong</span>
         </p>
+        <p className="mt-1">
+          Free software under the GNU Affero General Public License, version 3. It comes with no
+          warranty. The source code and the licences of the software inside it are on GitHub.
+        </p>
         <Button
           variant="quiet"
           size="sm"

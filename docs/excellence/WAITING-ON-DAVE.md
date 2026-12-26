@@ -1,24 +1,15 @@
 # Waiting on Dave
 
-Everything here needs your hands or your say-so. Do them in this order. Items 1 to 5 are what a release needs.
+Decided on 26 Dec 2026: leave the "Will" check strict; use the AGPL licence; merge into `test` and `main`; skip the Windows hand test.
 
-## 1. Answer one question: a rare correct file set aside
+## 1. Release
 
-On a poor scan the reader can turn the ordinary word "will" into "Will". If the student is called Will, the last check then sets a correct file aside. The fix would make a safety check ignore something it read. My advice is to leave it.
+1. Choose the version number. 2.0.0 is suggested, because every screen looks different.
+2. Tell Claude: "set the version to 2.0.0 and release it".
 
-## 2. Choose a licence
+This publishes to every teacher at once.
 
-The README says "unlicensed". The app contains PyMuPDF, which is free only under the AGPL licence (your code must be public under the same terms) or a paid one. Your code is already public, so AGPL costs nothing. This is not legal advice.
-
-## 3. Merge the work, without releasing it
-
-Merging does not reach any teacher. Only a version tag does. The Windows test in item 4 needs this step first, because GitHub shows its button only for files on `main`.
-
-Tell Claude: "merge excellence/integration into test, then test into main". Nothing else has been added to either since this work began, so the merge has no conflicts to settle.
-
-## 4. Try the Windows installer by hand
-
-GitHub has already run the real app on Windows with made-up documents. It has not tested the installer itself, or an update from the version teachers have now.
+The hand test of the Windows installer was skipped, so the first people to run the new installer will be teachers. To do it after all, before releasing:
 
 1. Open https://github.com/mrdavearms/student-doc-redactor/actions/workflows/windows-test-build.yml
 2. Click "Run workflow". Leave the branch as `main`. Click the green button.
@@ -30,14 +21,7 @@ GitHub has already run the real app on Windows with made-up documents. It has no
 8. Run "De-identify for AI" on the same folder. Open each text file and look for the invented names.
 9. Close the app while it is working. It should ask first.
 
-## 5. Release
-
-1. Choose the version number. I suggest 2.0.0, because every screen looks different.
-2. Tell Claude: "set the version to 2.0.0 and release it".
-
-This publishes to every teacher at once.
-
-## 6. Protect the GitHub project
+## 2. Protect the GitHub project
 
 `main` has no protection today.
 
@@ -47,7 +31,7 @@ This publishes to every teacher at once.
 
 Do NOT turn on "immutable releases". The release is published first and the installers are added afterwards, which that setting would probably block. That is from GitHub's documentation, not tried.
 
-## 7. Decide later
+## 3. Decide later
 
 - **Two names in old tests.** Were "Jane Holmes" and "Angela Rogers" real people? They are gone from the current files but are still in the public history.
 - **Code signing.** Buying certificates would stop the "unknown maker" warnings. Apple costs about A$149 a year. I have not checked the Windows price.

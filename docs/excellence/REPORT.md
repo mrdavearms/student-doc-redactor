@@ -1,6 +1,6 @@
 # Final report, 25 to 26 December 2026
 
-The approved work is finished on the branch `excellence/integration`. Nothing has been merged or released. Teachers still have version 1.9.7.
+The approved work is finished. Dave then chose the AGPL licence and approved merging it into `test` and `main`. Nothing has been released. Teachers still have version 1.9.7.
 
 ## 1. What changed
 
@@ -59,8 +59,8 @@ The exact steps, in order, are in `WAITING-ON-DAVE.md`.
 ## 5. Try it, release it, undo it
 
 - **Try it:** in the `desktop` folder, run `npm run dev:electron`. This opens a window.
-- **Release it:** follow items 3 to 5 of `WAITING-ON-DAVE.md`.
-- **Undo it before release:** `main` and `test` are untouched. The old version is also the branch `backup/pre-excellence`.
+- **Release it:** follow item 1 of `WAITING-ON-DAVE.md`.
+- **Undo it before release:** the old version is the branch `backup/pre-excellence`. Undo the merge with new commits, not by rewriting history.
 - **Undo it after release:** publish a new, higher version built from the old code. Installed copies do not go back by themselves.
 
 ## 6. Best next steps

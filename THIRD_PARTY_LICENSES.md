@@ -1,5 +1,8 @@
 # Third-Party Licenses
 
+Redaction Tool is copyright © 2026 David Armstrong and is licensed under the
+GNU Affero General Public License v3.0 (see `LICENSE`).
+
 This application bundles the following open-source software:
 
 ## AGPL-3.0
@@ -27,14 +30,38 @@ This application bundles the following open-source software:
 ### FastAPI
 - URL: https://github.com/tiangolo/fastapi
 
-### uvicorn
-- URL: https://github.com/encode/uvicorn
-
 ### Electron
 - URL: https://github.com/electron/electron
 
 ### React
 - URL: https://github.com/facebook/react
+
+### electron-updater
+- URL: https://github.com/electron-userland/electron-builder
+
+### Zustand
+- URL: https://github.com/pmndrs/zustand
+
+### Framer Motion
+- URL: https://github.com/motiondivision/motion
+
+## BSD 3-Clause
+
+### uvicorn
+- URL: https://github.com/encode/uvicorn
+
+## ISC
+
+### Lucide
+- URL: https://github.com/lucide-icons/lucide
+
+## SIL Open Font License 1.1
+
+### Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono
+- URL: https://github.com/googlefonts/atkinson-hyperlegible-next
+
+### Source Serif 4
+- URL: https://github.com/adobe-fonts/source-serif
 
 ## Apache 2.0
 

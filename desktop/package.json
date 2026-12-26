@@ -4,6 +4,7 @@
   "version": "1.9.7",
   "description": "PII Detection & Redaction Tool for Student Documents",
   "author": "Antigravity",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -94,6 +95,14 @@
         "filter": [
           "**/*.py"
         ]
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "../THIRD_PARTY_LICENSES.md",
+        "to": "THIRD_PARTY_LICENSES.md"
       },
       {
         "from": "../bundled-python",
